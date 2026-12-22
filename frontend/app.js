@@ -54,6 +54,7 @@
     building: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21h18"/><path d="M5 21V7l7-4 7 4v14"/><path d="M9 10h.01M15 10h.01M9 14h.01M15 14h.01"/></svg>',
     branch: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>',
     list: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>',
+    crosshair: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>',
   };
 
   // ===== UTILITIES =====
@@ -168,6 +169,9 @@
     previewWidth: "375",
     previewTab: "after",
     previewNonce: Date.now(),
+
+    pickerActive: false,
+    pickedElement: null, // { page, selector, tag, text, outerHtml, autoPrefix }
 
     composerText: "",
     simulateError: false,
@@ -703,6 +707,448 @@
     });
   }
 
+
+  // ===== ELEMENT PICKER (SANDBOX-SAFE SRCDOC + POSTMESSAGE) =====
+  const PICKER_TOKEN = (window.crypto && typeof window.crypto.randomUUID === "function")
+    ? window.crypto.randomUUID()
+    : ("pk-" + Math.random().toString(36).slice(2) + Date.now().toString(36));
+  let pickerMenuState = null;
+  let pickerSrcdocCache = { url: "", html: "" };
+  let pickerFetchSeq = 0;
+
+  function formatElementReferenceLine(el) {
+    if (!el) return "";
+    const parts = ["Элемент: " + el.selector + " на странице " + el.page];
+    if (el.text) {
+      parts.push('текст: "' + el.text + '"');
+    }
+    return parts.join(", ");
+  }
+
+  function sanitizePickedPayload(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const selector = String(raw.selector || "").trim().slice(0, 240);
+    if (!selector) return null;
+    const tag = String(raw.tag || "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32) || "element";
+    const page = String(raw.page || state.previewFile || "index.html").trim().slice(0, 120);
+    const text = String(raw.text || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    const outerHtml = String(raw.outerHtml || "").replace(/\s+/g, " ").trim().slice(0, 300);
+    return { page, selector, tag, text, outerHtml };
+  }
+
+  function buildPickerInjectedHtml(rawHtml, baseUrl, token, pagePath) {
+    const baseTag = '<base href="' + esc(baseUrl) + '">';
+    const scriptBody = [
+      "(function(){",
+      "  var TOKEN = " + JSON.stringify(token) + ";",
+      "  var PAGE_PATH = " + JSON.stringify(pagePath) + ";",
+      "  var active = false;",
+      "  var hoveredEl = null;",
+      "  var selectedEl = null;",
+      "  var styleEl = document.createElement('style');",
+      "  styleEl.setAttribute('data-nm-picker-ui', '1');",
+      "  styleEl.textContent = 'html.nm-picker-on, html.nm-picker-on * { cursor: crosshair !important; }';",
+      "  (document.head || document.documentElement).appendChild(styleEl);",
+      "  function makeBox(id, border, bg, z) {",
+      "    var d = document.createElement('div');",
+      "    d.setAttribute('data-nm-picker-ui', id);",
+      "    d.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;pointer-events:none;box-sizing:border-box;border:' + border + ';background:' + bg + ';border-radius:3px;z-index:' + z + ';display:none;';",
+      "    document.body.appendChild(d);",
+      "    return d;",
+      "  }",
+      "  var hoverBox = makeBox('hover', '2px dashed #0b67f5', 'rgba(11,103,245,0.08)', '2147483645');",
+      "  var selectBox = makeBox('select', '2px solid #0b67f5', 'rgba(11,103,245,0.12)', '2147483644');",
+      "  var label = document.createElement('div');",
+      "  label.setAttribute('data-nm-picker-ui', 'label');",
+      "  label.style.cssText = 'position:fixed;left:0;top:0;pointer-events:none;z-index:2147483647;background:#0f172a;color:#ffffff;font:600 11px/1.3 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;padding:3px 7px;border-radius:5px;max-width:260px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 4px 12px rgba(15,23,42,0.28);display:none;';",
+      "  document.body.appendChild(label);",
+      "  function cssEsc(v) {",
+      "    if (window.CSS && typeof window.CSS.escape === 'function') return window.CSS.escape(v);",
+      "    return String(v).replace(/([^a-zA-Z0-9_-])/g, '\\$1');",
+      "  }",
+      "  function isUiNode(el) {",
+      "    return !el || el.nodeType !== 1 || el === document.documentElement || el === document.body || el.hasAttribute('data-nm-picker-ui');",
+      "  }",
+      "  function buildSelector(el) {",
+      "    if (!el || el.nodeType !== 1) return '';",
+      "    if (el.id) {",
+      "      var byId = '#' + cssEsc(el.id);",
+      "      try { if (document.querySelectorAll(byId).length === 1) return byId; } catch (_) {}",
+      "    }",
+      "    var parts = [];",
+      "    var cur = el;",
+      "    while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement) {",
+      "      if (cur.id) {",
+      "        parts.unshift('#' + cssEsc(cur.id));",
+      "        break;",
+      "      }",
+      "      var tag = cur.tagName.toLowerCase();",
+      "      var cls = [];",
+      "      if (cur.classList) {",
+      "        for (var i = 0; i < cur.classList.length && cls.length < 2; i++) {",
+      "          var c = cur.classList[i];",
+      "          if (c && c.indexOf('nm-picker-') !== 0) cls.push(cssEsc(c));",
+      "        }",
+      "      }",
+      "      var seg = tag + (cls.length ? '.' + cls.join('.') : '');",
+      "      var parent = cur.parentElement;",
+      "      if (parent) {",
+      "        var sameTag = [];",
+      "        for (var j = 0; j < parent.children.length; j++) {",
+      "          if (parent.children[j].tagName === cur.tagName) sameTag.push(parent.children[j]);",
+      "        }",
+      "        if (sameTag.length > 1) {",
+      "          var needsNth = !cls.length;",
+      "          if (!needsNth) {",
+      "            var sameSegCount = 0;",
+      "            for (var k = 0; k < sameTag.length; k++) {",
+      "              var ok = true;",
+      "              for (var m = 0; m < cls.length; m++) {",
+      "                if (!sameTag[k].classList || !sameTag[k].classList.contains(cls[m])) { ok = false; break; }",
+      "              }",
+      "              if (ok) sameSegCount++;",
+      "            }",
+      "            if (sameSegCount > 1) needsNth = true;",
+      "          }",
+      "          if (needsNth) seg += ':nth-of-type(' + (sameTag.indexOf(cur) + 1) + ')';",
+      "        }",
+      "      }",
+      "      parts.unshift(seg);",
+      "      var candidate = parts.join(' > ');",
+      "      try { if (document.querySelectorAll(candidate).length === 1) return candidate; } catch (_) {}",
+      "      cur = parent;",
+      "    }",
+      "    return parts.join(' > ');",
+      "  }",
+      "  function shortText(el, maxLen) {",
+      "    return String((el.innerText || el.textContent || '')).replace(/\\s+/g, ' ').trim().slice(0, maxLen);",
+      "  }",
+      "  function extractInfo(el) {",
+      "    var html = '';",
+      "    try { html = String(el.outerHTML || '').replace(/\\s+/g, ' ').trim().slice(0, 300); } catch (_) {}",
+      "    return {",
+      "      page: PAGE_PATH,",
+      "      selector: buildSelector(el),",
+      "      tag: el.tagName.toLowerCase(),",
+      "      text: shortText(el, 120),",
+      "      outerHtml: html",
+      "    };",
+      "  }",
+      "  function placeBox(box, el) {",
+      "    if (!el || !el.isConnected) { box.style.display = 'none'; return null; }",
+      "    var r = el.getBoundingClientRect();",
+      "    if (r.width === 0 && r.height === 0) { box.style.display = 'none'; return null; }",
+      "    box.style.left = r.left + 'px';",
+      "    box.style.top = r.top + 'px';",
+      "    box.style.width = r.width + 'px';",
+      "    box.style.height = r.height + 'px';",
+      "    box.style.display = 'block';",
+      "    return r;",
+      "  }",
+      "  function updateHover(el) {",
+      "    hoveredEl = el;",
+      "    if (!active || isUiNode(el)) {",
+      "      hoverBox.style.display = 'none';",
+      "      label.style.display = 'none';",
+      "      return;",
+      "    }",
+      "    var r = placeBox(hoverBox, el);",
+      "    if (!r) { label.style.display = 'none'; return; }",
+      "    var txt = shortText(el, 36);",
+      "    var tagStr = el.tagName.toLowerCase() + (el.id ? '#' + el.id : (el.classList && el.classList[0] ? '.' + el.classList[0] : ''));",
+      "    label.textContent = txt ? (tagStr + ' · ' + txt) : tagStr;",
+      "    label.style.display = 'block';",
+      "    var lx = Math.max(4, Math.min(r.left, window.innerWidth - 264));",
+      "    var ly = r.top >= 26 ? (r.top - 24) : Math.min(window.innerHeight - 24, r.bottom + 4);",
+      "    label.style.left = lx + 'px';",
+      "    label.style.top = Math.max(4, ly) + 'px';",
+      "  }",
+      "  function updateSelected(el) {",
+      "    selectedEl = el;",
+      "    if (!el || isUiNode(el)) { selectBox.style.display = 'none'; return; }",
+      "    placeBox(selectBox, el);",
+      "  }",
+      "  function post(type, extra) {",
+      "    var msg = Object.assign({ type: type, token: TOKEN }, extra || {});",
+      "    window.parent.postMessage(msg, '*');",
+      "  }",
+      "  document.addEventListener('mousemove', function(e) {",
+      "    if (!active) return;",
+      "    var t = document.elementFromPoint(e.clientX, e.clientY);",
+      "    if (isUiNode(t)) { updateHover(null); return; }",
+      "    updateHover(t);",
+      "  }, true);",
+      "  document.documentElement.addEventListener('mouseleave', function() {",
+      "    updateHover(null);",
+      "  });",
+      "  function handlePick(e, trigger) {",
+      "    if (!active) return;",
+      "    var t = document.elementFromPoint(e.clientX, e.clientY) || e.target;",
+      "    if (isUiNode(t)) return;",
+      "    e.preventDefault();",
+      "    e.stopPropagation();",
+      "    updateSelected(t);",
+      "    post('nm-picker:select', {",
+      "      trigger: trigger,",
+      "      clientX: e.clientX,",
+      "      clientY: e.clientY,",
+      "      element: extractInfo(t)",
+      "    });",
+      "  }",
+      "  document.addEventListener('contextmenu', function(e) { handlePick(e, 'contextmenu'); }, true);",
+      "  document.addEventListener('click', function(e) { handlePick(e, 'click'); }, true);",
+      "  document.addEventListener('keydown', function(e) {",
+      "    if (e.key === 'Escape' && active) {",
+      "      e.preventDefault();",
+      "      post('nm-picker:escape');",
+      "    }",
+      "  }, true);",
+      "  window.addEventListener('scroll', function() {",
+      "    if (selectedEl) placeBox(selectBox, selectedEl);",
+      "    if (active && hoveredEl) updateHover(hoveredEl);",
+      "  }, true);",
+      "  window.addEventListener('resize', function() {",
+      "    if (selectedEl) placeBox(selectBox, selectedEl);",
+      "  });",
+      "  window.addEventListener('message', function(e) {",
+      "    if (e.source !== window.parent || !e.data || e.data.token !== TOKEN) return;",
+      "    if (e.data.type === 'nm-picker:sync') {",
+      "      active = Boolean(e.data.active);",
+      "      document.documentElement.classList.toggle('nm-picker-on', active);",
+      "      if (!active) updateHover(null);",
+      "      if (typeof e.data.selectedSelector === 'string' && e.data.selectedSelector) {",
+      "        try {",
+      "          var found = document.querySelector(e.data.selectedSelector);",
+      "          updateSelected(found);",
+      "        } catch (_) { updateSelected(null); }",
+      "      } else if (e.data.selectedSelector === null) {",
+      "        updateSelected(null);",
+      "      }",
+      "    } else if (e.data.type === 'nm-picker:clear-selection') {",
+      "      updateSelected(null);",
+      "    }",
+      "  });",
+      "  post('nm-picker:ready');",
+      "})();",
+    ].join("\n");
+
+    let html = String(rawHtml || "");
+    if (/<head(\s[^>]*)?>/i.test(html)) {
+      html = html.replace(/<head(\s[^>]*)?>/i, (m) => m + "\n  " + baseTag);
+    } else {
+      html = baseTag + "\n" + html;
+    }
+    const scriptTag = '<script data-nm-picker="1">\n' + scriptBody + '\n<' + '/script>';
+    if (/<\/body>/i.test(html)) {
+      html = html.replace(/<\/body>/i, scriptTag + "\n</body>");
+    } else {
+      html = html + "\n" + scriptTag;
+    }
+    return html;
+  }
+
+  function needsPickerSrcdoc() {
+    if (state.pickerActive) return true;
+    if (state.pickedElement && state.pickedElement.page === state.previewFile) return true;
+    return false;
+  }
+
+  function syncPickerToIframe() {
+    const iframe = document.getElementById("previewIframe");
+    if (!iframe || !iframe.contentWindow) return;
+    const sel = (state.pickedElement && state.pickedElement.page === state.previewFile)
+      ? state.pickedElement.selector
+      : null;
+    iframe.contentWindow.postMessage({
+      type: "nm-picker:sync",
+      token: PICKER_TOKEN,
+      active: state.pickerActive,
+      selectedSelector: sel,
+    }, "*");
+  }
+
+  async function ensurePickerIframeLoaded(iframeSrc) {
+    const iframe = document.getElementById("previewIframe");
+    if (!iframe) return;
+    if (!needsPickerSrcdoc()) {
+      if (iframe.hasAttribute("srcdoc")) {
+        iframe.removeAttribute("srcdoc");
+        iframe.setAttribute("src", iframeSrc);
+      }
+      return;
+    }
+    if (pickerSrcdocCache.url === iframeSrc && pickerSrcdocCache.html) {
+      if (iframe.getAttribute("data-srcdoc-url") !== iframeSrc) {
+        iframe.removeAttribute("src");
+        iframe.setAttribute("data-srcdoc-url", iframeSrc);
+        iframe.srcdoc = pickerSrcdocCache.html;
+      } else {
+        syncPickerToIframe();
+      }
+      return;
+    }
+    const seq = ++pickerFetchSeq;
+    try {
+      const resp = await fetch(iframeSrc, { cache: "no-store" });
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const rawHtml = await resp.text();
+      if (seq !== pickerFetchSeq) return;
+      const baseUrl = new URL(iframeSrc, window.location.origin).href;
+      const injected = buildPickerInjectedHtml(rawHtml, baseUrl, PICKER_TOKEN, state.previewFile);
+      pickerSrcdocCache = { url: iframeSrc, html: injected };
+      const curIframe = document.getElementById("previewIframe");
+      if (!curIframe || !needsPickerSrcdoc()) return;
+      curIframe.removeAttribute("src");
+      curIframe.setAttribute("data-srcdoc-url", iframeSrc);
+      curIframe.srcdoc = injected;
+    } catch (err) {
+      if (seq !== pickerFetchSeq) return;
+      state.pickerActive = false;
+      closePickerMenu();
+      toast("Не удалось включить выбор элемента: " + err.message, "error");
+      render();
+    }
+  }
+
+  function closePickerMenu() {
+    pickerMenuState = null;
+    const root = document.getElementById("pickerMenuRoot");
+    if (!root) return;
+    root.classList.add("hidden");
+    root.setAttribute("aria-hidden", "true");
+    root.innerHTML = "";
+  }
+
+  async function copySelectorToClipboard(selector) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(selector);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = selector;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      toast("Селектор скопирован: " + selector, "success");
+    } catch (_) {
+      toast("Не удалось скопировать селектор", "error");
+    }
+  }
+
+  function applyPickedElement(el) {
+    closePickerMenu();
+    const refLine = formatElementReferenceLine(el);
+    const autoPrefix = refLine + ". ";
+    const prevAuto = state.pickedElement ? state.pickedElement.autoPrefix : "";
+    state.pickedElement = Object.assign({}, el, { autoPrefix });
+    if (!state.composerText.trim() || state.composerText === prevAuto) {
+      state.composerText = autoPrefix;
+    }
+    render();
+    const inp = document.getElementById("composerInput");
+    if (inp) {
+      inp.focus();
+      const len = inp.value.length;
+      try { inp.setSelectionRange(len, len); } catch (_) {}
+    }
+    syncPickerToIframe();
+  }
+
+  function removePickedElement() {
+    closePickerMenu();
+    if (state.pickedElement && state.composerText === state.pickedElement.autoPrefix) {
+      state.composerText = "";
+    }
+    state.pickedElement = null;
+    const iframe = document.getElementById("previewIframe");
+    if (iframe && iframe.contentWindow) {
+      iframe.contentWindow.postMessage({ type: "nm-picker:clear-selection", token: PICKER_TOKEN }, "*");
+    }
+    render();
+  }
+
+  function openPickerMenu(el, screenX, screenY) {
+    const root = document.getElementById("pickerMenuRoot");
+    if (!root) return;
+    pickerMenuState = { element: el };
+    const menuW = 240;
+    const menuH = 152;
+    const left = Math.max(8, Math.min(screenX, window.innerWidth - menuW - 8));
+    const top = Math.max(8, Math.min(screenY, window.innerHeight - menuH - 8));
+
+    root.innerHTML = `
+      <div class="picker-menu" id="pickerContextMenu" role="menu" style="left:${Math.round(left)}px;top:${Math.round(top)}px">
+        <div class="picker-menu-head" title="${esc(el.selector)}">${esc(el.tag + " · " + el.selector)}</div>
+        <button type="button" class="picker-menu-item primary" id="btnPickerEdit" role="menuitem">Править этот элемент</button>
+        <button type="button" class="picker-menu-item" id="btnPickerCopy" role="menuitem">Скопировать селектор</button>
+        <button type="button" class="picker-menu-item" id="btnPickerCancel" role="menuitem">Отмена</button>
+      </div>
+    `;
+    root.classList.remove("hidden");
+    root.setAttribute("aria-hidden", "false");
+
+    const btnEdit = document.getElementById("btnPickerEdit");
+    const btnCopy = document.getElementById("btnPickerCopy");
+    const btnCancel = document.getElementById("btnPickerCancel");
+    if (btnEdit) btnEdit.onclick = () => applyPickedElement(el);
+    if (btnCopy) btnCopy.onclick = () => {
+      copySelectorToClipboard(el.selector);
+      closePickerMenu();
+      syncPickerToIframe();
+    };
+    if (btnCancel) btnCancel.onclick = () => {
+      closePickerMenu();
+      syncPickerToIframe();
+    };
+  }
+
+  function exitPickerMode() {
+    closePickerMenu();
+    if (!state.pickerActive) return;
+    state.pickerActive = false;
+    syncPickerToIframe();
+    render();
+  }
+
+  window.addEventListener("message", (e) => {
+    const iframe = document.getElementById("previewIframe");
+    if (!iframe || e.source !== iframe.contentWindow) return;
+    if (e.origin !== "null" && e.origin !== window.location.origin) return;
+    const data = e.data;
+    if (!data || typeof data !== "object" || data.token !== PICKER_TOKEN) return;
+
+    if (data.type === "nm-picker:ready") {
+      syncPickerToIframe();
+      return;
+    }
+    if (data.type === "nm-picker:escape") {
+      exitPickerMode();
+      return;
+    }
+    if (data.type === "nm-picker:select") {
+      if (!state.pickerActive) return;
+      const el = sanitizePickedPayload(data.element);
+      if (!el) return;
+      const rect = iframe.getBoundingClientRect();
+      const cx = Number(data.clientX) || 0;
+      const cy = Number(data.clientY) || 0;
+      openPickerMenu(el, rect.left + cx, rect.top + cy);
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (pickerMenuState || state.pickerActive) {
+        e.preventDefault();
+        exitPickerMode();
+      }
+    }
+  });
+
   // ===== TASK ACTIONS =====
   async function launchPresetTask(taskId) {
     state.examplesOpen = false;
@@ -724,10 +1170,25 @@
   }
 
   async function handleSendComposer() {
-    const text = state.composerText.trim();
+    let text = state.composerText.trim();
+    const picked = state.pickedElement;
     const site = getActiveSite();
-    if (!text || !site || state.busy) return;
+    if ((!text && !picked) || !site || state.busy) return;
+    if (picked) {
+      const refLine = formatElementReferenceLine(picked);
+      if (!text) {
+        text = refLine;
+      } else if (!text.includes(picked.selector)) {
+        text += "\n" + refLine;
+      }
+      if (picked.outerHtml && !text.includes(picked.outerHtml.slice(0, 40))) {
+        text += "\nHTML: " + picked.outerHtml;
+      }
+    }
     state.composerText = "";
+    state.pickedElement = null;
+    state.pickerActive = false;
+    closePickerMenu();
     state.examplesOpen = false;
     state.showRejectBox = false;
     await withBusy("Создаю и разбираю задачу...", async () => {
@@ -1540,6 +2001,18 @@
 
           <div class="composer-wrap">
             ${examplesHtml}
+            ${state.pickedElement ? `
+              <div class="picker-chip" id="pickedElementChip">
+                <div class="picker-chip-body">
+                  <div class="picker-chip-top">
+                    <span class="picker-chip-tag">${esc(state.pickedElement.selector)}</span>
+                    <span class="picker-chip-page">${esc(state.pickedElement.page)} · &lt;${esc(state.pickedElement.tag)}&gt;</span>
+                  </div>
+                  ${state.pickedElement.text ? `<div class="picker-chip-text" title="${esc(state.pickedElement.text)}">${esc(state.pickedElement.text)}</div>` : ""}
+                </div>
+                <button type="button" class="picker-chip-remove" id="btnRemovePickedElement" title="Убрать выбранный элемент" aria-label="Убрать выбранный элемент">×</button>
+              </div>
+            ` : ""}
             <div class="composer-tools">
               <button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры T1–T8 ${state.examplesOpen ? "▴" : "▾"}</button>
               <span style="font-size:11.5px;color:var(--text-muted)">Режим: ${loadApiConfig().mode === "api" ? "API" : "Демо"}</span>
@@ -1574,12 +2047,20 @@
             <button type="button" class="preview-tab ${state.previewTab === "after" ? "active" : ""}" id="tabPreviewAfter">После</button>
           </div>
 
-          <div class="preview-stage">
+          <div class="preview-picker-bar">
+            <button type="button" class="btn btn-outline btn-xs picker-toggle-btn ${state.pickerActive ? "active" : ""}" id="btnTogglePicker" aria-pressed="${state.pickerActive ? "true" : "false"}">
+              ${ICONS.crosshair}<span>Выбрать элемент</span>
+            </button>
+            <span class="picker-hint">${state.pickerActive ? "Клик или ПКМ · Esc выход" : "Укажите элемент для правки"}</span>
+          </div>
+
+          <div class="preview-stage ${state.pickerActive ? "picker-on" : ""}">
             <iframe
               id="previewIframe"
               class="preview-iframe"
               style="width:${state.previewWidth === "375" ? "375px" : "100%"}"
-              src="${esc(iframeSrc)}"
+              ${needsPickerSrcdoc() ? "" : `src="${esc(iframeSrc)}"`}
+              data-preview-url="${esc(iframeSrc)}"
               title="Предпросмотр сайта"
             ></iframe>
           </div>
@@ -2154,13 +2635,33 @@
 
     // Preview controls
     const fSel = document.getElementById("previewFileSel");
-    if (fSel) fSel.onchange = (e) => { state.previewFile = e.target.value; state.previewNonce = Date.now(); render(); };
+    if (fSel) fSel.onchange = (e) => { closePickerMenu(); state.previewFile = e.target.value; state.previewNonce = Date.now(); render(); };
     const wSel = document.getElementById("previewWidthSel");
-    if (wSel) wSel.onchange = (e) => { state.previewWidth = e.target.value; render(); };
+    if (wSel) wSel.onchange = (e) => { closePickerMenu(); state.previewWidth = e.target.value; render(); };
     const tBefore = document.getElementById("tabPreviewBefore");
-    if (tBefore) tBefore.onclick = () => { state.previewTab = "before"; render(); };
+    if (tBefore) tBefore.onclick = () => { closePickerMenu(); state.previewTab = "before"; render(); };
     const tAfter = document.getElementById("tabPreviewAfter");
-    if (tAfter) tAfter.onclick = () => { state.previewTab = "after"; render(); };
+    if (tAfter) tAfter.onclick = () => { closePickerMenu(); state.previewTab = "after"; render(); };
+
+    const btnTogglePicker = document.getElementById("btnTogglePicker");
+    if (btnTogglePicker) {
+      btnTogglePicker.onclick = () => {
+        closePickerMenu();
+        state.pickerActive = !state.pickerActive;
+        render();
+      };
+    }
+
+    const btnRemovePicked = document.getElementById("btnRemovePickedElement");
+    if (btnRemovePicked) {
+      btnRemovePicked.onclick = () => removePickedElement();
+    }
+
+    const previewIframe = document.getElementById("previewIframe");
+    if (previewIframe && needsPickerSrcdoc()) {
+      const targetUrl = previewIframe.getAttribute("data-preview-url") || "";
+      if (targetUrl) ensurePickerIframeLoaded(targetUrl);
+    }
 
     // Settings page events
     if (state.route === "settings" && state.settingsDraft) {
@@ -2244,6 +2745,10 @@
     if (state.profileMenuOpen && !e.target.closest(".profile-trigger")) {
       state.profileMenuOpen = false;
       render();
+    }
+    if (pickerMenuState && !e.target.closest("#pickerContextMenu")) {
+      closePickerMenu();
+      syncPickerToIframe();
     }
   });
 

@@ -1567,3 +1567,202 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .demo-login-note { margin: 0.65rem 0 0; font-size: 0.8125rem; }
 .demo-session-note { padding: 0.55rem 1rem; text-align: center; font-weight: 600; background: #dcecff; color: #163f78; }
+
+/* ===== ELEMENT PICKER ===== */
+.preview-picker-bar {
+  margin: 0 14px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.picker-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.picker-toggle-btn.active {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #ffffff;
+}
+.picker-toggle-btn.active:hover:not(:disabled) {
+  background: var(--blue-hover);
+  border-color: var(--blue-hover);
+  color: #ffffff;
+}
+.picker-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.preview-stage.picker-on {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2px rgba(11, 103, 245, 0.16);
+}
+[data-theme="dark"] .preview-stage.picker-on {
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.28);
+}
+.preview-iframe {
+  max-width: 100%;
+}
+
+/* Composer picked element chip */
+.picker-chip {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--blue);
+  background: var(--bg-subtle);
+}
+.picker-chip-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.picker-chip-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.picker-chip-tag {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+  color: var(--blue-text);
+  word-break: break-all;
+}
+.picker-chip-page {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.picker-chip-text {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.picker-chip-remove {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.picker-chip-remove:hover {
+  background: var(--bg-hover);
+  color: var(--text-main);
+}
+
+/* Picker custom context menu */
+.picker-menu-root {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  pointer-events: none;
+}
+.picker-menu-root.hidden {
+  display: none;
+}
+.picker-menu {
+  position: fixed;
+  pointer-events: auto;
+  min-width: 215px;
+  max-width: 280px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: var(--shadow-lg);
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.picker-menu-head {
+  padding: 5px 8px 6px;
+  margin-bottom: 3px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.picker-menu-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-main);
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.picker-menu-item:hover {
+  background: var(--bg-hover);
+}
+.picker-menu-item.primary {
+  color: var(--blue-text);
+  font-weight: 700;
+}
+
+@media (max-width: 768px) {
+  .shell {
+    flex-direction: column;
+    height: auto;
+    min-height: 100vh;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  .site-rail,
+  .tasks-col {
+    display: none;
+  }
+  .preview-col {
+    width: 100%;
+    border-left: none;
+    border-bottom: 1px solid var(--border);
+    order: 1;
+  }
+  .preview-stage {
+    min-height: 360px;
+    height: 380px;
+    margin: 0 10px 10px;
+  }
+  .preview-tabs,
+  .preview-picker-bar,
+  .preview-foot {
+    margin-left: 10px;
+    margin-right: 10px;
+  }
+  .chat-col {
+    width: 100%;
+    min-height: 320px;
+    order: 2;
+  }
+  .composer-wrap {
+    padding: 10px 10px 14px;
+  }
+}
