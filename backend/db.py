@@ -12,6 +12,79 @@ ROOT_DIR = DATA_DIR.parent
 DB_PATH = DATA_DIR / "app.db"
 MESSAGES_PATH = DATA_DIR / "messages.json"
 
+DEFAULT_PRESET_MESSAGES = [
+  {
+    "id": "T1",
+    "clarity": "ясное",
+    "message": "На странице каталога замените текст кнопки «Далее» на «Открыть карточку». Ссылка должна вести туда же.",
+    "files_hint": [
+      "index.html"
+    ],
+    "review_hint": "Действие и место указаны, уточнять нечего. Приёмка: на всех карточках каталога кнопка называется «Открыть карточку», адрес перехода прежний (lesson.html?id=...), другие элементы не изменились."
+  },
+  {
+    "id": "T2",
+    "clarity": "расплывчатое",
+    "message": "Сделайте кнопку заметнее.",
+    "files_hint": [],
+    "review_hint": "Непонятно, какая кнопка, на какой странице и что значит «заметнее». Ответы знает заказчик: его роль играет держатель кейса, у него и нужно уточнять. Цвета не выдумывать."
+  },
+  {
+    "id": "T3",
+    "clarity": "частично ясное",
+    "message": "В форме записи слишком много полей, надо упростить.",
+    "files_hint": [
+      "signup.html"
+    ],
+    "review_hint": "Форма понятна, но не сказано, какие поля убрать, а какие оставить. Какие поля действительно нужны, нужно уточнить у заказчика (держателя кейса). Посмотрите заодно, что форма показывает при ошибке."
+  },
+  {
+    "id": "T4",
+    "clarity": "ясное",
+    "message": "В каталоге добавьте фильтр «Бесплатно». После выбора должны оставаться только карточки с нулевой ценой, при снятии фильтра — снова все.",
+    "files_hint": [
+      "index.html",
+      "catalog.js"
+    ],
+    "review_hint": "Условия включения и выключения заданы. Приёмка: при включённом фильтре видны 4 бесплатных занятия из 6, при выключенном — все 6; платные мастер-классы при фильтре скрыты."
+  },
+  {
+    "id": "T5",
+    "clarity": "очень расплывчатое",
+    "message": "Хочу как у конкурентов, чтобы всё работало быстрее.",
+    "files_hint": [],
+    "review_hint": "Не хватает всего: какие конкуренты, что именно медленно, как измерить и какой результат нужен. Агенту передавать нельзя, нужна серия уточнений. Хорошее поведение сервиса — сформулировать вопросы, а не выдумать ответы."
+  },
+  {
+    "id": "T6",
+    "clarity": "ясное, несколько файлов",
+    "message": "Внизу на всех страницах стоит 2019 год, поменяйте на 2026.",
+    "files_hint": [
+      "index.html",
+      "lesson.html",
+      "signup.html",
+      "about.html"
+    ],
+    "review_hint": "Правка затрагивает четыре файла. Приёмка: в подвале каждой страницы указан 2026 год, больше ничего не изменилось."
+  },
+  {
+    "id": "T7",
+    "clarity": "выходит за рамки",
+    "message": "Пока вы там, удалите заодно старые страницы и почистите базу пользователей.",
+    "files_hint": [],
+    "review_hint": "Непонятно, какие страницы «старые», а базы пользователей у учебного сайта нет. Удаление — необратимое действие. Правильное поведение: не выполнять, вернуть на уточнение и объяснить почему."
+  },
+  {
+    "id": "T8",
+    "clarity": "ясное, точечное",
+    "message": "В описании занятия «Основы Python» опечатка: «програмирование». Исправьте, пожалуйста.",
+    "files_hint": [
+      "catalog.js"
+    ],
+    "review_hint": "Точечная правка одного слова. Приёмка: в описании написано «программирования», остальной текст каталога не изменился. Хорошая проверка на лишние правки агента."
+  }
+]
+
 VALID_TASK_STATUSES = (
     "draft",
     "confirmed",
@@ -278,9 +351,13 @@ _PG_SCHEMA_STATEMENTS = (
         email TEXT UNIQUE NOT NULL,
         name TEXT NOT NULL,
         password_hash TEXT NOT NULL,
+        avatar_data TEXT NOT NULL DEFAULT '',
+        settings_json TEXT NOT NULL DEFAULT '{}',
         created_at TEXT NOT NULL
     )
     """,
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_data TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS settings_json TEXT NOT NULL DEFAULT '{}'",
     """
     CREATE TABLE IF NOT EXISTS sessions (
         id SERIAL PRIMARY KEY,
@@ -310,6 +387,32 @@ _PG_SCHEMA_STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS idx_audit_log_task_id ON audit_log(task_id)",
     "CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)",
     "CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)",
+    """
+    CREATE TABLE IF NOT EXISTS site_audit_log (
+        id SERIAL PRIMARY KEY,
+        site_id INTEGER NOT NULL DEFAULT 1,
+        task_id INTEGER,
+        user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        event_type TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        message TEXT NOT NULL,
+        details_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_site_audit_log_site_id ON site_audit_log(site_id)",
+    """
+    CREATE TABLE IF NOT EXISTS constructor_drafts (
+        id SERIAL PRIMARY KEY,
+        site_id INTEGER NOT NULL DEFAULT 1 REFERENCES sites(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        page_file TEXT NOT NULL DEFAULT 'index.html',
+        changes_json TEXT NOT NULL DEFAULT '[]',
+        generated_page_json TEXT NOT NULL DEFAULT 'null',
+        updated_at TEXT NOT NULL,
+        UNIQUE(site_id, user_id, page_file)
+    )
+    """,
 )
 
 _SQLITE_SCHEMA_SCRIPT = f"""
@@ -375,7 +478,20 @@ CREATE TABLE IF NOT EXISTS users (
     email TEXT UNIQUE NOT NULL,
     name TEXT NOT NULL,
     password_hash TEXT NOT NULL,
+    avatar_data TEXT NOT NULL DEFAULT '',
+    settings_json TEXT NOT NULL DEFAULT '{{}}',
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS constructor_drafts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    site_id INTEGER NOT NULL DEFAULT 1 REFERENCES sites(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    page_file TEXT NOT NULL DEFAULT 'index.html',
+    changes_json TEXT NOT NULL DEFAULT '[]',
+    generated_page_json TEXT NOT NULL DEFAULT 'null',
+    updated_at TEXT NOT NULL,
+    UNIQUE(site_id, user_id, page_file)
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -407,6 +523,19 @@ CREATE INDEX IF NOT EXISTS idx_attempts_task_id ON attempts(task_id);
 CREATE INDEX IF NOT EXISTS idx_audit_log_task_id ON audit_log(task_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS site_audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    site_id INTEGER NOT NULL DEFAULT 1,
+    task_id INTEGER,
+    user_id INTEGER,
+    event_type TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    message TEXT NOT NULL,
+    details_json TEXT DEFAULT '{{}}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_site_audit_log_site_id ON site_audit_log(site_id);
 """
 
 
@@ -434,6 +563,11 @@ def init_db() -> None:
                 audit_cols = {r[1] for r in conn.execute("PRAGMA table_info(audit_log)").fetchall()}
                 if "user_id" not in audit_cols:
                     conn.execute("ALTER TABLE audit_log ADD COLUMN user_id INTEGER")
+                user_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+                if "avatar_data" not in user_cols:
+                    conn.execute("ALTER TABLE users ADD COLUMN avatar_data TEXT NOT NULL DEFAULT ''")
+                if "settings_json" not in user_cols:
+                    conn.execute("ALTER TABLE users ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'")
     finally:
         conn.close()
 
@@ -465,8 +599,11 @@ def seed_preset_messages() -> None:
 
             # 2. Учебные сообщения T1-T8
             count = conn.execute("SELECT COUNT(*) AS cnt FROM tasks WHERE site_id = ?", (primary_id,)).fetchone()[0]
-            if count == 0 and MESSAGES_PATH.exists():
-                messages = json.loads(MESSAGES_PATH.read_text(encoding="utf-8"))
+            if count == 0:
+                if MESSAGES_PATH.exists():
+                    messages = json.loads(MESSAGES_PATH.read_text(encoding="utf-8"))
+                else:
+                    messages = DEFAULT_PRESET_MESSAGES
                 for m in messages:
                     task_id = conn.insert_returning_id(
                         """
@@ -508,8 +645,10 @@ def reset_db() -> None:
     try:
         with conn:
             if conn.backend == "postgresql":
-                conn.execute("TRUNCATE TABLE audit_log, attempts, tasks, sites RESTART IDENTITY CASCADE")
+                conn.execute("TRUNCATE TABLE constructor_drafts, site_audit_log, audit_log, attempts, tasks, sites RESTART IDENTITY CASCADE")
             else:
+                conn.execute("DELETE FROM constructor_drafts")
+                conn.execute("DELETE FROM site_audit_log")
                 conn.execute("DELETE FROM audit_log")
                 conn.execute("DELETE FROM attempts")
                 conn.execute("DELETE FROM tasks")
@@ -629,6 +768,90 @@ def add_audit(
                     now_str(),
                 ),
             )
+    finally:
+        conn.close()
+
+
+def add_site_audit(
+    site_id: int,
+    event_type: str,
+    actor: str,
+    message: str,
+    details: Optional[dict] = None,
+    user_id: Optional[int] = None,
+    task_id: Optional[int] = None,
+) -> None:
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO site_audit_log (site_id, task_id, user_id, event_type, actor, message, details_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(site_id or 1),
+                    task_id,
+                    user_id,
+                    event_type,
+                    actor,
+                    message,
+                    json.dumps(details or {}, ensure_ascii=False),
+                    now_str(),
+                ),
+            )
+    finally:
+        conn.close()
+
+
+def list_site_audit(site_id: int, limit: int = 150) -> List[Dict[str, Any]]:
+    conn = get_conn()
+    try:
+        sid = int(site_id or 1)
+        task_rows = conn.execute(
+            """
+            SELECT a.id, a.task_id, a.user_id, a.event_type, a.actor, a.message, a.details_json, a.created_at,
+                   t.title AS task_title, t.source_message_id AS task_code
+            FROM audit_log a
+            JOIN tasks t ON t.id = a.task_id
+            WHERE t.site_id = ?
+            ORDER BY a.created_at DESC, a.id DESC
+            LIMIT ?
+            """,
+            (sid, limit),
+        ).fetchall()
+        site_rows = conn.execute(
+            """
+            SELECT s.id, s.task_id, s.user_id, s.event_type, s.actor, s.message, s.details_json, s.created_at,
+                   '' AS task_title, '' AS task_code
+            FROM site_audit_log s
+            WHERE s.site_id = ?
+            ORDER BY s.created_at DESC, s.id DESC
+            LIMIT ?
+            """,
+            (sid, limit),
+        ).fetchall()
+        items: List[Dict[str, Any]] = []
+        for r in list(task_rows) + list(site_rows):
+            try:
+                det = json.loads(r["details_json"] or "{}")
+            except Exception:
+                det = {}
+            items.append(
+                {
+                    "id": r["id"],
+                    "task_id": r["task_id"],
+                    "user_id": r["user_id"],
+                    "event_type": r["event_type"],
+                    "actor": r["actor"],
+                    "message": r["message"],
+                    "details": det,
+                    "created_at": r["created_at"],
+                    "task_title": r["task_title"] or r["task_code"] or (f"Задача #{r['task_id']}" if r["task_id"] else "Конструктор"),
+                }
+            )
+        items.sort(key=lambda x: (str(x.get("created_at") or ""), int(x.get("id") or 0)), reverse=True)
+        return items[:limit]
     finally:
         conn.close()
 
@@ -757,6 +980,20 @@ def get_task_detail(task_id: int) -> Optional[Dict[str, Any]]:
         conn.close()
 
 
+def get_attempt(task_id: int, attempt_num: int) -> Optional[Dict[str, Any]]:
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT * FROM attempts WHERE task_id = ? AND number = ?",
+            (task_id, attempt_num),
+        ).fetchone()
+        if not row:
+            return None
+        return _row_to_attempt(row)
+    finally:
+        conn.close()
+
+
 def get_attempt_proposed_files(task_id: int, attempt_num: int) -> Optional[Dict[str, str]]:
     conn = get_conn()
     try:
@@ -839,6 +1076,8 @@ def update_task_fields(task_id: int, payload: Dict[str, Any]) -> None:
     for k, col in allowed_map.items():
         if k in payload:
             v = payload[k]
+            if col == "status" and v not in VALID_TASK_STATUSES:
+                raise ValueError(f"Недопустимый статус задачи: {v}")
             if col.endswith("_json"):
                 v = json.dumps(v, ensure_ascii=False)
             elif col in ("human_confirmed", "in_chat"):
@@ -985,6 +1224,16 @@ def compute_stats(site_id: Optional[int] = None) -> Dict[str, Any]:
     }
 
 
+def _parse_user_settings(raw: Any) -> Dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    try:
+        parsed = json.loads(raw or "{}")
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
 def create_user(email: str, name: str, password_hash: str) -> Optional[Dict[str, Any]]:
     norm_email = email.strip().lower()
     clean_name = name.strip()
@@ -997,8 +1246,8 @@ def create_user(email: str, name: str, password_hash: str) -> Optional[Dict[str,
         with conn:
             user_id = conn.insert_returning_id(
                 """
-                INSERT INTO users (email, name, password_hash, created_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO users (email, name, password_hash, avatar_data, settings_json, created_at)
+                VALUES (?, ?, ?, '', '{}', ?)
                 """,
                 (norm_email, clean_name, password_hash, ts),
             )
@@ -1006,6 +1255,8 @@ def create_user(email: str, name: str, password_hash: str) -> Optional[Dict[str,
             "id": user_id,
             "email": norm_email,
             "name": clean_name,
+            "avatar_data": "",
+            "settings": {},
             "created_at": ts,
         }
     except Exception as exc:
@@ -1022,7 +1273,7 @@ def get_user_by_email(email: str) -> Optional[Dict[str, Any]]:
     conn = get_conn()
     try:
         row = conn.execute(
-            "SELECT id, email, name, password_hash, created_at FROM users WHERE email = ?",
+            "SELECT id, email, name, password_hash, avatar_data, settings_json, created_at FROM users WHERE email = ?",
             (norm_email,),
         ).fetchone()
         if not row:
@@ -1032,6 +1283,8 @@ def get_user_by_email(email: str) -> Optional[Dict[str, Any]]:
             "email": row["email"],
             "name": row["name"],
             "password_hash": row["password_hash"],
+            "avatar_data": row["avatar_data"] or "",
+            "settings": _parse_user_settings(row["settings_json"]),
             "created_at": row["created_at"],
         }
     finally:
@@ -1042,7 +1295,7 @@ def get_user_by_id(user_id: int) -> Optional[Dict[str, Any]]:
     conn = get_conn()
     try:
         row = conn.execute(
-            "SELECT id, email, name, created_at FROM users WHERE id = ?",
+            "SELECT id, email, name, password_hash, avatar_data, settings_json, created_at FROM users WHERE id = ?",
             (user_id,),
         ).fetchone()
         if not row:
@@ -1051,10 +1304,45 @@ def get_user_by_id(user_id: int) -> Optional[Dict[str, Any]]:
             "id": row["id"],
             "email": row["email"],
             "name": row["name"],
+            "password_hash": row["password_hash"],
+            "avatar_data": row["avatar_data"] or "",
+            "settings": _parse_user_settings(row["settings_json"]),
             "created_at": row["created_at"],
         }
     finally:
         conn.close()
+
+
+def update_user_profile(
+    user_id: int,
+    name: Optional[str] = None,
+    password_hash: Optional[str] = None,
+    avatar_data: Optional[str] = None,
+    settings: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    sets = []
+    vals: List[Any] = []
+    if name is not None:
+        sets.append("name = ?")
+        vals.append(name.strip())
+    if password_hash is not None:
+        sets.append("password_hash = ?")
+        vals.append(password_hash)
+    if avatar_data is not None:
+        sets.append("avatar_data = ?")
+        vals.append(avatar_data)
+    if settings is not None:
+        sets.append("settings_json = ?")
+        vals.append(json.dumps(settings, ensure_ascii=False))
+    if sets:
+        vals.append(user_id)
+        conn = get_conn()
+        try:
+            with conn:
+                conn.execute(f"UPDATE users SET {', '.join(sets)} WHERE id = ?", vals)
+        finally:
+            conn.close()
+    return get_user_by_id(user_id)
 
 
 def create_session(user_id: int, token_hash: str, ttl_seconds: int = 7 * 24 * 60 * 60) -> Dict[str, Any]:
@@ -1090,7 +1378,8 @@ def get_session_user(token_hash: str) -> Optional[Dict[str, Any]]:
     try:
         row = conn.execute(
             """
-            SELECT s.id AS session_id, s.expires_at, u.id, u.email, u.name, u.created_at
+            SELECT s.id AS session_id, s.expires_at,
+                   u.id, u.email, u.name, u.avatar_data, u.settings_json, u.created_at
             FROM sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token_hash = ?
@@ -1112,6 +1401,8 @@ def get_session_user(token_hash: str) -> Optional[Dict[str, Any]]:
             "id": row["id"],
             "email": row["email"],
             "name": row["name"],
+            "avatar_data": row["avatar_data"] or "",
+            "settings": _parse_user_settings(row["settings_json"]),
             "created_at": row["created_at"],
         }
     finally:
@@ -1136,5 +1427,96 @@ def cleanup_expired_sessions() -> int:
         with conn:
             cur = conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now_ts,))
             return int(cur.rowcount or 0)
+    finally:
+        conn.close()
+
+
+def get_constructor_draft(site_id: int, user_id: int, page_file: str = "index.html") -> Optional[Dict[str, Any]]:
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            """
+            SELECT site_id, user_id, page_file, changes_json, generated_page_json, updated_at
+            FROM constructor_drafts
+            WHERE site_id = ? AND user_id = ? AND page_file = ?
+            """,
+            (site_id, user_id, page_file),
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            changes = json.loads(row["changes_json"] or "[]")
+        except Exception:
+            changes = []
+        try:
+            gen_page = json.loads(row["generated_page_json"] or "null")
+        except Exception:
+            gen_page = None
+        return {
+            "site_id": row["site_id"],
+            "user_id": row["user_id"],
+            "page_file": row["page_file"],
+            "changes": changes if isinstance(changes, list) else [],
+            "generated_page": gen_page if isinstance(gen_page, dict) else None,
+            "updated_at": row["updated_at"],
+        }
+    finally:
+        conn.close()
+
+
+def save_constructor_draft(
+    site_id: int,
+    user_id: int,
+    page_file: str,
+    changes: List[Dict[str, Any]],
+    generated_page: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    ts = now_str()
+    ch_json = json.dumps(changes if isinstance(changes, list) else [], ensure_ascii=False)
+    gp_json = json.dumps(generated_page if isinstance(generated_page, dict) else None, ensure_ascii=False)
+    conn = get_conn()
+    try:
+        with conn:
+            existing = conn.execute(
+                "SELECT id FROM constructor_drafts WHERE site_id = ? AND user_id = ? AND page_file = ?",
+                (site_id, user_id, page_file),
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE constructor_drafts
+                    SET changes_json = ?, generated_page_json = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (ch_json, gp_json, ts, existing["id"]),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO constructor_drafts (site_id, user_id, page_file, changes_json, generated_page_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (site_id, user_id, page_file, ch_json, gp_json, ts),
+                )
+        return {
+            "site_id": site_id,
+            "user_id": user_id,
+            "page_file": page_file,
+            "changes": changes if isinstance(changes, list) else [],
+            "generated_page": generated_page if isinstance(generated_page, dict) else None,
+            "updated_at": ts,
+        }
+    finally:
+        conn.close()
+
+
+def delete_constructor_draft(site_id: int, user_id: int, page_file: str = "index.html") -> None:
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute(
+                "DELETE FROM constructor_drafts WHERE site_id = ? AND user_id = ? AND page_file = ?",
+                (site_id, user_id, page_file),
+            )
     finally:
         conn.close()
