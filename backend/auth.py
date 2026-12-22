@@ -9,7 +9,7 @@ from http.cookies import SimpleCookie
 from typing import Dict, List, Tuple
 
 SESSION_COOKIE_NAME = "nm_session"
-SESSION_TTL_SECONDS = 7 * 24 * 60 * 60  # 7 days
+SESSION_TTL_SECONDS = 7 * 24 * 60 * 60  # 7 дней
 
 _SCRYPT_N = 16384
 _SCRYPT_R = 8
@@ -20,9 +20,12 @@ _SCRYPT_MAXMEM = 32 * 1024 * 1024
 _EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 _RATE_LIMIT_MAX_FAILS = 10
-_RATE_LIMIT_WINDOW_SEC = 10 * 60  # 10 minutes
+_RATE_LIMIT_IP_MAX_FAILS = 30
+_RATE_LIMIT_WINDOW_SEC = 10 * 60  # 10 минут
 _rate_lock = threading.Lock()
-_failed_logins: Dict[Tuple[str, str], List[float]] = {}
+_failed_logins_pair: Dict[Tuple[str, str], List[float]] = {}
+_failed_logins_email: Dict[str, List[float]] = {}
+_failed_logins_ip: Dict[str, List[float]] = {}
 
 
 def normalize_email(email: str) -> str:
@@ -136,31 +139,56 @@ def build_clear_session_cookie(secure: bool = False) -> str:
     return build_session_cookie("", secure=secure, max_age=0)
 
 
+def _prune(bucket: dict, key, cutoff: float) -> List[float]:
+    timestamps = [t for t in bucket.get(key, []) if t > cutoff]
+    if timestamps:
+        bucket[key] = timestamps
+    else:
+        bucket.pop(key, None)
+    return timestamps
+
+
 def check_login_rate_limit(client_ip: str, email_lower: str) -> bool:
-    """Returns True if allowed, False if rate limit exceeded."""
+    """Возвращает True, если попытка входа разрешена, иначе False (лимит исчерпан)."""
     now = time.monotonic()
     cutoff = now - _RATE_LIMIT_WINDOW_SEC
-    key = (client_ip or "unknown", email_lower or "")
+    ip_key = client_ip or "unknown"
+    email_key = email_lower or ""
+    pair_key = (ip_key, email_key)
     with _rate_lock:
-        timestamps = [t for t in _failed_logins.get(key, []) if t > cutoff]
-        if timestamps:
-            _failed_logins[key] = timestamps
-        else:
-            _failed_logins.pop(key, None)
-        return len(timestamps) < _RATE_LIMIT_MAX_FAILS
+        if len(_prune(_failed_logins_pair, pair_key, cutoff)) >= _RATE_LIMIT_MAX_FAILS:
+            return False
+        if email_key and len(_prune(_failed_logins_email, email_key, cutoff)) >= _RATE_LIMIT_MAX_FAILS:
+            return False
+        if len(_prune(_failed_logins_ip, ip_key, cutoff)) >= _RATE_LIMIT_IP_MAX_FAILS:
+            return False
+        return True
 
 
 def record_login_failure(client_ip: str, email_lower: str) -> None:
     now = time.monotonic()
     cutoff = now - _RATE_LIMIT_WINDOW_SEC
-    key = (client_ip or "unknown", email_lower or "")
+    ip_key = client_ip or "unknown"
+    email_key = email_lower or ""
+    pair_key = (ip_key, email_key)
     with _rate_lock:
-        timestamps = [t for t in _failed_logins.get(key, []) if t > cutoff]
-        timestamps.append(now)
-        _failed_logins[key] = timestamps
+        p = _prune(_failed_logins_pair, pair_key, cutoff)
+        p.append(now)
+        _failed_logins_pair[pair_key] = p
+        if email_key:
+            e = _prune(_failed_logins_email, email_key, cutoff)
+            e.append(now)
+            _failed_logins_email[email_key] = e
+        i = _prune(_failed_logins_ip, ip_key, cutoff)
+        i.append(now)
+        _failed_logins_ip[ip_key] = i
 
 
 def clear_login_failures(client_ip: str, email_lower: str) -> None:
-    key = (client_ip or "unknown", email_lower or "")
+    ip_key = client_ip or "unknown"
+    email_key = email_lower or ""
+    pair_key = (ip_key, email_key)
     with _rate_lock:
-        _failed_logins.pop(key, None)
+        _failed_logins_pair.pop(pair_key, None)
+        if email_key:
+            _failed_logins_email.pop(email_key, None)
