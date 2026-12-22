@@ -138,6 +138,8 @@
     profile: loadJson(localStorage, STORAGE_PROFILE, null),
     settings: Object.assign(defaultSettings(), loadJson(localStorage, STORAGE_SETTINGS, {})),
     onboarded: localStorage.getItem(STORAGE_ONBOARDED) === "1",
+    secureLogin: false,
+    demoAccount: false,
     authTab: "login", // login | register
     authError: "",
     showPass1: false,
@@ -885,7 +887,8 @@
 
   // ===== RENDER: AUTH =====
   function renderAuth() {
-    const isReg = state.authTab === "register";
+    const secure = state.secureLogin;
+    const isReg = !secure && state.authTab === "register";
     return `
       <div class="auth-page">
         <header class="auth-header">
@@ -901,12 +904,12 @@
         <main class="auth-main">
           <section class="auth-card">
             <h1>${isReg ? "Создайте аккаунт" : "Добро пожаловать"}</h1>
-            <p class="auth-lead">${isReg ? "Зарегистрируйтесь, чтобы начать работать с сайтами" : "Войдите или создайте аккаунт, чтобы работать с сайтами и правками"}</p>
+            <p class="auth-lead">${isReg ? "Зарегистрируйтесь, чтобы начать работать с сайтами" : "Войдите, чтобы работать с сайтами и правками"}</p>
 
-            <div class="seg-tabs">
+            ${secure ? "" : `<div class="seg-tabs">
               <button type="button" class="seg-tab ${!isReg ? "active" : ""}" id="tabLogin">Войти</button>
               <button type="button" class="seg-tab ${isReg ? "active" : ""}" id="tabRegister">Создать аккаунт</button>
-            </div>
+            </div>`}
 
             <form id="authForm" novalidate>
               ${isReg ? `
@@ -917,8 +920,8 @@
               ` : ""}
 
               <div class="field">
-                <label for="authEmail">Электронная почта</label>
-                <input id="authEmail" type="email" class="input" placeholder="name@example.com" autocomplete="email" />
+                <label for="authEmail">${secure ? "Логин" : "Электронная почта"}</label>
+                <input id="authEmail" type="${secure ? "text" : "email"}" class="input" placeholder="${secure ? "Логин команды" : "name@example.com"}" autocomplete="username" />
               </div>
 
               <div class="field">
@@ -948,11 +951,15 @@
               <button type="submit" class="btn btn-green btn-full">${isReg ? "Создать аккаунт" : "Войти"}</button>
             </form>
 
-            <div class="auth-divider">или продолжить с</div>
+            ${secure ? `
+              <div class="auth-divider">Учебные данные</div>
+              <button type="button" class="btn btn-outline btn-full" id="btnGuestLogin">Войти в демо</button>
+              <p class="auth-lead demo-login-note">Откроется панель с примерами отдельно от рабочей копии команды.</p>
+            ` : `<div class="auth-divider">или продолжить с</div>
             <div class="oauth-grid">
               <button type="button" class="btn btn-outline" id="oauthGoogle">${ICONS.google}<span>Google</span></button>
               <button type="button" class="btn btn-outline" id="oauthYandex">${ICONS.yandex}<span>Яндекс</span></button>
-            </div>
+            </div>`}
           </section>
 
           <aside class="auth-aside">
@@ -1802,6 +1809,9 @@
     } else {
       app.innerHTML = renderWorkspace();
     }
+    if (state.demoAccount) {
+      app.insertAdjacentHTML("afterbegin", '<div class="demo-session-note" role="status">Демо-аккаунт · учебная копия для просмотра</div>');
+    }
     bindAppEvents();
     const feed = document.getElementById("chatFeed");
     if (feed && state.route === "workspace") {
@@ -1828,7 +1838,33 @@
     });
   }
 
+  async function doSecureLogin(path, details) {
+    try {
+      const session = await api(path, { method: "POST", body: JSON.stringify(details) });
+      state.demoAccount = session.role === "demo";
+      state.onboarded = true;
+      completeDemoLogin(session.profile.name, session.profile.email);
+    } catch (error) {
+      state.authError = error.message;
+      render();
+    }
+  }
+
+  async function endSecureLogin() {
+    if (!state.secureLogin) return true;
+    try {
+      await api("/api/session", { method: "DELETE" });
+      state.demoAccount = false;
+      return true;
+    } catch (error) {
+      toast(error.message, "error");
+      return false;
+    }
+  }
+
   function bindAuthEvents() {
+    const guest = document.getElementById("btnGuestLogin");
+    if (guest) guest.onclick = () => doSecureLogin("/api/session/demo", {});
     const tabLogin = document.getElementById("tabLogin");
     const tabReg = document.getElementById("tabRegister");
     if (tabLogin) tabLogin.onclick = () => { state.authTab = "login"; state.authError = ""; render(); };
@@ -1855,6 +1891,10 @@
         const isReg = state.authTab === "register";
         const email = (document.getElementById("authEmail").value || "").trim();
         const pass = document.getElementById("authPass").value || "";
+        if (state.secureLogin) {
+          doSecureLogin("/api/session", { username: email, password: pass });
+          return;
+        }
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
           state.authError = "Введите корректную электронную почту.";
           render();
@@ -1907,7 +1947,8 @@
 
     const menuSwitch = document.getElementById("menuSwitchProfile");
     if (menuSwitch) {
-      menuSwitch.onclick = () => {
+      menuSwitch.onclick = async () => {
+        if (!(await endSecureLogin())) return;
         state.profileMenuOpen = false;
         state.profile = null;
         localStorage.removeItem(STORAGE_PROFILE);
@@ -1917,7 +1958,8 @@
     }
     const menuLogout = document.getElementById("menuLogout");
     if (menuLogout) {
-      menuLogout.onclick = () => {
+      menuLogout.onclick = async () => {
+        if (!(await endSecureLogin())) return;
         state.profileMenuOpen = false;
         state.profile = null;
         localStorage.removeItem(STORAGE_PROFILE);
@@ -2207,6 +2249,18 @@
 
   // ===== INIT =====
   async function init() {
+    try {
+      const response = await fetch("/api/session", { cache: "no-store" });
+      if (response.ok) {
+        const session = await response.json();
+        state.secureLogin = true;
+        state.profile = session.profile;
+        state.demoAccount = session.role === "demo";
+        if (state.demoAccount) state.onboarded = true;
+      }
+    } catch (error) {
+      state.profile = null;
+    }
     render();
     if (state.profile) {
       try {

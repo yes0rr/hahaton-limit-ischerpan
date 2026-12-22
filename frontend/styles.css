@@ -1564,3 +1564,6 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   .tasks-col { width: 220px; }
   .auth-main { grid-template-columns: 400px 1fr; gap: 32px; }
 }
+
+.demo-login-note { margin: 0.65rem 0 0; font-size: 0.8125rem; }
+.demo-session-note { padding: 0.55rem 1rem; text-align: center; font-weight: 600; background: #dcecff; color: #163f78; }
