@@ -10,12 +10,34 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from backend.auth import (
+    SESSION_TTL_SECONDS,
+    build_clear_session_cookie,
+    build_session_cookie,
+    check_login_rate_limit,
+    clear_login_failures,
+    generate_session_token,
+    hash_password,
+    hash_session_token,
+    normalize_email,
+    parse_session_cookie,
+    record_login_failure,
+    validate_email,
+    validate_name,
+    validate_password,
+    verify_password,
+)
 from backend.checks import evaluate_handover_gate, run_auto_checks
 from backend.db import (
     add_audit,
     compute_stats,
     create_custom_task,
+    create_session,
     create_site,
+    create_user,
+    delete_session,
+    get_session_user,
+    get_user_by_email,
     get_attempt_proposed_files,
     get_site,
     get_task_detail,
@@ -63,20 +85,67 @@ from backend.sandbox import (
 )
 
 FRONTEND_DIR = ROOT_DIR / "frontend"
+MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MB
+
+
+class _BadRequestError(Exception):
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.message = message
+        self.status = status
 
 
 class AppHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
-    def _send_json(self, data: dict, status: int = 200):
+    def _send_json(self, data: dict, status: int = 200, extra_headers=None):
         raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for k, v in extra_headers:
+                self.send_header(k, v)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
+
+    def _is_https_request(self) -> bool:
+        proto = self.headers.get("X-Forwarded-Proto", "")
+        if proto:
+            first = proto.split(",")[0].strip().lower()
+            return first == "https"
+        return False
+
+    def _get_client_ip(self) -> str:
+        xff = self.headers.get("X-Forwarded-For", "")
+        if xff:
+            return xff.split(",")[0].strip()
+        if self.client_address:
+            return str(self.client_address[0])
+        return "unknown"
+
+    def _get_current_user(self):
+        raw_token = parse_session_cookie(self.headers.get("Cookie", ""))
+        if not raw_token:
+            return None
+        return get_session_user(hash_session_token(raw_token))
+
+    def _require_auth(self):
+        user = self._get_current_user()
+        if not user:
+            self._send_json({"error": "Требуется вход в аккаунт."}, 401)
+            return None
+        return user
+
+    @staticmethod
+    def _public_user(user: dict) -> dict:
+        return {"id": user["id"], "name": user["name"], "email": user["email"]}
+
+    @staticmethod
+    def _actor_label(user: dict) -> str:
+        return f"{user['name']} ({user['email']})"
 
     def _send_file(self, path: Path):
         if not path.exists() or not path.is_file():
@@ -96,11 +165,31 @@ class AppHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _read_json_body(self) -> dict:
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        if length <= 0:
+        raw_len = self.headers.get("Content-Length", "0") or "0"
+        try:
+            length = int(raw_len)
+        except ValueError:
+            raise _BadRequestError("Некорректный заголовок Content-Length.", 400)
+        if length < 0:
+            raise _BadRequestError("Некорректный размер запроса.", 400)
+        if length > MAX_BODY_BYTES:
+            raise _BadRequestError("Размер тела запроса превышает 2 МБ.", 413)
+        if length == 0:
             return {}
-        raw = self.rfile.read(length).decode("utf-8")
-        return json.loads(raw) if raw.strip() else {}
+        raw_bytes = self.rfile.read(length)
+        try:
+            raw = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            raise _BadRequestError("Тело запроса должно быть в кодировке UTF-8.", 400)
+        if not raw.strip():
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            raise _BadRequestError("Некорректный JSON в теле запроса.", 400)
+        if not isinstance(parsed, dict):
+            raise _BadRequestError("Ожидался JSON-объект.", 400)
+        return parsed
 
     def do_GET(self):
         parsed = urlparse(self.path)
@@ -134,6 +223,18 @@ class AppHandler(BaseHTTPRequestHandler):
             if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and parts[2] in ALLOWED_FILES:
                 return self._send_file(SITE_STAGING_DIR / f"task_{parts[0]}" / f"attempt_{parts[1]}" / parts[2])
             return self.send_error(404, "Staging file not found")
+
+        # 2.5. Текущий пользователь
+        if path == "/api/me":
+            user = self._get_current_user()
+            if not user:
+                return self._send_json({"error": "Требуется вход в аккаунт."}, 401)
+            return self._send_json({"user": self._public_user(user)})
+
+        if path.startswith("/api/"):
+            user = self._require_auth()
+            if not user:
+                return
 
         # 3. API: общее состояние (список сайтов + полные задачи выбранного сайта)
         if path == "/api/state":
@@ -202,13 +303,24 @@ class AppHandler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         parsed = urlparse(self.path)
-        parts = parsed.path.strip("/").split("/")
+        path = parsed.path
+        if path.startswith("/api/"):
+            user = self._require_auth()
+            if not user:
+                return
+        else:
+            user = None
+
+        parts = path.strip("/").split("/")
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "tasks" and parts[2].isdigit():
             task_id = int(parts[2])
             task = get_task_detail(task_id)
             if not task:
                 return self._send_json({"error": "Задача не найдена"}, 404)
-            body = self._read_json_body()
+            try:
+                body = self._read_json_body()
+            except _BadRequestError as e:
+                return self._send_json({"error": e.message}, e.status)
             body.pop("source_message", None)
             body.pop("source_message_id", None)
 
@@ -225,12 +337,26 @@ class AppHandler(BaseHTTPRequestHandler):
                     update_task_fields(task_id, {"status": new_status})
                     updated = get_task_detail(task_id)
 
+            actor = self._actor_label(user) if user else "Человек"
+            uid = user["id"] if user else None
             if body.get("status") == "declined" and was_status != "declined":
-                add_audit(task_id, "task_declined", "Человек", "Задача отклонена как выходящая за рамки / небезопасная.")
+                add_audit(
+                    task_id,
+                    "task_declined",
+                    actor,
+                    "Задача отклонена как выходящая за рамки / небезопасная.",
+                    user_id=uid,
+                )
             elif body.get("human_confirmed") and not was_confirmed:
-                add_audit(task_id, "task_confirmed", "Человек", "Человек проверил и подтвердил карточку задачи.")
+                add_audit(
+                    task_id,
+                    "task_confirmed",
+                    actor,
+                    "Человек проверил и подтвердил карточку задачи.",
+                    user_id=uid,
+                )
             elif not (len(body) == 1 and "in_chat" in body):
-                add_audit(task_id, "card_updated", "Человек", "Карточка задачи обновлена.")
+                add_audit(task_id, "card_updated", actor, "Карточка задачи обновлена.", user_id=uid)
 
             updated = get_task_detail(task_id)
             updated["gate"] = evaluate_handover_gate(updated)
@@ -244,6 +370,86 @@ class AppHandler(BaseHTTPRequestHandler):
         parts = path.strip("/").split("/")
 
         try:
+            # Маршруты авторизации (доступны без сессии)
+            if path == "/api/logout":
+                raw_token = parse_session_cookie(self.headers.get("Cookie", ""))
+                if raw_token:
+                    delete_session(hash_session_token(raw_token))
+                cookie = build_clear_session_cookie(secure=self._is_https_request())
+                return self._send_json({"ok": True}, 200, extra_headers=[("Set-Cookie", cookie)])
+
+            if path == "/api/register":
+                body = self._read_json_body()
+                ok_name, name_or_err = validate_name(body.get("name", ""))
+                if not ok_name:
+                    return self._send_json({"error": name_or_err}, 400)
+                ok_email, email_or_err = validate_email(body.get("email", ""))
+                if not ok_email:
+                    return self._send_json({"error": email_or_err}, 400)
+                ok_pass, pass_or_err = validate_password(body.get("password", ""))
+                if not ok_pass:
+                    return self._send_json({"error": pass_or_err}, 400)
+
+                pw_hash = hash_password(pass_or_err)
+                created = create_user(email=email_or_err, name=name_or_err, password_hash=pw_hash)
+                if not created:
+                    return self._send_json(
+                        {"error": "Пользователь с такой почтой уже зарегистрирован."},
+                        409,
+                    )
+                raw_token, token_hash = generate_session_token()
+                create_session(created["id"], token_hash, ttl_seconds=SESSION_TTL_SECONDS)
+                cookie = build_session_cookie(
+                    raw_token,
+                    secure=self._is_https_request(),
+                    max_age=SESSION_TTL_SECONDS,
+                )
+                return self._send_json(
+                    {"user": self._public_user(created)},
+                    201,
+                    extra_headers=[("Set-Cookie", cookie)],
+                )
+
+            if path == "/api/login":
+                body = self._read_json_body()
+                email_norm = normalize_email(body.get("email", ""))
+                password = str(body.get("password", ""))
+                client_ip = self._get_client_ip()
+
+                if not check_login_rate_limit(client_ip, email_norm):
+                    return self._send_json(
+                        {"error": "Слишком много неудачных попыток входа. Попробуйте позже."},
+                        429,
+                    )
+
+                user_row = get_user_by_email(email_norm) if email_norm else None
+                if not user_row or not verify_password(password, user_row["password_hash"]):
+                    record_login_failure(client_ip, email_norm)
+                    return self._send_json({"error": "Неверный email или пароль"}, 401)
+
+                clear_login_failures(client_ip, email_norm)
+                raw_token, token_hash = generate_session_token()
+                create_session(user_row["id"], token_hash, ttl_seconds=SESSION_TTL_SECONDS)
+                cookie = build_session_cookie(
+                    raw_token,
+                    secure=self._is_https_request(),
+                    max_age=SESSION_TTL_SECONDS,
+                )
+                return self._send_json(
+                    {"user": self._public_user(user_row)},
+                    200,
+                    extra_headers=[("Set-Cookie", cookie)],
+                )
+
+            # Все остальные /api/* требуют авторизации
+            user = None
+            if path.startswith("/api/"):
+                user = self._require_auth()
+                if not user:
+                    return
+
+            actor = self._actor_label(user) if user else "Человек"
+            uid = user["id"] if user else None
             body = self._read_json_body()
 
             # Подключить новый сайт
@@ -290,7 +496,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 site_id = int(body.get("site_id", 1) or 1)
                 if not msg:
                     return self._send_json({"error": "Введите текст сообщения заказчика."}, 400)
-                tid = create_custom_task(msg, site_id=site_id)
+                tid = create_custom_task(msg, site_id=site_id, actor=actor, user_id=uid)
                 task = get_task_detail(tid)
                 task["gate"] = evaluate_handover_gate(task)
                 return self._send_json(task, 201)
@@ -373,7 +579,7 @@ class AppHandler(BaseHTTPRequestHandler):
 
                     next_num = len(task["attempts"]) + 1
                     update_task_fields(task_id, {"status": "in_progress", "in_chat": True})
-                    add_audit(task_id, "agent_started", "Человек → Агент", f"Запущена попытка #{next_num} (режим: {mode}).")
+                    add_audit(task_id, "agent_started", f"{actor} -> Агент", f"Запущена попытка #{next_num} (режим: {mode}).", user_id=uid)
 
                     ws_files = read_workspace_files(site_slug=slug)
                     agent_res = run_editor_agent(
@@ -417,8 +623,9 @@ class AppHandler(BaseHTTPRequestHandler):
                         add_audit(
                             task_id,
                             "attempt_accepted",
-                            "Человек",
+                            actor,
                             f"Попытка #{att_num} ПРИНЯТА и применена к сайту (git commit {commit_hash}).",
+                            user_id=uid,
                         )
                         updated = get_task_detail(task_id)
                         updated["gate"] = evaluate_handover_gate(updated)
@@ -433,8 +640,9 @@ class AppHandler(BaseHTTPRequestHandler):
                         add_audit(
                             task_id,
                             "attempt_rejected",
-                            "Человек",
+                            actor,
                             f"Попытка #{att_num} ОТКЛОНЕНА с комментарием: «{comment}».",
+                            user_id=uid,
                         )
                         if body.get("rerun", True):
                             fresh_task = get_task_detail(task_id)
@@ -487,13 +695,16 @@ class AppHandler(BaseHTTPRequestHandler):
                     add_audit(
                         task_id,
                         "task_rolled_back",
-                        "Человек",
+                        actor,
                         f"Принятая правка ОТКАЧЕНА. Сайт восстановлен (git commit {revert_hash}).",
+                        user_id=uid,
                     )
                     updated = get_task_detail(task_id)
                     updated["gate"] = evaluate_handover_gate(updated)
                     return self._send_json(updated)
 
+        except _BadRequestError as e:
+            return self._send_json({"error": e.message}, e.status)
         except SandboxViolation as e:
             return self._send_json({"error": f"Блокировка песочницы: {e}"}, 400)
         except Exception as e:

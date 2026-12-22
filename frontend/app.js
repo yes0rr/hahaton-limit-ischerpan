@@ -2,7 +2,8 @@
   "use strict";
 
   // ===== CONSTANTS =====
-  const STORAGE_PROFILE = "nm_demo_profile_v1";
+  const STORAGE_LEGACY_PROFILE = "nm_demo_profile_v1";
+  const STORAGE_AVATAR = "nm_avatar_pref_v1";
   const STORAGE_SETTINGS = "nm_settings_v1";
   const STORAGE_ONBOARDED = "nm_onboarded_v1";
   const SESSION_API_CFG = "nm_api_cfg_session_v1";
@@ -134,9 +135,44 @@
     return out;
   }
 
+  function loadAvatarPref(userId) {
+    const map = loadJson(localStorage, STORAGE_AVATAR, {});
+    if (!map || typeof map !== "object") return "";
+    return String(map[String(userId || "")] || "");
+  }
+
+  function saveAvatarPref(userId, avatarData) {
+    if (!userId) return;
+    const map = loadJson(localStorage, STORAGE_AVATAR, {});
+    const next = map && typeof map === "object" ? Object.assign({}, map) : {};
+    if (avatarData) {
+      next[String(userId)] = avatarData;
+    } else {
+      delete next[String(userId)];
+    }
+    saveJson(localStorage, STORAGE_AVATAR, next);
+  }
+
+  function setProfileFromUser(user) {
+    if (!user) {
+      state.profile = null;
+      return;
+    }
+    state.profile = {
+      id: user.id,
+      name: user.name || "",
+      email: user.email || "",
+      avatar: loadAvatarPref(user.id),
+    };
+  }
+
   // ===== GLOBAL STATE =====
   const state = {
-    profile: loadJson(localStorage, STORAGE_PROFILE, null),
+    profile: null,
+    authChecked: false,
+    authSubmitting: false,
+    authFormName: "",
+    authFormEmail: "",
     settings: Object.assign(defaultSettings(), loadJson(localStorage, STORAGE_SETTINGS, {})),
     onboarded: localStorage.getItem(STORAGE_ONBOARDED) === "1",
     authTab: "login", // login | register
@@ -207,11 +243,27 @@
     }, 4200);
   }
 
+  function handleUnauthorized() {
+    state.profile = null;
+    state.profileMenuOpen = false;
+    state.examplesOpen = false;
+    state.siteActionsOpen = false;
+    state.settingsDraft = null;
+    state.sites = [];
+    state.tasks = [];
+    state.activeTaskId = null;
+    state.authTab = "login";
+    closeModal();
+    render();
+  }
+
   // ===== API HELPER =====
   async function api(url, opts = {}) {
+    const { skipAuthRedirect, ...fetchOpts } = opts;
     const res = await fetch(url, {
-      headers: Object.assign({ "Content-Type": "application/json" }, opts.headers || {}),
-      ...opts,
+      credentials: "same-origin",
+      headers: Object.assign({ "Content-Type": "application/json" }, fetchOpts.headers || {}),
+      ...fetchOpts,
     });
     let data = {};
     try {
@@ -219,9 +271,14 @@
     } catch {
       data = {};
     }
+    if (res.status === 401 && !skipAuthRedirect) {
+      handleUnauthorized();
+    }
     if (!res.ok) {
       const msg = data.detail || data.error || ("Ошибка сервера (" + res.status + ")");
-      throw new Error(msg);
+      const err = new Error(msg);
+      err.status = res.status;
+      throw err;
     }
     return data;
   }
@@ -322,11 +379,10 @@
   function openLegalModal(kind) {
     const isPrivacy = kind === "privacy";
     openModal({
-      title: isPrivacy ? "Политика конфиденциальности (демо)" : "Условия использования (демо)",
+      title: isPrivacy ? "Политика конфиденциальности" : "Условия использования",
       bodyHtml: `
         <p style="margin:0;color:var(--text-secondary)">
-          Это учебный хакатон-прототип Notamedia AI. Авторизация работает локально в браузере (демо-режим):
-          имя и почта хранятся в localStorage, пароль нигде не сохраняется. Ключ API модели хранится только в sessionStorage текущей вкладки.
+          Это хакатон-прототип Notamedia AI. Учётные записи хранятся в базе данных сервера: пароль сохраняется только в виде хеша scrypt со случайной солью, а сессия передаётся через cookie HttpOnly. В браузере (localStorage) хранятся только тема, аватар и настройки интерфейса; ключ API модели хранится в sessionStorage текущей вкладки.
         </p>
       `,
       footHtml: '<button type="button" class="btn btn-blue btn-sm" id="legalOkBtn">Понятно</button>',
@@ -1373,13 +1429,13 @@
               ${isReg ? `
                 <div class="field">
                   <label for="authName">Имя</label>
-                  <input id="authName" class="input" placeholder="Как к вам обращаться" autocomplete="name" />
+                  <input id="authName" class="input" placeholder="Как к вам обращаться" autocomplete="name" maxlength="80" value="${esc(state.authFormName)}" />
                 </div>
               ` : ""}
 
               <div class="field">
                 <label for="authEmail">Электронная почта</label>
-                <input id="authEmail" type="email" class="input" placeholder="name@example.com" autocomplete="email" />
+                <input id="authEmail" type="email" class="input" placeholder="name@example.com" autocomplete="email" value="${esc(state.authFormEmail)}" />
               </div>
 
               <div class="field">
@@ -1406,7 +1462,7 @@
 
               ${state.authError ? `<div class="form-error">${esc(state.authError)}</div>` : ""}
 
-              <button type="submit" class="btn btn-green btn-full">${isReg ? "Создать аккаунт" : "Войти"}</button>
+              <button type="submit" class="btn btn-green btn-full" ${state.authSubmitting ? "disabled" : ""}>${state.authSubmitting ? "Подождите..." : (isReg ? "Создать аккаунт" : "Войти")}</button>
             </form>
 
             <div class="auth-divider">или продолжить с</div>
@@ -2143,7 +2199,7 @@
                 <div class="settings-card-ico">${ICONS.user}</div>
                 <div>
                   <h3>Профиль и вход</h3>
-                  <p>Ваши данные и параметры входа в Notamedia AI (демо-профиль в браузере).</p>
+                  <p>Данные аккаунта загружаются с сервера; аватар и тема сохраняются в браузере.</p>
                 </div>
               </div>
               <div class="profile-grid">
@@ -2157,12 +2213,12 @@
                 <div style="display:flex;flex-direction:column;gap:10px">
                   <div class="field" style="margin:0">
                     <label for="setName">Имя</label>
-                    <input id="setName" class="input" value="${esc(d.name)}" />
+                    <input id="setName" class="input" value="${esc(d.name)}" readonly />
                   </div>
                   <div class="setting-row-inline">
                     <div class="field" style="margin:0">
                       <label for="setEmail">Электронная почта</label>
-                      <input id="setEmail" type="email" class="input" value="${esc(d.email)}" />
+                      <input id="setEmail" type="email" class="input" value="${esc(d.email)}" readonly />
                     </div>
                     <button type="button" class="btn btn-outline btn-sm" id="btnDemoChangeEmail">Изменить почту</button>
                   </div>
@@ -2270,6 +2326,10 @@
   // ===== MAIN RENDER & EVENT BINDING =====
   function render() {
     const app = document.getElementById("app");
+    if (!state.authChecked) {
+      app.innerHTML = '<div class="auth-page" style="align-items:center;justify-content:center;color:var(--text-muted)">Загрузка...</div>';
+      return;
+    }
     if (!state.profile) {
       app.innerHTML = renderAuth();
       bindAuthEvents();
@@ -2290,23 +2350,40 @@
     }
   }
 
-  function completeDemoLogin(name, email, isNewRegistration = false) {
-    state.profile = {
-      name: name || "Анна Смирнова",
-      email: email || "anna@example.com",
-      avatar: "",
-    };
-    saveJson(localStorage, STORAGE_PROFILE, state.profile);
+  async function completeServerAuth(user, isNewRegistration = false) {
+    setProfileFromUser(user);
     state.authError = "";
+    state.authFormName = "";
+    state.authFormEmail = "";
     if (isNewRegistration) {
       state.onboarded = false;
       localStorage.removeItem(STORAGE_ONBOARDED);
     }
     state.route = "workspace";
-    loadServerState().then(() => render()).catch((e) => {
-      toast(e.message, "error");
-      render();
-    });
+    try {
+      await loadServerState();
+    } catch (e) {
+      if (state.profile) toast(e.message, "error");
+    }
+    render();
+  }
+
+  async function performLogout() {
+    state.profileMenuOpen = false;
+    try {
+      await api("/api/logout", { method: "POST", body: "{}", skipAuthRedirect: true });
+    } catch {
+      // ignore network error on logout
+    }
+    state.profile = null;
+    state.sites = [];
+    state.tasks = [];
+    state.activeTaskId = null;
+    state.settingsDraft = null;
+    sessionStorage.removeItem(SESSION_API_CFG);
+    state.authTab = "login";
+    state.authError = "";
+    render();
   }
 
   function bindAuthEvents() {
@@ -2314,6 +2391,11 @@
     const tabReg = document.getElementById("tabRegister");
     if (tabLogin) tabLogin.onclick = () => { state.authTab = "login"; state.authError = ""; render(); };
     if (tabReg) tabReg.onclick = () => { state.authTab = "register"; state.authError = ""; render(); };
+
+    const nameInp = document.getElementById("authName");
+    if (nameInp) nameInp.oninput = (e) => { state.authFormName = e.target.value; };
+    const emailInp = document.getElementById("authEmail");
+    if (emailInp) emailInp.oninput = (e) => { state.authFormEmail = e.target.value; };
 
     const t1 = document.getElementById("togglePass1");
     if (t1) t1.onclick = () => { state.showPass1 = !state.showPass1; render(); };
@@ -2324,25 +2406,27 @@
       el.onclick = () => openLegalModal(el.getAttribute("data-legal"));
     });
 
+    const showOauthInfo = () => {
+      state.authError = "Вход через Google и Яндекс пока не подключён. Войдите по почте и паролю.";
+      render();
+    };
     const gBtn = document.getElementById("oauthGoogle");
-    if (gBtn) gBtn.onclick = () => completeDemoLogin("Анна Смирнова", "anna@gmail.com", false);
+    if (gBtn) gBtn.onclick = showOauthInfo;
     const yBtn = document.getElementById("oauthYandex");
-    if (yBtn) yBtn.onclick = () => completeDemoLogin("Анна Смирнова", "anna@yandex.ru", false);
+    if (yBtn) yBtn.onclick = showOauthInfo;
 
     const form = document.getElementById("authForm");
     if (form) {
-      form.onsubmit = (e) => {
+      form.onsubmit = async (e) => {
         e.preventDefault();
+        if (state.authSubmitting) return;
         const isReg = state.authTab === "register";
         const email = (document.getElementById("authEmail").value || "").trim();
         const pass = document.getElementById("authPass").value || "";
+        state.authFormEmail = email;
+
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
           state.authError = "Введите корректную электронную почту.";
-          render();
-          return;
-        }
-        if (pass.length < 8) {
-          state.authError = "Пароль должен содержать не менее 8 символов.";
           render();
           return;
         }
@@ -2350,8 +2434,19 @@
           const name = (document.getElementById("authName").value || "").trim();
           const pass2 = document.getElementById("authPass2").value || "";
           const agree = document.getElementById("authAgree").checked;
+          state.authFormName = name;
           if (!name) {
             state.authError = "Укажите ваше имя.";
+            render();
+            return;
+          }
+          if (name.length > 80) {
+            state.authError = "Имя не должно превышать 80 символов.";
+            render();
+            return;
+          }
+          if (pass.length < 8) {
+            state.authError = "Пароль должен содержать не менее 8 символов.";
             render();
             return;
           }
@@ -2365,11 +2460,44 @@
             render();
             return;
           }
-          completeDemoLogin(name, email, true);
+          state.authSubmitting = true;
+          state.authError = "";
+          render();
+          try {
+            const res = await api("/api/register", {
+              method: "POST",
+              body: JSON.stringify({ name, email, password: pass }),
+              skipAuthRedirect: true,
+            });
+            state.authSubmitting = false;
+            await completeServerAuth(res.user, true);
+          } catch (err) {
+            state.authSubmitting = false;
+            state.authError = err.message || "Не удалось создать аккаунт.";
+            render();
+          }
         } else {
-          const guessedName = email.split("@")[0];
-          const pretty = guessedName.charAt(0).toUpperCase() + guessedName.slice(1);
-          completeDemoLogin(pretty || "Анна Смирнова", email, false);
+          if (!pass) {
+            state.authError = "Введите пароль.";
+            render();
+            return;
+          }
+          state.authSubmitting = true;
+          state.authError = "";
+          render();
+          try {
+            const res = await api("/api/login", {
+              method: "POST",
+              body: JSON.stringify({ email, password: pass }),
+              skipAuthRedirect: true,
+            });
+            state.authSubmitting = false;
+            await completeServerAuth(res.user, false);
+          } catch (err) {
+            state.authSubmitting = false;
+            state.authError = err.message || "Неверный email или пароль";
+            render();
+          }
         }
       };
     }
@@ -2388,24 +2516,11 @@
 
     const menuSwitch = document.getElementById("menuSwitchProfile");
     if (menuSwitch) {
-      menuSwitch.onclick = () => {
-        state.profileMenuOpen = false;
-        state.profile = null;
-        localStorage.removeItem(STORAGE_PROFILE);
-        state.authTab = "login";
-        render();
-      };
+      menuSwitch.onclick = () => { performLogout(); };
     }
     const menuLogout = document.getElementById("menuLogout");
     if (menuLogout) {
-      menuLogout.onclick = () => {
-        state.profileMenuOpen = false;
-        state.profile = null;
-        localStorage.removeItem(STORAGE_PROFILE);
-        sessionStorage.removeItem(SESSION_API_CFG);
-        state.authTab = "login";
-        render();
-      };
+      menuLogout.onclick = () => { performLogout(); };
     }
 
     // Navigation buttons
@@ -2639,9 +2754,9 @@
         };
       }
       const btnEmail = document.getElementById("btnDemoChangeEmail");
-      if (btnEmail) btnEmail.onclick = () => toast("Отредактируйте поле почты и нажмите «Сохранить изменения»", "info");
+      if (btnEmail) btnEmail.onclick = () => toast("Смена почты пока не поддерживается в этой версии", "info");
       const btnPass = document.getElementById("btnDemoChangePass");
-      if (btnPass) btnPass.onclick = () => toast("В демо-режиме пароль на сервере не хранится", "info");
+      if (btnPass) btnPass.onclick = () => toast("Смена пароля пока не поддерживается в этой версии", "info");
 
       document.querySelectorAll("[data-theme-pick]").forEach((btn) => {
         btn.onclick = () => {
@@ -2672,11 +2787,10 @@
       const btnSave = document.getElementById("btnSaveSettings");
       if (btnSave) {
         btnSave.onclick = () => {
-          state.profile = {
-            name: (d.name || "").trim() || "Анна Смирнова",
-            email: (d.email || "").trim() || "anna@example.com",
-            avatar: d.avatar || "",
-          };
+          if (state.profile) {
+            state.profile.avatar = d.avatar || "";
+            saveAvatarPref(state.profile.id, state.profile.avatar);
+          }
           state.settings = {
             language: "ru",
             theme: d.theme,
@@ -2687,7 +2801,6 @@
           };
           state.previewWidth = state.settings.previewWidth;
           state.previewTab = state.settings.previewTab;
-          saveJson(localStorage, STORAGE_PROFILE, state.profile);
           saveJson(localStorage, STORAGE_SETTINGS, state.settings);
           applyTheme(state.settings.theme);
           state.settingsDraft = null;
@@ -2712,15 +2825,25 @@
 
   // ===== INIT =====
   async function init() {
+    try {
+      localStorage.removeItem(STORAGE_LEGACY_PROFILE);
+    } catch {
+      // ignore
+    }
     render();
-    if (state.profile) {
-      try {
-        await loadServerState();
-      } catch (e) {
+    try {
+      const me = await api("/api/me", { skipAuthRedirect: true });
+      setProfileFromUser(me.user);
+      state.authChecked = true;
+      await loadServerState();
+    } catch (e) {
+      state.profile = null;
+      state.authChecked = true;
+      if (e && e.status && e.status !== 401) {
         toast("Не удалось подключиться к серверу: " + e.message, "error");
       }
-      render();
     }
+    render();
   }
 
   init();

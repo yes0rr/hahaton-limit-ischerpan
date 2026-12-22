@@ -1,112 +1,439 @@
 import json
+import os
 import sqlite3
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import unquote, urlparse
 
 from .sandbox import DATA_DIR, PRIMARY_SITE_SLUG, get_site_allowed_files, sanitize_slug
 
+ROOT_DIR = DATA_DIR.parent
 DB_PATH = DATA_DIR / "app.db"
 MESSAGES_PATH = DATA_DIR / "messages.json"
+
+VALID_TASK_STATUSES = (
+    "draft",
+    "confirmed",
+    "in_progress",
+    "review",
+    "accepted",
+    "rejected",
+    "rolled_back",
+    "declined",
+)
 
 
 def now_str() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def get_conn() -> sqlite3.Connection:
+def utc_now_str(offset_seconds: int = 0) -> str:
+    dt = datetime.now(timezone.utc) + timedelta(seconds=offset_seconds)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _read_env_file_value(key: str) -> str:
+    env_path = ROOT_DIR / ".env"
+    if not env_path.exists():
+        return ""
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        if k.strip() == key:
+            return v.strip().strip('"').strip("'")
+    return ""
+
+
+def get_database_url() -> str:
+    if "DATABASE_URL" in os.environ:
+        return os.environ["DATABASE_URL"].strip()
+    return _read_env_file_value("DATABASE_URL")
+
+
+def is_postgres() -> bool:
+    url = get_database_url()
+    return url.startswith("postgresql://") or url.startswith("postgres://")
+
+
+def get_db_backend() -> str:
+    return "postgresql" if is_postgres() else "sqlite"
+
+
+class _PgRow(dict):
+    """Dict row that also supports integer indexing like sqlite3.Row."""
+
+    def __init__(self, columns: Sequence[str], values: Sequence[Any]):
+        super().__init__(zip(columns, values))
+        self._values = tuple(values)
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, int):
+            return self._values[key]
+        return super().__getitem__(key)
+
+
+def _open_pg_raw(url: str) -> Tuple[Any, str]:
+    try:
+        import psycopg  # type: ignore
+
+        conn = psycopg.connect(url)
+        return conn, "psycopg"
+    except ImportError:
+        pass
+
+    try:
+        import pg8000.dbapi  # type: ignore
+
+        parsed = urlparse(url)
+        kwargs: Dict[str, Any] = {
+            "user": unquote(parsed.username or ""),
+            "password": unquote(parsed.password or ""),
+            "host": parsed.hostname or "127.0.0.1",
+            "port": parsed.port or 5432,
+            "database": (parsed.path or "").lstrip("/") or "postgres",
+        }
+        conn = pg8000.dbapi.connect(**kwargs)
+        return conn, "pg8000"
+    except ImportError as exc:
+        raise RuntimeError(
+            "Для PostgreSQL нужен драйвер psycopg или pg8000. "
+            "Установите: pip install \"psycopg[binary]\" (или pip install pg8000)."
+        ) from exc
+
+
+class _DBCursor:
+    def __init__(self, raw_cursor: Any, backend: str):
+        self._cur = raw_cursor
+        self._backend = backend
+
+    @property
+    def lastrowid(self) -> Optional[int]:
+        return getattr(self._cur, "lastrowid", None)
+
+    def _wrap_row(self, row: Any) -> Any:
+        if row is None:
+            return None
+        if self._backend == "sqlite":
+            return row
+        cols = [desc[0] for desc in (self._cur.description or [])]
+        return _PgRow(cols, row)
+
+    def fetchone(self) -> Any:
+        return self._wrap_row(self._cur.fetchone())
+
+    def fetchall(self) -> List[Any]:
+        rows = self._cur.fetchall()
+        if self._backend == "sqlite":
+            return rows
+        cols = [desc[0] for desc in (self._cur.description or [])]
+        return [_PgRow(cols, r) for r in rows]
+
+
+class _DBConn:
+    """Thin DB-API wrapper unifying SQLite and PostgreSQL for backend/db.py."""
+
+    def __init__(self, raw_conn: Any, backend: str, driver: str = "sqlite3"):
+        self._conn = raw_conn
+        self.backend = backend
+        self.driver = driver
+
+    def _adapt_sql(self, sql: str) -> str:
+        if self.backend == "postgresql":
+            return sql.replace("?", "%s")
+        return sql
+
+    def execute(self, sql: str, params: Sequence[Any] = ()) -> _DBCursor:
+        adapted = self._adapt_sql(sql)
+        if self.backend == "sqlite":
+            cur = self._conn.execute(adapted, params)
+            return _DBCursor(cur, "sqlite")
+        cur = self._conn.cursor()
+        if params:
+            cur.execute(adapted, tuple(params))
+        else:
+            cur.execute(adapted)
+        return _DBCursor(cur, "postgresql")
+
+    def insert_returning_id(self, sql: str, params: Sequence[Any] = ()) -> int:
+        if self.backend == "postgresql":
+            cur = self.execute(f"{sql.rstrip().rstrip(';')} RETURNING id", params)
+            row = cur.fetchone()
+            return int(row[0])
+        cur = self.execute(sql, params)
+        return int(cur.lastrowid)
+
+    def executescript(self, script: str) -> None:
+        if self.backend == "sqlite":
+            self._conn.executescript(script)
+            return
+        for stmt in script.split(";"):
+            clean = stmt.strip()
+            if clean:
+                self.execute(clean)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> "_DBConn":
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        if exc_type is None:
+            self.commit()
+        else:
+            self.rollback()
+
+
+def get_conn() -> _DBConn:
+    if is_postgres():
+        raw, driver = _open_pg_raw(get_database_url())
+        return _DBConn(raw, "postgresql", driver)
+
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH))
-    conn.row_factory = sqlite3.Row
-    return conn
+    raw = sqlite3.connect(str(DB_PATH), timeout=15)
+    raw.row_factory = sqlite3.Row
+    raw.execute("PRAGMA foreign_keys = ON")
+    raw.execute("PRAGMA busy_timeout = 15000")
+    raw.execute("PRAGMA journal_mode = WAL")
+    return _DBConn(raw, "sqlite", "sqlite3")
+
+
+_STATUS_CHECK_SQL = (
+    "status IN ('draft', 'confirmed', 'in_progress', 'review', "
+    "'accepted', 'rejected', 'rolled_back', 'declined')"
+)
+
+_PG_SCHEMA_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS sites (
+        id SERIAL PRIMARY KEY,
+        slug TEXT UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        domain TEXT NOT NULL DEFAULT '',
+        description TEXT NOT NULL DEFAULT '',
+        is_primary INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    )
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS tasks (
+        id SERIAL PRIMARY KEY,
+        site_id INTEGER NOT NULL DEFAULT 1 REFERENCES sites(id) ON DELETE CASCADE,
+        in_chat INTEGER NOT NULL DEFAULT 0,
+        source_message_id TEXT NOT NULL DEFAULT '',
+        source_message TEXT NOT NULL,
+        clarity TEXT NOT NULL DEFAULT 'новое',
+        review_hint TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        page TEXT NOT NULL DEFAULT '',
+        files_json TEXT NOT NULL DEFAULT '[]',
+        change_desc TEXT NOT NULL DEFAULT '',
+        expected_result TEXT NOT NULL DEFAULT '',
+        acceptance_checks_json TEXT NOT NULL DEFAULT '[]',
+        questions_json TEXT NOT NULL DEFAULT '[]',
+        unresolved_critical_questions_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'draft' CHECK ({_STATUS_CHECK_SQL}),
+        human_confirmed INTEGER NOT NULL DEFAULT 0,
+        out_of_scope_warning TEXT NOT NULL DEFAULT '',
+        accepted_commit_hash TEXT NOT NULL DEFAULT '',
+        before_snapshot_json TEXT NOT NULL DEFAULT '{{}}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS attempts (
+        id SERIAL PRIMARY KEY,
+        task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        number INTEGER NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'demo',
+        model_name TEXT NOT NULL DEFAULT 'Demo-Agent',
+        summary TEXT NOT NULL DEFAULT '',
+        changed_files_json TEXT NOT NULL DEFAULT '[]',
+        out_of_scope_files_json TEXT NOT NULL DEFAULT '[]',
+        proposed_files_json TEXT NOT NULL DEFAULT '{}',
+        diff_text TEXT NOT NULL DEFAULT '',
+        diff_files_json TEXT NOT NULL DEFAULT '[]',
+        auto_checks_json TEXT NOT NULL DEFAULT '[]',
+        reviewer_notes_json TEXT NOT NULL DEFAULT '[]',
+        decision TEXT NOT NULL DEFAULT 'pending',
+        comment TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        decided_at TEXT NOT NULL DEFAULT '',
+        UNIQUE(task_id, number)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS users (
+        id SERIAL PRIMARY KEY,
+        email TEXT UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS sessions (
+        id SERIAL PRIMARY KEY,
+        token_hash TEXT UNIQUE NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS audit_log (
+        id SERIAL PRIMARY KEY,
+        task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        event_type TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        message TEXT NOT NULL,
+        details_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+    )
+    """,
+    "ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE SET NULL",
+    "CREATE INDEX IF NOT EXISTS idx_tasks_site_id ON tasks(site_id)",
+    "CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)",
+    "CREATE INDEX IF NOT EXISTS idx_attempts_task_id ON attempts(task_id)",
+    "CREATE INDEX IF NOT EXISTS idx_audit_log_task_id ON audit_log(task_id)",
+    "CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)",
+)
+
+_SQLITE_SCHEMA_SCRIPT = f"""
+CREATE TABLE IF NOT EXISTS sites (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    domain TEXT DEFAULT '',
+    description TEXT DEFAULT '',
+    is_primary INTEGER DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    site_id INTEGER DEFAULT 1 REFERENCES sites(id) ON DELETE CASCADE,
+    in_chat INTEGER DEFAULT 0,
+    source_message_id TEXT DEFAULT '',
+    source_message TEXT NOT NULL,
+    clarity TEXT DEFAULT 'новое',
+    review_hint TEXT DEFAULT '',
+    title TEXT DEFAULT '',
+    page TEXT DEFAULT '',
+    files_json TEXT DEFAULT '[]',
+    change_desc TEXT DEFAULT '',
+    expected_result TEXT DEFAULT '',
+    acceptance_checks_json TEXT DEFAULT '[]',
+    questions_json TEXT DEFAULT '[]',
+    unresolved_critical_questions_json TEXT DEFAULT '[]',
+    status TEXT DEFAULT 'draft' CHECK ({_STATUS_CHECK_SQL}),
+    human_confirmed INTEGER DEFAULT 0,
+    out_of_scope_warning TEXT DEFAULT '',
+    accepted_commit_hash TEXT DEFAULT '',
+    before_snapshot_json TEXT DEFAULT '{{}}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    number INTEGER NOT NULL,
+    mode TEXT DEFAULT 'demo',
+    model_name TEXT DEFAULT 'Demo-Agent',
+    summary TEXT DEFAULT '',
+    changed_files_json TEXT DEFAULT '[]',
+    out_of_scope_files_json TEXT DEFAULT '[]',
+    proposed_files_json TEXT DEFAULT '{{}}',
+    diff_text TEXT DEFAULT '',
+    diff_files_json TEXT DEFAULT '[]',
+    auto_checks_json TEXT DEFAULT '[]',
+    reviewer_notes_json TEXT DEFAULT '[]',
+    decision TEXT DEFAULT 'pending',
+    comment TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    decided_at TEXT DEFAULT '',
+    UNIQUE(task_id, number),
+    FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash TEXT UNIQUE NOT NULL,
+    user_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    user_id INTEGER,
+    event_type TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    message TEXT NOT NULL,
+    details_json TEXT DEFAULT '{{}}',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_site_id ON tasks(site_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+CREATE INDEX IF NOT EXISTS idx_attempts_task_id ON attempts(task_id);
+CREATE INDEX IF NOT EXISTS idx_audit_log_task_id ON audit_log(task_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+"""
 
 
 def init_db() -> None:
     conn = get_conn()
     try:
         with conn:
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS sites (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    slug TEXT UNIQUE NOT NULL,
-                    name TEXT NOT NULL,
-                    domain TEXT DEFAULT '',
-                    description TEXT DEFAULT '',
-                    is_primary INTEGER DEFAULT 0,
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS tasks (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    site_id INTEGER DEFAULT 1,
-                    in_chat INTEGER DEFAULT 0,
-                    source_message_id TEXT DEFAULT '',
-                    source_message TEXT NOT NULL,
-                    clarity TEXT DEFAULT 'новое',
-                    review_hint TEXT DEFAULT '',
-                    title TEXT DEFAULT '',
-                    page TEXT DEFAULT '',
-                    files_json TEXT DEFAULT '[]',
-                    change_desc TEXT DEFAULT '',
-                    expected_result TEXT DEFAULT '',
-                    acceptance_checks_json TEXT DEFAULT '[]',
-                    questions_json TEXT DEFAULT '[]',
-                    unresolved_critical_questions_json TEXT DEFAULT '[]',
-                    status TEXT DEFAULT 'draft',
-                    human_confirmed INTEGER DEFAULT 0,
-                    out_of_scope_warning TEXT DEFAULT '',
-                    accepted_commit_hash TEXT DEFAULT '',
-                    before_snapshot_json TEXT DEFAULT '{}',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS attempts (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    task_id INTEGER NOT NULL,
-                    number INTEGER NOT NULL,
-                    mode TEXT DEFAULT 'demo',
-                    model_name TEXT DEFAULT 'Demo-Agent',
-                    summary TEXT DEFAULT '',
-                    changed_files_json TEXT DEFAULT '[]',
-                    out_of_scope_files_json TEXT DEFAULT '[]',
-                    proposed_files_json TEXT DEFAULT '{}',
-                    diff_text TEXT DEFAULT '',
-                    diff_files_json TEXT DEFAULT '[]',
-                    auto_checks_json TEXT DEFAULT '[]',
-                    reviewer_notes_json TEXT DEFAULT '[]',
-                    decision TEXT DEFAULT 'pending',
-                    comment TEXT DEFAULT '',
-                    created_at TEXT NOT NULL,
-                    decided_at TEXT DEFAULT '',
-                    FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
-                );
-
-                CREATE TABLE IF NOT EXISTS audit_log (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    task_id INTEGER NOT NULL,
-                    event_type TEXT NOT NULL,
-                    actor TEXT NOT NULL,
-                    message TEXT NOT NULL,
-                    details_json TEXT DEFAULT '{}',
-                    created_at TEXT NOT NULL,
-                    FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
-                );
-                """
-            )
-            # Мягкая миграция, если БД была создана ранее без site_id / in_chat
-            cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
-            if "site_id" not in cols:
-                conn.execute("ALTER TABLE tasks ADD COLUMN site_id INTEGER DEFAULT 1")
-            if "in_chat" not in cols:
-                conn.execute("ALTER TABLE tasks ADD COLUMN in_chat INTEGER DEFAULT 0")
-                # Всё, что уже трогали или пользовательское — сразу показываем в чате
-                conn.execute(
-                    """
-                    UPDATE tasks SET in_chat = 1
-                    WHERE title != '' OR status != 'draft' OR source_message_id NOT LIKE 'T%'
-                    """
-                )
+            if conn.backend == "postgresql":
+                for stmt in _PG_SCHEMA_STATEMENTS:
+                    conn.execute(stmt)
+            else:
+                conn.executescript(_SQLITE_SCHEMA_SCRIPT)
+                # Мягкая миграция, если БД была создана ранее без site_id / in_chat
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+                if "site_id" not in cols:
+                    conn.execute("ALTER TABLE tasks ADD COLUMN site_id INTEGER DEFAULT 1")
+                if "in_chat" not in cols:
+                    conn.execute("ALTER TABLE tasks ADD COLUMN in_chat INTEGER DEFAULT 0")
+                    conn.execute(
+                        """
+                        UPDATE tasks SET in_chat = 1
+                        WHERE title != '' OR status != 'draft' OR source_message_id NOT LIKE 'T%'
+                        """
+                    )
+                audit_cols = {r[1] for r in conn.execute("PRAGMA table_info(audit_log)").fetchall()}
+                if "user_id" not in audit_cols:
+                    conn.execute("ALTER TABLE audit_log ADD COLUMN user_id INTEGER")
     finally:
         conn.close()
 
@@ -120,7 +447,7 @@ def seed_preset_messages() -> None:
             # 1. Основной учебный сайт
             site_row = conn.execute("SELECT id FROM sites WHERE slug = ?", (PRIMARY_SITE_SLUG,)).fetchone()
             if not site_row:
-                cur = conn.execute(
+                primary_id = conn.insert_returning_id(
                     """
                     INSERT INTO sites (slug, name, domain, description, is_primary, created_at)
                     VALUES (?, ?, ?, ?, 1, ?)
@@ -133,16 +460,15 @@ def seed_preset_messages() -> None:
                         ts,
                     ),
                 )
-                primary_id = cur.lastrowid
             else:
                 primary_id = site_row["id"]
 
-            # 2. Учебные сообщения T1-T8 (лежат во входящих сайта «Открытый город», T1 сразу открываем в чате если чат пуст)
-            count = conn.execute("SELECT COUNT(*) FROM tasks WHERE site_id = ?", (primary_id,)).fetchone()[0]
+            # 2. Учебные сообщения T1-T8
+            count = conn.execute("SELECT COUNT(*) AS cnt FROM tasks WHERE site_id = ?", (primary_id,)).fetchone()[0]
             if count == 0 and MESSAGES_PATH.exists():
                 messages = json.loads(MESSAGES_PATH.read_text(encoding="utf-8"))
                 for m in messages:
-                    cur = conn.execute(
+                    task_id = conn.insert_returning_id(
                         """
                         INSERT INTO tasks (
                             site_id, in_chat, source_message_id, source_message, clarity, review_hint,
@@ -160,7 +486,6 @@ def seed_preset_messages() -> None:
                             ts,
                         ),
                     )
-                    task_id = cur.lastrowid
                     conn.execute(
                         """
                         INSERT INTO audit_log (task_id, event_type, actor, message, details_json, created_at)
@@ -182,15 +507,20 @@ def reset_db() -> None:
     conn = get_conn()
     try:
         with conn:
-            conn.executescript(
-                """
-                DELETE FROM audit_log;
-                DELETE FROM attempts;
-                DELETE FROM tasks;
-                DELETE FROM sites;
-                DELETE FROM sqlite_sequence;
-                """
-            )
+            if conn.backend == "postgresql":
+                conn.execute("TRUNCATE TABLE audit_log, attempts, tasks, sites RESTART IDENTITY CASCADE")
+            else:
+                conn.execute("DELETE FROM audit_log")
+                conn.execute("DELETE FROM attempts")
+                conn.execute("DELETE FROM tasks")
+                conn.execute("DELETE FROM sites")
+                has_seq = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'"
+                ).fetchone()
+                if has_seq:
+                    conn.execute(
+                        "DELETE FROM sqlite_sequence WHERE name IN ('sites', 'tasks', 'attempts', 'audit_log')"
+                    )
     finally:
         conn.close()
     seed_preset_messages()
@@ -261,30 +591,37 @@ def create_site(name: str, domain: str = "", description: str = "") -> Dict[str,
         dom = domain.strip() or f"{slug}.local"
         ts = now_str()
         with conn:
-            cur = conn.execute(
+            site_id = conn.insert_returning_id(
                 """
                 INSERT INTO sites (slug, name, domain, description, is_primary, created_at)
                 VALUES (?, ?, ?, ?, 0, ?)
                 """,
                 (slug, name.strip(), dom, description.strip() or "Подключённый клиентский сайт", ts),
             )
-            site_id = cur.lastrowid
         return get_site(site_id)
     finally:
         conn.close()
 
 
-def add_audit(task_id: int, event_type: str, actor: str, message: str, details: Optional[dict] = None) -> None:
+def add_audit(
+    task_id: int,
+    event_type: str,
+    actor: str,
+    message: str,
+    details: Optional[dict] = None,
+    user_id: Optional[int] = None,
+) -> None:
     conn = get_conn()
     try:
         with conn:
             conn.execute(
                 """
-                INSERT INTO audit_log (task_id, event_type, actor, message, details_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO audit_log (task_id, user_id, event_type, actor, message, details_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     task_id,
+                    user_id,
                     event_type,
                     actor,
                     message,
@@ -296,7 +633,7 @@ def add_audit(task_id: int, event_type: str, actor: str, message: str, details: 
         conn.close()
 
 
-def _row_to_task(row: sqlite3.Row, site_slug: str = PRIMARY_SITE_SLUG) -> Dict[str, Any]:
+def _row_to_task(row: Any, site_slug: str = PRIMARY_SITE_SLUG) -> Dict[str, Any]:
     return {
         "id": row["id"],
         "site_id": row["site_id"] or 1,
@@ -323,7 +660,7 @@ def _row_to_task(row: sqlite3.Row, site_slug: str = PRIMARY_SITE_SLUG) -> Dict[s
     }
 
 
-def _row_to_attempt(row: sqlite3.Row, site_slug: str = PRIMARY_SITE_SLUG) -> Dict[str, Any]:
+def _row_to_attempt(row: Any, site_slug: str = PRIMARY_SITE_SLUG) -> Dict[str, Any]:
     return {
         "id": row["id"],
         "task_id": row["task_id"],
@@ -378,7 +715,9 @@ def list_tasks(site_id: Optional[int] = None, include_details: bool = False) -> 
                     for l in log_rows
                 ]
             else:
-                att_count = conn.execute("SELECT COUNT(*) FROM attempts WHERE task_id = ?", (t["id"],)).fetchone()[0]
+                att_count = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM attempts WHERE task_id = ?", (t["id"],)
+                ).fetchone()[0]
                 t["attempts_count"] = att_count
             tasks.append(t)
         return tasks
@@ -446,14 +785,19 @@ def get_task_rollback_data(task_id: int) -> tuple[str, Dict[str, str]]:
         conn.close()
 
 
-def create_custom_task(message: str, site_id: int = 1) -> int:
+def create_custom_task(
+    message: str,
+    site_id: int = 1,
+    actor: str = "Заказчик",
+    user_id: Optional[int] = None,
+) -> int:
     ts = now_str()
     conn = get_conn()
     try:
         with conn:
-            count = conn.execute("SELECT COUNT(*) FROM tasks WHERE site_id = ?", (site_id,)).fetchone()[0]
+            count = conn.execute("SELECT COUNT(*) AS cnt FROM tasks WHERE site_id = ?", (site_id,)).fetchone()[0]
             msg_id = f"C{count + 1}"
-            cur = conn.execute(
+            task_id = conn.insert_returning_id(
                 """
                 INSERT INTO tasks (
                     site_id, in_chat, source_message_id, source_message, clarity, status, created_at, updated_at
@@ -461,13 +805,12 @@ def create_custom_task(message: str, site_id: int = 1) -> int:
                 """,
                 (site_id, msg_id, message.strip(), ts, ts),
             )
-            task_id = cur.lastrowid
             conn.execute(
                 """
-                INSERT INTO audit_log (task_id, event_type, actor, message, details_json, created_at)
-                VALUES (?, 'message_received', 'Заказчик', ?, '{}', ?)
+                INSERT INTO audit_log (task_id, user_id, event_type, actor, message, details_json, created_at)
+                VALUES (?, ?, 'message_received', ?, ?, '{}', ?)
                 """,
-                (task_id, f"Новое сообщение {msg_id}: «{message.strip()}»", ts),
+                (task_id, user_id, actor, f"Новое сообщение {msg_id}: «{message.strip()}»", ts),
             )
             return task_id
     finally:
@@ -532,7 +875,7 @@ def insert_attempt(
     try:
         with conn:
             last_num = conn.execute(
-                "SELECT COALESCE(MAX(number), 0) FROM attempts WHERE task_id = ?", (task_id,)
+                "SELECT COALESCE(MAX(number), 0) AS max_num FROM attempts WHERE task_id = ?", (task_id,)
             ).fetchone()[0]
             num = last_num + 1
             conn.execute(
@@ -609,7 +952,7 @@ def compute_stats(site_id: Optional[int] = None) -> Dict[str, Any]:
         or t["status"] == "declined"
     ]
 
-    att_by_task: Dict[int, List[sqlite3.Row]] = {}
+    att_by_task: Dict[int, List[Any]] = {}
     for a in attempts:
         att_by_task.setdefault(a["task_id"], []).append(a)
 
@@ -619,7 +962,7 @@ def compute_stats(site_id: Optional[int] = None) -> Dict[str, Any]:
         t_atts = att_by_task.get(t["id"], [])
         if t_atts:
             attempts_for_done.append(len(t_atts))
-            if len(t_atts) == 1:
+            if t["status"] == "accepted" and len(t_atts) == 1:
                 accepted_first_try += 1
 
     rejection_comments = [
@@ -640,3 +983,158 @@ def compute_stats(site_id: Optional[int] = None) -> Dict[str, Any]:
         "avg_attempts": avg_attempts,
         "rejection_reasons": rejection_comments[:10],
     }
+
+
+def create_user(email: str, name: str, password_hash: str) -> Optional[Dict[str, Any]]:
+    norm_email = email.strip().lower()
+    clean_name = name.strip()
+    ts = utc_now_str()
+    conn = get_conn()
+    try:
+        existing = conn.execute("SELECT id FROM users WHERE email = ?", (norm_email,)).fetchone()
+        if existing:
+            return None
+        with conn:
+            user_id = conn.insert_returning_id(
+                """
+                INSERT INTO users (email, name, password_hash, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (norm_email, clean_name, password_hash, ts),
+            )
+        return {
+            "id": user_id,
+            "email": norm_email,
+            "name": clean_name,
+            "created_at": ts,
+        }
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "unique" in msg or "duplicate" in msg:
+            return None
+        raise
+    finally:
+        conn.close()
+
+
+def get_user_by_email(email: str) -> Optional[Dict[str, Any]]:
+    norm_email = email.strip().lower()
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT id, email, name, password_hash, created_at FROM users WHERE email = ?",
+            (norm_email,),
+        ).fetchone()
+        if not row:
+            return None
+        return {
+            "id": row["id"],
+            "email": row["email"],
+            "name": row["name"],
+            "password_hash": row["password_hash"],
+            "created_at": row["created_at"],
+        }
+    finally:
+        conn.close()
+
+
+def get_user_by_id(user_id: int) -> Optional[Dict[str, Any]]:
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT id, email, name, created_at FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+        if not row:
+            return None
+        return {
+            "id": row["id"],
+            "email": row["email"],
+            "name": row["name"],
+            "created_at": row["created_at"],
+        }
+    finally:
+        conn.close()
+
+
+def create_session(user_id: int, token_hash: str, ttl_seconds: int = 7 * 24 * 60 * 60) -> Dict[str, Any]:
+    now_ts = utc_now_str()
+    exp_ts = utc_now_str(offset_seconds=ttl_seconds)
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now_ts,))
+            sess_id = conn.insert_returning_id(
+                """
+                INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (token_hash, user_id, now_ts, exp_ts, now_ts),
+            )
+        return {
+            "id": sess_id,
+            "user_id": user_id,
+            "created_at": now_ts,
+            "expires_at": exp_ts,
+            "last_seen_at": now_ts,
+        }
+    finally:
+        conn.close()
+
+
+def get_session_user(token_hash: str) -> Optional[Dict[str, Any]]:
+    if not token_hash:
+        return None
+    now_ts = utc_now_str()
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            """
+            SELECT s.id AS session_id, s.expires_at, u.id, u.email, u.name, u.created_at
+            FROM sessions s
+            JOIN users u ON u.id = s.user_id
+            WHERE s.token_hash = ?
+            """,
+            (token_hash,),
+        ).fetchone()
+        if not row:
+            return None
+        if str(row["expires_at"]) <= now_ts:
+            with conn:
+                conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now_ts,))
+            return None
+        with conn:
+            conn.execute(
+                "UPDATE sessions SET last_seen_at = ? WHERE id = ?",
+                (now_ts, row["session_id"]),
+            )
+        return {
+            "id": row["id"],
+            "email": row["email"],
+            "name": row["name"],
+            "created_at": row["created_at"],
+        }
+    finally:
+        conn.close()
+
+
+def delete_session(token_hash: str) -> None:
+    if not token_hash:
+        return
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+    finally:
+        conn.close()
+
+
+def cleanup_expired_sessions() -> int:
+    now_ts = utc_now_str()
+    conn = get_conn()
+    try:
+        with conn:
+            cur = conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now_ts,))
+            return int(cur.rowcount or 0)
+    finally:
+        conn.close()
