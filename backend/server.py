@@ -1,7 +1,10 @@
 import json
 import mimetypes
 import os
+import re
 import sys
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -28,29 +31,44 @@ from backend.auth import (
     verify_password,
 )
 from backend.checks import evaluate_handover_gate, run_auto_checks
+from backend.constructor_ai import (
+    answer_constructor_question,
+    generate_hints,
+    generate_page_blocks,
+)
 from backend.db import (
+    VALID_TASK_STATUSES,
     add_audit,
+    add_site_audit,
     compute_stats,
     create_custom_task,
     create_session,
     create_site,
     create_user,
+    delete_constructor_draft,
     delete_session,
-    get_session_user,
-    get_user_by_email,
+    get_attempt,
     get_attempt_proposed_files,
+    get_constructor_draft,
+    get_session_user,
     get_site,
     get_task_detail,
     get_task_rollback_data,
+    get_user_by_email,
+    get_user_by_id,
     insert_attempt,
+    list_site_audit,
     list_sites,
     list_tasks,
     reset_db,
+    save_constructor_draft,
     seed_preset_messages,
     update_attempt_decision,
     update_task_fields,
+    update_user_profile,
 )
 from backend.git_ops import (
+    GitOpError,
     commit_accepted_change,
     create_fork_branch,
     create_starter_site_files,
@@ -64,7 +82,6 @@ from backend.git_ops import (
     switch_branch,
 )
 from backend.llm_service import (
-    _extract_json_block,
     _parse_editor_response,
     build_editor_prompt,
     clarify_task,
@@ -82,17 +99,228 @@ from backend.sandbox import (
     get_site_workspace_dir,
     materialize_staging,
     read_workspace_files,
+    validate_filename,
 )
 
 FRONTEND_DIR = ROOT_DIR / "frontend"
-MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MB
+MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 МБ
+MAX_AVATAR_LEN = 220_000  # ~160 КБ картинка в base64 data URL
+_AVATAR_DATA_RE = re.compile(r"^data:image/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$")
+
+# Единая таблица допустимых переходов статусов задач
+ALLOWED_STATUS_TRANSITIONS = {
+    "draft": {"draft", "confirmed", "declined"},
+    "confirmed": {"draft", "confirmed", "in_progress", "declined"},
+    "in_progress": {"confirmed", "rejected", "review"},
+    "review": {"review", "accepted", "rejected", "declined"},
+    "accepted": {"rolled_back"},
+    "rejected": {"draft", "confirmed", "in_progress", "declined"},
+    "rolled_back": set(),
+    "declined": set(),
+}
+
+# Разрешённые поля для редактирования карточки задачи через PUT /api/tasks/:id
+_PUT_EDITABLE_FIELDS = {
+    "in_chat",
+    "title",
+    "page",
+    "files",
+    "change",
+    "expected_result",
+    "acceptance_checks",
+    "questions",
+    "unresolved_critical_questions",
+    "human_confirmed",
+    "out_of_scope_warning",
+    "status",
+}
+
+# Короткий кэш git-лога и дерева версий
+_GIT_CACHE: dict = {}
+_GIT_CACHE_TTL = 4.0
+
+# Состояние фоновых запусков агента: {task_id: {status, stage, error, started_at, finished_at, mode}}
+_AGENT_JOBS: dict = {}
+_AGENT_JOBS_LOCK = threading.Lock()
 
 
-class _BadRequestError(Exception):
-    def __init__(self, message: str, status: int = 400):
+def _get_git_cached(slug: str):
+    now = time.monotonic()
+    hit = _GIT_CACHE.get(slug)
+    if hit and (now - hit["ts"]) < _GIT_CACHE_TTL:
+        return hit["log"], hit["tree"]
+    glog = get_git_log(site_slug=slug)
+    vtree = get_version_tree(site_slug=slug)
+    _GIT_CACHE[slug] = {"ts": now, "log": glog, "tree": vtree}
+    return glog, vtree
+
+
+def _invalidate_git_cache(slug: str = None):
+    if slug:
+        _GIT_CACHE.pop(slug, None)
+    else:
+        _GIT_CACHE.clear()
+
+
+class _HttpError(Exception):
+    def __init__(self, message: str, status: int = 400, extra: dict = None):
         super().__init__(message)
         self.message = message
         self.status = status
+        self.extra = extra or {}
+
+
+def _ensure_transition(current_status: str, target_status: str) -> None:
+    if target_status not in VALID_TASK_STATUSES:
+        raise _HttpError(f"Недопустимый статус задачи: «{target_status}».", 400)
+    allowed = ALLOWED_STATUS_TRANSITIONS.get(current_status, set())
+    if target_status not in allowed:
+        raise _HttpError(
+            f"Недопустимый переход статуса задачи: из «{current_status}» в «{target_status}».",
+            409,
+        )
+
+
+def _parse_site_id(raw, default: int = 1) -> int:
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, bool):
+        raise _HttpError("Некорректный идентификатор сайта (site_id).", 400)
+    try:
+        val = int(raw)
+    except (ValueError, TypeError):
+        raise _HttpError("Некорректный идентификатор сайта (site_id): ожидается положительное число.", 400)
+    if val <= 0:
+        raise _HttpError("Некорректный идентификатор сайта (site_id): ожидается положительное число.", 400)
+    return val
+
+
+def _get_agent_job(task_id: int):
+    with _AGENT_JOBS_LOCK:
+        job = _AGENT_JOBS.get(task_id)
+        return dict(job) if job else None
+
+
+def _set_agent_job(task_id: int, **kwargs):
+    with _AGENT_JOBS_LOCK:
+        cur = _AGENT_JOBS.get(task_id, {})
+        cur.update(kwargs)
+        _AGENT_JOBS[task_id] = cur
+
+
+def _save_attempt_to_db(task: dict, mode: str, model_name: str, summary: str, proposed_files: dict, body: dict) -> dict:
+    task_id = task["id"]
+    slug = task.get("site_slug", PRIMARY_SITE_SLUG)
+    next_num = len(task["attempts"]) + 1
+    ws_files = read_workspace_files(site_slug=slug)
+    staged = materialize_staging(
+        task_id, next_num, proposed_files, task.get("files") or [], site_slug=slug
+    )
+
+    auto_checks = run_auto_checks(
+        task=task,
+        base_files=ws_files,
+        proposed_files=staged["validated_files"],
+        changed_files=staged["changed_files"],
+        out_of_scope_files=staged["out_of_scope_files"],
+    )
+    reviewer_notes = run_reviewer_agent(
+        task=task,
+        diff_text=staged["diff_text"],
+        changed_files=staged["changed_files"],
+        out_of_scope_files=staged["out_of_scope_files"],
+        mode=mode,
+        api_override=body.get("api_config"),
+    )
+
+    att_num = insert_attempt(
+        task_id=task_id,
+        mode=mode,
+        model_name=model_name,
+        summary=summary,
+        changed_files=staged["changed_files"],
+        out_of_scope_files=staged["out_of_scope_files"],
+        proposed_files=staged["validated_files"],
+        diff_text=staged["diff_text"],
+        diff_files=staged["diff_files"],
+        auto_checks=auto_checks,
+        reviewer_notes=reviewer_notes,
+    )
+    update_task_fields(task_id, {"status": "review", "in_chat": True})
+    add_audit(
+        task_id,
+        "attempt_ready",
+        f"Агент ({model_name})",
+        f"Попытка #{att_num} готова к проверке: {summary}",
+        {"changed_files": staged["changed_files"], "out_of_scope_files": staged["out_of_scope_files"]},
+    )
+    updated = get_task_detail(task_id)
+    updated["gate"] = evaluate_handover_gate(updated)
+    return updated
+
+
+def _execute_agent_job(
+    task: dict,
+    prev_status: str,
+    mode: str,
+    simulate_error: bool,
+    rejection_comment: str,
+    body: dict,
+    actor: str,
+    uid: int,
+) -> dict:
+    task_id = task["id"]
+    slug = task.get("site_slug", PRIMARY_SITE_SLUG)
+    next_num = len(task["attempts"]) + 1
+    _set_agent_job(
+        task_id,
+        status="running",
+        stage="Агент готовит правку в песочнице...",
+        error="",
+        mode=mode,
+        started_at=time.time(),
+        finished_at=None,
+    )
+    try:
+        ws_files = read_workspace_files(site_slug=slug)
+        agent_res = run_editor_agent(
+            task=task,
+            workspace_files=ws_files,
+            mode=mode,
+            attempt_number=next_num,
+            rejection_comment=rejection_comment,
+            simulate_error=simulate_error,
+            api_override=body.get("api_config"),
+        )
+        _set_agent_job(task_id, stage="Проверяю изменения в песочнице...")
+        updated = _save_attempt_to_db(
+            task,
+            mode,
+            agent_res["model_name"],
+            agent_res["summary"],
+            agent_res["files"],
+            body,
+        )
+        _set_agent_job(
+            task_id,
+            status="done",
+            stage="Готово к проверке",
+            error="",
+            finished_at=time.time(),
+        )
+        return updated
+    except SandboxViolation as e:
+        err_msg = f"Блокировка песочницы: {e}"
+        update_task_fields(task_id, {"status": prev_status})
+        add_audit(task_id, "agent_error", "Агент", err_msg, user_id=uid)
+        _set_agent_job(task_id, status="error", stage="Ошибка песочницы", error=err_msg, finished_at=time.time())
+        raise _HttpError(err_msg, 400)
+    except Exception as e:
+        err_msg = str(e) or "Не удалось выполнить задачу агентом."
+        update_task_fields(task_id, {"status": prev_status})
+        add_audit(task_id, "agent_error", "Агент", f"Ошибка агента: {err_msg[:300]}", user_id=uid)
+        _set_agent_job(task_id, status="error", stage="Ошибка агента", error=err_msg, finished_at=time.time())
+        raise _HttpError(err_msg, 502)
 
 
 class AppHandler(BaseHTTPRequestHandler):
@@ -119,12 +347,14 @@ class AppHandler(BaseHTTPRequestHandler):
         return False
 
     def _get_client_ip(self) -> str:
-        xff = self.headers.get("X-Forwarded-For", "")
-        if xff:
-            return xff.split(",")[0].strip()
-        if self.client_address:
-            return str(self.client_address[0])
-        return "unknown"
+        peer_ip = str(self.client_address[0]) if self.client_address else "unknown"
+        # Доверяем X-Forwarded-For только при явном TRUST_PROXY=1 и подключении от локального прокси
+        trust_proxy = os.environ.get("TRUST_PROXY", "").strip().lower() in ("1", "true", "yes")
+        if trust_proxy and peer_ip in ("127.0.0.1", "::1"):
+            xff = self.headers.get("X-Forwarded-For", "")
+            if xff:
+                return xff.split(",")[0].strip()
+        return peer_ip
 
     def _get_current_user(self):
         raw_token = parse_session_cookie(self.headers.get("Cookie", ""))
@@ -141,7 +371,13 @@ class AppHandler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _public_user(user: dict) -> dict:
-        return {"id": user["id"], "name": user["name"], "email": user["email"]}
+        return {
+            "id": user["id"],
+            "name": user["name"],
+            "email": user["email"],
+            "avatar_data": user.get("avatar_data") or "",
+            "settings": user.get("settings") if isinstance(user.get("settings"), dict) else {},
+        }
 
     @staticmethod
     def _actor_label(user: dict) -> str:
@@ -169,200 +405,415 @@ class AppHandler(BaseHTTPRequestHandler):
         try:
             length = int(raw_len)
         except ValueError:
-            raise _BadRequestError("Некорректный заголовок Content-Length.", 400)
+            raise _HttpError("Некорректный заголовок Content-Length.", 400)
         if length < 0:
-            raise _BadRequestError("Некорректный размер запроса.", 400)
+            raise _HttpError("Некорректный размер запроса.", 400)
         if length > MAX_BODY_BYTES:
-            raise _BadRequestError("Размер тела запроса превышает 2 МБ.", 413)
+            raise _HttpError("Размер тела запроса превышает 2 МБ.", 413)
         if length == 0:
             return {}
         raw_bytes = self.rfile.read(length)
         try:
             raw = raw_bytes.decode("utf-8")
         except UnicodeDecodeError:
-            raise _BadRequestError("Тело запроса должно быть в кодировке UTF-8.", 400)
+            raise _HttpError("Тело запроса должно быть в кодировке UTF-8.", 400)
         if not raw.strip():
             return {}
         try:
             parsed = json.loads(raw)
         except json.JSONDecodeError:
-            raise _BadRequestError("Некорректный JSON в теле запроса.", 400)
+            raise _HttpError("Некорректный JSON в теле запроса.", 400)
         if not isinstance(parsed, dict):
-            raise _BadRequestError("Ожидался JSON-объект.", 400)
+            raise _HttpError("Ожидался JSON-объект.", 400)
         return parsed
+
+    def _attach_agent_job(self, task: dict) -> dict:
+        if not task:
+            return task
+        job = _get_agent_job(task["id"])
+        # Если задача осталась in_progress в БД после перезапуска сервера, аккуратно возвращаем в confirmed
+        if task.get("status") == "in_progress" and (not job or job.get("status") != "running"):
+            update_task_fields(task["id"], {"status": "confirmed"})
+            task["status"] = "confirmed"
+            task["gate"] = evaluate_handover_gate(task)
+        if job:
+            task["agent_job"] = job
+        return task
 
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
         query = parse_qs(parsed.query)
 
-        # 1. Мульти-сайтовая раздача live & staging: /site/s/<slug>/live/<file> и /site/s/<slug>/staging/<tid>/<att>/<file>
-        if path.startswith("/site/s/"):
-            parts = path[len("/site/s/") :].split("/")
-            if len(parts) >= 3 and parts[1] == "live":
-                slug, fname = parts[0], parts[2]
-                if fname in get_site_allowed_files(slug):
-                    return self._send_file(get_site_workspace_dir(slug) / fname)
-                return self.send_error(403, "Forbidden by sandbox")
-            if len(parts) == 5 and parts[1] == "staging" and parts[2].isdigit() and parts[3].isdigit():
-                slug, tid, att, fname = parts[0], parts[2], parts[3], parts[4]
-                if fname in get_site_allowed_files(slug):
-                    return self._send_file(SITE_STAGING_DIR / f"task_{tid}" / f"attempt_{att}" / fname)
-                return self.send_error(403, "Forbidden by sandbox")
+        try:
+            # 1. Мульти-сайтовая раздача live & staging (требует авторизации)
+            if path.startswith("/site/s/"):
+                user = self._require_auth()
+                if not user:
+                    return
+                parts = path[len("/site/s/") :].split("/")
+                if len(parts) >= 3 and parts[1] == "live":
+                    slug, fname = parts[0], parts[2]
+                    if fname in get_site_allowed_files(slug):
+                        return self._send_file(get_site_workspace_dir(slug) / fname)
+                    return self.send_error(403, "Forbidden by sandbox")
+                if len(parts) == 5 and parts[1] == "staging" and parts[2].isdigit() and parts[3].isdigit():
+                    slug, tid, att, fname = parts[0], parts[2], parts[3], parts[4]
+                    if fname in get_site_allowed_files(slug):
+                        return self._send_file(SITE_STAGING_DIR / f"task_{tid}" / f"attempt_{att}" / fname)
+                    return self.send_error(403, "Forbidden by sandbox")
 
-        # 2. Обратная совместимость для основного сайта: /site/live/<file> и /site/staging/<tid>/<att>/<file>
-        if path == "/site/live" or path == "/site/live/":
-            return self._send_file(SITE_WORKSPACE_DIR / "index.html")
-        if path.startswith("/site/live/"):
-            fname = path[len("/site/live/") :]
-            if fname in ALLOWED_FILES:
-                return self._send_file(SITE_WORKSPACE_DIR / fname)
-            return self.send_error(403, "Forbidden by sandbox")
-        if path.startswith("/site/staging/"):
-            parts = path[len("/site/staging/") :].split("/")
-            if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and parts[2] in ALLOWED_FILES:
-                return self._send_file(SITE_STAGING_DIR / f"task_{parts[0]}" / f"attempt_{parts[1]}" / parts[2])
-            return self.send_error(404, "Staging file not found")
+            # 2. Обратная совместимость для основного сайта (требует авторизации)
+            if path == "/site/live" or path == "/site/live/" or path.startswith("/site/live/") or path.startswith("/site/staging/"):
+                user = self._require_auth()
+                if not user:
+                    return
+                if path == "/site/live" or path == "/site/live/":
+                    return self._send_file(SITE_WORKSPACE_DIR / "index.html")
+                if path.startswith("/site/live/"):
+                    fname = path[len("/site/live/") :]
+                    if fname in ALLOWED_FILES:
+                        return self._send_file(SITE_WORKSPACE_DIR / fname)
+                    return self.send_error(403, "Forbidden by sandbox")
+                if path.startswith("/site/staging/"):
+                    parts = path[len("/site/staging/") :].split("/")
+                    if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and parts[2] in ALLOWED_FILES:
+                        return self._send_file(SITE_STAGING_DIR / f"task_{parts[0]}" / f"attempt_{parts[1]}" / parts[2])
+                    return self.send_error(404, "Staging file not found")
 
-        # 2.5. Текущий пользователь
-        if path == "/api/me":
-            user = self._get_current_user()
-            if not user:
-                return self._send_json({"error": "Требуется вход в аккаунт."}, 401)
-            return self._send_json({"user": self._public_user(user)})
+            # 2.5. Текущий пользователь
+            if path == "/api/me":
+                user = self._get_current_user()
+                optional = (query.get("optional", [""])[0] == "1")
+                if not user:
+                    if optional:
+                        return self._send_json({"user": None}, 200)
+                    return self._send_json({"error": "Требуется вход в аккаунт."}, 401)
+                return self._send_json({"user": self._public_user(user)})
 
-        if path.startswith("/api/"):
+            if path.startswith("/api/"):
+                user = self._require_auth()
+                if not user:
+                    return
+
+            # 3. API: общее состояние
+            if path == "/api/state":
+                cfg = load_env_config()
+                sites = list_sites()
+                req_site_id = _parse_site_id(query["site_id"][0], default=None) if "site_id" in query else None
+                active_site = next((s for s in sites if s["id"] == req_site_id), None) or (sites[0] if sites else None)
+                sid = active_site["id"] if active_site else 1
+                slug = active_site["slug"] if active_site else PRIMARY_SITE_SLUG
+
+                tasks = list_tasks(site_id=sid, include_details=True)
+                for t in tasks:
+                    t["gate"] = evaluate_handover_gate(t)
+                    self._attach_agent_job(t)
+
+                has_llm = bool(cfg.get("LLM_API_KEY")) or (
+                    "127.0.0.1:11434" in cfg.get("LLM_BASE_URL", "")
+                    or "localhost:11434" in cfg.get("LLM_BASE_URL", "")
+                )
+                return self._send_json(
+                    {
+                        "sites": sites,
+                        "active_site": active_site,
+                        "tasks": tasks,
+                        "stats": compute_stats(site_id=sid),
+                        "git_log": _get_git_cached(slug)[0],
+                        "version_tree": _get_git_cached(slug)[1],
+                        "allowed_files": get_site_allowed_files(slug),
+                        "has_env_api_key": has_llm,
+                        "default_mode": "api" if has_llm else "demo",
+                        "default_model": cfg.get("LLM_MODEL", "openai/gpt-4o-mini"),
+                        "default_base_url": cfg.get("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
+                    }
+                )
+
+            if path == "/api/audit":
+                req_site_id = _parse_site_id(query.get("site_id", [None])[0], default=1)
+                return self._send_json({"items": list_site_audit(req_site_id)})
+
+            if path == "/api/constructor/draft":
+                req_site_id = _parse_site_id(query.get("site_id", [None])[0], default=1)
+                page_file = str(query.get("page", ["index.html"])[0] or "index.html").strip()[:120]
+                draft = get_constructor_draft(req_site_id, user["id"], page_file)
+                return self._send_json({"draft": draft})
+
+            if path.startswith("/api/tasks/"):
+                parts = path.strip("/").split("/")
+                if len(parts) == 3 and parts[2].isdigit():
+                    task = get_task_detail(int(parts[2]))
+                    if not task:
+                        return self._send_json({"error": "Задача не найдена"}, 404)
+                    task["gate"] = evaluate_handover_gate(task)
+                    self._attach_agent_job(task)
+                    return self._send_json(task)
+
+            if path == "/api/report":
+                req_site_id = _parse_site_id(query["site_id"][0], default=1) if "site_id" in query else 1
+                site = get_site(req_site_id) or get_site(1)
+                sid = site["id"] if site else 1
+                site_name = site["name"] if site else "Центр «Открытый город»"
+                tasks = list_tasks(site_id=sid)
+                accepted = [t for t in tasks if t["status"] == "accepted"]
+                lines = [f"# Отчёт для заказчика: {site_name}\n"]
+                if not accepted:
+                    lines.append("Пока нет принятых задач.")
+                for i, t in enumerate(accepted, 1):
+                    checks = "\n".join(f"  - {c}" for c in t.get("acceptance_checks", []))
+                    lines.append(
+                        f"## {i}. {t['source_message_id']} - {t['title']}\n"
+                        f"- **Что просили:** «{t['source_message']}»\n"
+                        f"- **Что сделано:** {t['change']} (файлы: {', '.join(t['files']) or '-'}, коммит `{t['accepted_commit_hash']}`)\n"
+                        f"- **Как проверить:**\n{checks}\n"
+                    )
+                return self._send_json(
+                    {
+                        "markdown": "\n".join(lines),
+                        "accepted_count": len(accepted),
+                        "stats": compute_stats(site_id=sid),
+                    }
+                )
+
+            # 4. Фронтенд (безопасная проверка пути через is_relative_to)
+            if path == "/" or path == "/index.html":
+                return self._send_file(FRONTEND_DIR / "index.html")
+            frontend_root = FRONTEND_DIR.resolve()
+            static_candidate = (frontend_root / path.lstrip("/")).resolve()
+            if static_candidate.is_relative_to(frontend_root) and static_candidate.is_file():
+                return self._send_file(static_candidate)
+
+            self.send_error(404, "Not found")
+        except _HttpError as e:
+            return self._send_json({"error": e.message, **e.extra}, e.status)
+        except GitOpError as e:
+            return self._send_json({"error": e.message, "conflicts": e.conflicts}, e.status)
+        except Exception as e:
+            return self._send_json({"error": str(e)}, 500)
+
+    def do_PATCH(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        try:
             user = self._require_auth()
             if not user:
                 return
 
-        # 3. API: общее состояние (список сайтов + полные задачи выбранного сайта)
-        if path == "/api/state":
-            cfg = load_env_config()
-            sites = list_sites()
-            req_site_id = int(query["site_id"][0]) if "site_id" in query and query["site_id"][0].isdigit() else None
-            active_site = next((s for s in sites if s["id"] == req_site_id), None) or (sites[0] if sites else None)
-            sid = active_site["id"] if active_site else 1
-            slug = active_site["slug"] if active_site else PRIMARY_SITE_SLUG
+            if path == "/api/me":
+                body = self._read_json_body()
+                new_name = None
+                new_pw_hash = None
+                new_avatar = None
+                new_settings = None
 
-            tasks = list_tasks(site_id=sid, include_details=True)
-            for t in tasks:
-                t["gate"] = evaluate_handover_gate(t)
+                if "name" in body:
+                    ok_n, name_or_err = validate_name(body.get("name", ""))
+                    if not ok_n:
+                        return self._send_json({"error": name_or_err}, 400)
+                    new_name = name_or_err
 
-            return self._send_json(
-                {
-                    "sites": sites,
-                    "active_site": active_site,
-                    "tasks": tasks,
-                    "stats": compute_stats(site_id=sid),
-                    "git_log": get_git_log(site_slug=slug),
-                    "version_tree": get_version_tree(site_slug=slug),
-                    "allowed_files": get_site_allowed_files(slug),
-                    "has_env_api_key": bool(cfg.get("LLM_API_KEY")),
-                    "default_model": cfg.get("LLM_MODEL", "openai/gpt-4o-mini"),
-                    "default_base_url": cfg.get("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
-                }
-            )
+                if "new_password" in body:
+                    cur_pw = str(body.get("current_password", ""))
+                    new_pw = str(body.get("new_password", ""))
+                    full_user = get_user_by_id(user["id"])
+                    if not full_user or not verify_password(cur_pw, full_user.get("password_hash", "")):
+                        return self._send_json({"error": "Текущий пароль указан неверно."}, 400)
+                    ok_p, pw_or_err = validate_password(new_pw)
+                    if not ok_p:
+                        return self._send_json({"error": pw_or_err}, 400)
+                    new_pw_hash = hash_password(pw_or_err)
 
-        if path.startswith("/api/tasks/"):
-            parts = path.strip("/").split("/")
-            if len(parts) == 3 and parts[2].isdigit():
-                task = get_task_detail(int(parts[2]))
-                if not task:
-                    return self._send_json({"error": "Задача не найдена"}, 404)
-                task["gate"] = evaluate_handover_gate(task)
-                return self._send_json(task)
+                if "avatar_data" in body:
+                    av = str(body.get("avatar_data") or "").strip()
+                    if av:
+                        if len(av) > MAX_AVATAR_LEN:
+                            return self._send_json({"error": "Файл аватара слишком большой (максимум ~160 КБ)."}, 400)
+                        if not _AVATAR_DATA_RE.match(av):
+                            return self._send_json({"error": "Аватар должен быть изображением PNG, JPEG, WebP или GIF."}, 400)
+                    new_avatar = av
 
-        if path == "/api/report":
-            req_site_id = int(query["site_id"][0]) if "site_id" in query and query["site_id"][0].isdigit() else None
-            site = get_site(req_site_id) if req_site_id else get_site(1)
-            site_name = site["name"] if site else "Центр «Открытый город»"
-            tasks = list_tasks(site_id=site["id"] if site else 1)
-            accepted = [t for t in tasks if t["status"] == "accepted"]
-            lines = [f"# Отчёт для заказчика — {site_name}\n"]
-            if not accepted:
-                lines.append("Пока нет принятых задач.")
-            for i, t in enumerate(accepted, 1):
-                checks = "\n".join(f"  - {c}" for c in t.get("acceptance_checks", []))
-                lines.append(
-                    f"## {i}. {t['source_message_id']} — {t['title']}\n"
-                    f"- **Что просили:** «{t['source_message']}»\n"
-                    f"- **Что сделано:** {t['change']} (файлы: {', '.join(t['files']) or '—'}, коммит `{t['accepted_commit_hash']}`)\n"
-                    f"- **Как проверить:**\n{checks}\n"
+                if "settings" in body:
+                    raw_s = body.get("settings")
+                    if not isinstance(raw_s, dict):
+                        return self._send_json({"error": "Поле settings должно быть объектом."}, 400)
+                    merged = dict(user.get("settings") or {})
+                    if "theme" in raw_s and raw_s["theme"] in ("light", "dark"):
+                        merged["theme"] = raw_s["theme"]
+                    if "previewTab" in raw_s and raw_s["previewTab"] in ("before", "after"):
+                        merged["previewTab"] = raw_s["previewTab"]
+                    if "notifyAgentReady" in raw_s:
+                        merged["notifyAgentReady"] = bool(raw_s["notifyAgentReady"])
+                    if "notifyPendingTasks" in raw_s:
+                        merged["notifyPendingTasks"] = bool(raw_s["notifyPendingTasks"])
+                    if "onboarded" in raw_s:
+                        merged["onboarded"] = bool(raw_s["onboarded"])
+                    if "ai_mode" in raw_s and raw_s["ai_mode"] in ("api", "demo"):
+                        merged["ai_mode"] = raw_s["ai_mode"]
+                    new_settings = merged
+
+                updated_user = update_user_profile(
+                    user["id"],
+                    name=new_name,
+                    password_hash=new_pw_hash,
+                    avatar_data=new_avatar,
+                    settings=new_settings,
                 )
-            return self._send_json({"markdown": "\n".join(lines), "accepted_count": len(accepted)})
+                return self._send_json({"user": self._public_user(updated_user)})
 
-        # 4. Фронтенд
-        if path == "/" or path == "/index.html":
-            return self._send_file(FRONTEND_DIR / "index.html")
-        static_candidate = (FRONTEND_DIR / path.lstrip("/")).resolve()
-        if str(static_candidate).startswith(str(FRONTEND_DIR.resolve())) and static_candidate.is_file():
-            return self._send_file(static_candidate)
-
-        self.send_error(404, "Not found")
+            self.send_error(404, "Not found")
+        except _HttpError as e:
+            return self._send_json({"error": e.message, **e.extra}, e.status)
+        except Exception as e:
+            return self._send_json({"error": str(e)}, 500)
 
     def do_PUT(self):
         parsed = urlparse(self.path)
         path = parsed.path
-        if path.startswith("/api/"):
-            user = self._require_auth()
-            if not user:
-                return
-        else:
+
+        try:
             user = None
+            if path.startswith("/api/"):
+                user = self._require_auth()
+                if not user:
+                    return
 
-        parts = path.strip("/").split("/")
-        if len(parts) == 3 and parts[0] == "api" and parts[1] == "tasks" and parts[2].isdigit():
-            task_id = int(parts[2])
-            task = get_task_detail(task_id)
-            if not task:
-                return self._send_json({"error": "Задача не найдена"}, 404)
-            try:
+            if path == "/api/constructor/draft":
                 body = self._read_json_body()
-            except _BadRequestError as e:
-                return self._send_json({"error": e.message}, e.status)
-            body.pop("source_message", None)
-            body.pop("source_message_id", None)
+                site_id = _parse_site_id(body.get("site_id", 1), default=1)
+                page_file = str(body.get("page_file", "index.html") or "index.html").strip()[:120]
+                if body.get("clear"):
+                    delete_constructor_draft(site_id, user["id"], page_file)
+                    return self._send_json({"ok": True, "draft": None})
+                changes = body.get("changes")
+                if changes is None:
+                    changes = []
+                if not isinstance(changes, list):
+                    return self._send_json({"error": "Поле changes должно быть списком."}, 400)
+                gen_page = body.get("generated_page")
+                if gen_page is not None and not isinstance(gen_page, dict):
+                    return self._send_json({"error": "Поле generated_page должно быть объектом."}, 400)
+                saved = save_constructor_draft(site_id, user["id"], page_file, changes, gen_page)
+                return self._send_json({"ok": True, "draft": saved})
 
-            was_confirmed = task["human_confirmed"]
-            was_status = task["status"]
+            parts = path.strip("/").split("/")
+            if len(parts) == 3 and parts[0] == "api" and parts[1] == "tasks" and parts[2].isdigit():
+                task_id = int(parts[2])
+                task = get_task_detail(task_id)
+                if not task:
+                    return self._send_json({"error": "Задача не найдена"}, 404)
+                body = self._read_json_body()
 
-            update_task_fields(task_id, body)
-            updated = get_task_detail(task_id)
-            gate = evaluate_handover_gate(updated)
+                # Запрещаем прямую запись служебных полей (коммиты, снапшоты, исходное сообщение)
+                forbidden = [k for k in body.keys() if k not in _PUT_EDITABLE_FIELDS]
+                if forbidden:
+                    return self._send_json(
+                        {"error": f"Поля {', '.join(forbidden)} нельзя изменять напрямую через PUT /api/tasks/:id."},
+                        400,
+                    )
 
-            if updated["status"] in ("draft", "confirmed"):
-                new_status = "confirmed" if gate["can_handover"] else "draft"
-                if new_status != updated["status"]:
-                    update_task_fields(task_id, {"status": new_status})
-                    updated = get_task_detail(task_id)
+                was_confirmed = task["human_confirmed"]
+                was_status = task["status"]
+                slug = task.get("site_slug", PRIMARY_SITE_SLUG)
 
-            actor = self._actor_label(user) if user else "Человек"
-            uid = user["id"] if user else None
-            if body.get("status") == "declined" and was_status != "declined":
-                add_audit(
-                    task_id,
-                    "task_declined",
-                    actor,
-                    "Задача отклонена как выходящая за рамки / небезопасная.",
-                    user_id=uid,
-                )
-            elif body.get("human_confirmed") and not was_confirmed:
-                add_audit(
-                    task_id,
-                    "task_confirmed",
-                    actor,
-                    "Человек проверил и подтвердил карточку задачи.",
-                    user_id=uid,
-                )
-            elif not (len(body) == 1 and "in_chat" in body):
-                add_audit(task_id, "card_updated", actor, "Карточка задачи обновлена.", user_id=uid)
+                # Если меняется что-то кроме in_chat, проверяем, что задача не закрыта и не в работе
+                only_in_chat = set(body.keys()) <= {"in_chat"}
+                if not only_in_chat and was_status in ("accepted", "rolled_back", "declined", "in_progress"):
+                    return self._send_json(
+                        {"error": f"Нельзя редактировать задачу в статусе «{was_status}»."},
+                        409,
+                    )
 
-            updated = get_task_detail(task_id)
-            updated["gate"] = evaluate_handover_gate(updated)
-            return self._send_json(updated)
+                clean_payload = {}
+                if "status" in body:
+                    req_status = str(body.get("status") or "").strip()
+                    if req_status not in VALID_TASK_STATUSES:
+                        return self._send_json({"error": f"Недопустимый статус задачи: «{req_status}»."}, 400)
+                    if req_status != "declined":
+                        return self._send_json(
+                            {"error": f"Через PUT нельзя переводить задачу в статус «{req_status}». Используйте соответствующие действия."},
+                            400,
+                        )
+                    _ensure_transition(was_status, "declined")
+                    clean_payload["status"] = "declined"
 
-        self.send_error(404, "Not found")
+                if "files" in body:
+                    raw_files = body["files"]
+                    if not isinstance(raw_files, list):
+                        return self._send_json({"error": "Поле files должно быть списком файлов."}, 400)
+                    allowed_here = set(get_site_allowed_files(slug))
+                    validated_files = []
+                    for raw_f in raw_files:
+                        try:
+                            vf = validate_filename(str(raw_f), slug)
+                        except SandboxViolation as sv:
+                            return self._send_json({"error": f"Недопустимый путь к файлу: {sv}"}, 400)
+                        if vf not in allowed_here:
+                            return self._send_json({"error": f"Файл «{vf}» не принадлежит песочнице сайта."}, 400)
+                        if vf not in validated_files:
+                            validated_files.append(vf)
+                    clean_payload["files"] = validated_files
+
+                for str_field in ("title", "page", "change", "expected_result", "out_of_scope_warning"):
+                    if str_field in body:
+                        clean_payload[str_field] = str(body[str_field] or "")[:4000]
+
+                for list_field in ("acceptance_checks", "questions", "unresolved_critical_questions"):
+                    if list_field in body:
+                        val = body[list_field]
+                        if not isinstance(val, list):
+                            return self._send_json({"error": f"Поле {list_field} должно быть списком."}, 400)
+                        clean_payload[list_field] = [str(x)[:1000] for x in val]
+
+                for bool_field in ("in_chat", "human_confirmed"):
+                    if bool_field in body:
+                        clean_payload[bool_field] = bool(body[bool_field])
+
+                update_task_fields(task_id, clean_payload)
+                updated = get_task_detail(task_id)
+                gate = evaluate_handover_gate(updated)
+
+                if updated["status"] in ("draft", "confirmed") and clean_payload.get("status") != "declined":
+                    new_status = "confirmed" if gate["can_handover"] else "draft"
+                    if new_status != updated["status"]:
+                        update_task_fields(task_id, {"status": new_status})
+                        updated = get_task_detail(task_id)
+
+                actor = self._actor_label(user) if user else "Человек"
+                uid = user["id"] if user else None
+                if clean_payload.get("status") == "declined" and was_status != "declined":
+                    add_audit(
+                        task_id,
+                        "task_declined",
+                        actor,
+                        "Задача отклонена как выходящая за рамки / небезопасная.",
+                        user_id=uid,
+                    )
+                elif clean_payload.get("human_confirmed") and not was_confirmed:
+                    add_audit(
+                        task_id,
+                        "task_confirmed",
+                        actor,
+                        "Человек проверил и подтвердил карточку задачи.",
+                        user_id=uid,
+                    )
+                elif not only_in_chat:
+                    add_audit(task_id, "card_updated", actor, "Карточка задачи обновлена.", user_id=uid)
+
+                updated = get_task_detail(task_id)
+                updated["gate"] = evaluate_handover_gate(updated)
+                self._attach_agent_job(updated)
+                return self._send_json(updated)
+
+            self.send_error(404, "Not found")
+        except _HttpError as e:
+            return self._send_json({"error": e.message, **e.extra}, e.status)
+        except SandboxViolation as e:
+            return self._send_json({"error": f"Блокировка песочницы: {e}"}, 400)
+        except ValueError as e:
+            return self._send_json({"error": str(e)}, 400)
+        except Exception as e:
+            return self._send_json({"error": str(e)}, 500)
 
     def do_POST(self):
         parsed = urlparse(self.path)
@@ -458,14 +909,26 @@ class AppHandler(BaseHTTPRequestHandler):
                 domain = str(body.get("domain", "")).strip()
                 if not name:
                     return self._send_json({"error": "Укажите название сайта."}, 400)
+                if len(name) > 120:
+                    return self._send_json({"error": "Название сайта не должно превышать 120 символов."}, 400)
+                if len(domain) > 120:
+                    return self._send_json({"error": "Домен сайта не должен превышать 120 символов."}, 400)
                 site = create_site(name=name, domain=domain)
                 create_starter_site_files(site["slug"], site["name"], site["domain"])
                 site["allowed_files"] = get_site_allowed_files(site["slug"])
+                add_site_audit(
+                    site["id"],
+                    "site_created",
+                    actor,
+                    f"Подключён новый сайт «{site['name']}» ({site['domain'] or site['slug']}).",
+                    user_id=uid,
+                )
                 return self._send_json(site, 201)
 
             # Управление версиями и форками сайта: /api/sites/<id>/(fork|checkout|merge-fork|restore)
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "sites" and parts[2].isdigit():
-                site_obj = get_site(int(parts[2]))
+                site_id_int = int(parts[2])
+                site_obj = get_site(site_id_int)
                 if not site_obj:
                     return self._send_json({"error": "Сайт не найден"}, 404)
                 slug = site_obj["slug"]
@@ -473,38 +936,144 @@ class AppHandler(BaseHTTPRequestHandler):
                 if s_action == "fork":
                     fork_name = str(body.get("name", "experiment")).strip()
                     base_ref = str(body.get("base_ref", "HEAD")).strip()
-                    tree = create_fork_branch(slug, fork_name, base_ref)
-                    return self._send_json({"ok": True, "version_tree": tree})
+                    tree, created_branch = create_fork_branch(slug, fork_name, base_ref)
+                    _invalidate_git_cache(slug)
+                    add_site_audit(
+                        site_id_int,
+                        "version_fork",
+                        actor,
+                        f"Создана ветка-форк «{created_branch}» от версии {base_ref or 'HEAD'}.",
+                        {"branch": created_branch, "base_ref": base_ref or "HEAD"},
+                        user_id=uid,
+                    )
+                    return self._send_json({"ok": True, "branch": created_branch, "version_tree": tree})
                 if s_action == "checkout":
                     branch = str(body.get("branch", "main")).strip()
                     tree = switch_branch(slug, branch)
+                    _invalidate_git_cache(slug)
+                    add_site_audit(
+                        site_id_int,
+                        "version_checkout",
+                        actor,
+                        f"Выполнено переключение на ветку «{branch}».",
+                        {"branch": branch},
+                        user_id=uid,
+                    )
                     return self._send_json({"ok": True, "version_tree": tree})
                 if s_action == "merge-fork":
                     fork_branch = str(body.get("branch", "")).strip()
                     tree = merge_fork_to_main(slug, fork_branch)
+                    _invalidate_git_cache(slug)
+                    add_site_audit(
+                        site_id_int,
+                        "version_merge",
+                        actor,
+                        f"Ветка «{fork_branch}» влита в main.",
+                        {"branch": fork_branch},
+                        user_id=uid,
+                    )
                     return self._send_json({"ok": True, "version_tree": tree})
                 if s_action == "restore":
                     commit_hash = str(body.get("commit_hash", "")).strip()
                     if not commit_hash:
                         return self._send_json({"error": "Укажите хэш версии для восстановления."}, 400)
                     tree = restore_commit_version(slug, commit_hash)
+                    _invalidate_git_cache(slug)
+                    add_site_audit(
+                        site_id_int,
+                        "version_restore",
+                        actor,
+                        f"Восстановлена версия сайта {commit_hash} (создан новый коммит поверх текущей ветки).",
+                        {"commit_hash": commit_hash},
+                        user_id=uid,
+                    )
                     return self._send_json({"ok": True, "version_tree": tree})
 
             # Создать новое сообщение в выбранном сайте
             if path == "/api/tasks":
                 msg = str(body.get("source_message", "")).strip()
-                site_id = int(body.get("site_id", 1) or 1)
+                site_id = _parse_site_id(body.get("site_id", 1), default=1)
                 if not msg:
                     return self._send_json({"error": "Введите текст сообщения заказчика."}, 400)
+                if not get_site(site_id):
+                    return self._send_json({"error": "Указанный сайт не найден."}, 404)
                 tid = create_custom_task(msg, site_id=site_id, actor=actor, user_id=uid)
+                if body.get("from_constructor") or msg.startswith("Конструктор сайтов:"):
+                    add_audit(
+                        tid,
+                        "constructor_task_sent",
+                        actor,
+                        f"Правки из конструктора отправлены как задача #{tid}.",
+                        user_id=uid,
+                    )
                 task = get_task_detail(tid)
                 task["gate"] = evaluate_handover_gate(task)
                 return self._send_json(task, 201)
 
-            # Сброс демо
+            # Конструктор сайтов: генерация блоков, подсказки, чат с ИИ и логирование
+            if path == "/api/constructor/generate":
+                desc = str(body.get("description", "")).strip()
+                site_id = _parse_site_id(body.get("site_id", 1), default=1)
+                res = generate_page_blocks(desc, api_override=body.get("api_config"))
+                if res.get("ok"):
+                    via = "по шаблону" if res.get("used_fallback") else "с помощью ИИ"
+                    add_site_audit(
+                        site_id,
+                        "constructor_generate",
+                        actor,
+                        f"Сборка страницы в конструкторе ({via}): «{desc[:120]}».",
+                        {"blocks_count": len(res.get("blocks") or [])},
+                        user_id=uid,
+                    )
+                return self._send_json(res, 200 if res.get("ok") else 400)
+
+            if path == "/api/constructor/hint":
+                res = generate_hints(body, api_override=body.get("api_config"))
+                return self._send_json(res, 200 if res.get("ok") else 400)
+
+            if path == "/api/constructor/ask":
+                site_id = _parse_site_id(body.get("site_id", 1), default=1)
+                q = str(body.get("question", "")).strip()
+                res = answer_constructor_question(body, api_override=body.get("api_config"))
+                if res.get("ok") and q:
+                    via = "встроенная справка" if res.get("used_fallback") else "ИИ"
+                    add_site_audit(
+                        site_id,
+                        "constructor_ask",
+                        actor,
+                        f"Вопрос в конструкторе ({via}): «{q[:140]}».",
+                        user_id=uid,
+                    )
+                return self._send_json(res, 200 if res.get("ok") else 400)
+
+            if path == "/api/constructor/log-hint":
+                site_id = _parse_site_id(body.get("site_id", 1), default=1)
+                title = str(body.get("title", "")).strip() or "Подсказка"
+                selector = str(body.get("selector", "")).strip()
+                msg_text = f"Применена подсказка конструктора: «{title[:120]}»" + (f" ({selector})" if selector else "")
+                add_site_audit(site_id, "constructor_hint_applied", actor, msg_text, user_id=uid)
+                return self._send_json({"ok": True})
+
+            # Сброс демо (требует текстового подтверждения и пишется в журнал)
             if path == "/api/demo/reset":
+                confirm = str(body.get("confirm", body.get("confirm_text", ""))).strip().upper()
+                if confirm != "СБРОСИТЬ":
+                    return self._send_json(
+                        {"error": "Для сброса демо передайте подтверждение confirm: «СБРОСИТЬ»."},
+                        400,
+                    )
                 reset_demo_workspace()
                 reset_db()
+                with _AGENT_JOBS_LOCK:
+                    _AGENT_JOBS.clear()
+                _invalidate_git_cache()
+                add_site_audit(
+                    1,
+                    "demo_reset",
+                    actor,
+                    f"Демо-данные сброшены в исходное состояние пользователем {actor}.",
+                    user_id=uid,
+                )
                 return self._send_json({"ok": True, "message": "Демо сброшено в исходное состояние."})
 
             # Операции над конкретной задачей /api/tasks/<id>/<action>
@@ -517,9 +1086,13 @@ class AppHandler(BaseHTTPRequestHandler):
                 slug = task.get("site_slug", PRIMARY_SITE_SLUG)
 
                 if action == "clarify":
+                    if task["status"] not in ("draft", "confirmed"):
+                        return self._send_json(
+                            {"error": f"Уточнение доступно только для черновика или подтверждённой задачи (сейчас: «{task['status']}»)."},
+                            409,
+                        )
                     mode = body.get("mode", "demo")
                     draft = clarify_task(task, mode=mode, api_override=body.get("api_config"))
-                    # Убеждаемся, что предложенные файлы существуют в песочнице этого сайта
                     allowed_here = set(get_site_allowed_files(slug))
                     if draft.get("files"):
                         draft["files"] = [f for f in draft["files"] if f in allowed_here]
@@ -532,7 +1105,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     if warn:
                         msg = "Агент-уточнитель выявил выход за рамки песочницы/задачи!"
                     elif unresolved_n > 0:
-                        msg = f"Агент-уточнитель нашёл {unresolved_n} критических вопросов — передача агенту заблокирована."
+                        msg = f"Агент-уточнитель нашёл {unresolved_n} критических вопросов, передача агенту заблокирована."
                     else:
                         msg = "Агент-уточнитель заполнил черновик карточки. Требуется подтверждение человека."
                     add_audit(task_id, "clarified", "Агент-уточнитель", msg)
@@ -541,6 +1114,11 @@ class AppHandler(BaseHTTPRequestHandler):
                     return self._send_json(updated)
 
                 if action == "manual-prompt":
+                    if task["status"] not in ("confirmed", "rejected"):
+                        return self._send_json(
+                            {"error": f"Нельзя сформировать промпт в статусе «{task['status']}»."},
+                            409,
+                        )
                     gate = evaluate_handover_gate(task)
                     if not gate["can_handover"]:
                         return self._send_json({"error": "Нельзя передать агенту: " + " ".join(gate["reasons"])}, 400)
@@ -554,6 +1132,11 @@ class AppHandler(BaseHTTPRequestHandler):
                     )
 
                 if action == "manual-submit":
+                    if task["status"] not in ("confirmed", "rejected"):
+                        return self._send_json(
+                            {"error": f"Нельзя загрузить ручную правку в статусе «{task['status']}»."},
+                            409,
+                        )
                     gate = evaluate_handover_gate(task)
                     if not gate["can_handover"]:
                         return self._send_json({"error": "Нельзя передать агенту: " + " ".join(gate["reasons"])}, 400)
@@ -562,13 +1145,20 @@ class AppHandler(BaseHTTPRequestHandler):
                     parsed_resp = _parse_editor_response(raw_text, fallback_filename=fallback_file)
                     proposed = parsed_resp.get("files", {})
                     summary = parsed_resp.get("summary", "Правка загружена через режим «Ручной агент».")
-                    return self._save_attempt_response(task, "manual", "Ручной агент (чат с ИИ)", summary, proposed, body)
+                    updated = _save_attempt_to_db(task, "manual", "Ручной агент (чат с ИИ)", summary, proposed, body)
+                    return self._send_json(updated)
 
                 if action == "run-agent":
+                    if task["status"] not in ("confirmed", "rejected"):
+                        return self._send_json(
+                            {"error": f"Запуск агента доступен только для подтверждённой или отклонённой задачи (сейчас: «{task['status']}»)."},
+                            409,
+                        )
                     gate = evaluate_handover_gate(task)
                     if not gate["can_handover"]:
                         return self._send_json({"error": "Передача агенту заблокирована: " + " ".join(gate["reasons"])}, 400)
 
+                    prev_status = task["status"]
                     mode = body.get("mode", "demo")
                     simulate_error = bool(body.get("simulate_error", False))
                     rejection_comment = str(body.get("rejection_comment", "")).strip()
@@ -578,36 +1168,80 @@ class AppHandler(BaseHTTPRequestHandler):
                             rejection_comment = last_att.get("comment", "")
 
                     next_num = len(task["attempts"]) + 1
+                    _ensure_transition(prev_status, "in_progress")
                     update_task_fields(task_id, {"status": "in_progress", "in_chat": True})
-                    add_audit(task_id, "agent_started", f"{actor} -> Агент", f"Запущена попытка #{next_num} (режим: {mode}).", user_id=uid)
+                    add_audit(
+                        task_id,
+                        "agent_started",
+                        f"{actor} -> Агент",
+                        f"Запущена попытка #{next_num} (режим: {mode}).",
+                        user_id=uid,
+                    )
 
-                    ws_files = read_workspace_files(site_slug=slug)
-                    agent_res = run_editor_agent(
+                    if body.get("async"):
+                        # Асинхронный запуск в фоновом потоке, чтобы UI опрашивал прогресс и не висел
+                        _set_agent_job(
+                            task_id,
+                            status="running",
+                            stage="Агент готовит правку в песочнице...",
+                            error="",
+                            mode=mode,
+                            started_at=time.time(),
+                            finished_at=None,
+                        )
+
+                        def _bg_worker():
+                            try:
+                                _execute_agent_job(
+                                    task=task,
+                                    prev_status=prev_status,
+                                    mode=mode,
+                                    simulate_error=simulate_error,
+                                    rejection_comment=rejection_comment,
+                                    body=body,
+                                    actor=actor,
+                                    uid=uid,
+                                )
+                            except Exception:
+                                pass
+
+                        t_worker = threading.Thread(target=_bg_worker, daemon=True)
+                        t_worker.start()
+                        fresh = get_task_detail(task_id)
+                        fresh["gate"] = evaluate_handover_gate(fresh)
+                        self._attach_agent_job(fresh)
+                        return self._send_json(fresh, 202)
+
+                    # Синхронный запуск (для API-клиентов и тестов) с гарантированным откатом статуса при ошибке
+                    updated = _execute_agent_job(
                         task=task,
-                        workspace_files=ws_files,
+                        prev_status=prev_status,
                         mode=mode,
-                        attempt_number=next_num,
-                        rejection_comment=rejection_comment,
                         simulate_error=simulate_error,
-                        api_override=body.get("api_config"),
+                        rejection_comment=rejection_comment,
+                        body=body,
+                        actor=actor,
+                        uid=uid,
                     )
-                    return self._save_attempt_response(
-                        task,
-                        mode,
-                        agent_res["model_name"],
-                        agent_res["summary"],
-                        agent_res["files"],
-                        body,
-                    )
+                    return self._send_json(updated, 200)
 
                 if action == "attempts" and len(parts) == 6 and parts[4].isdigit():
                     att_num = int(parts[4])
                     sub_action = parts[5]
 
                     if sub_action == "accept":
+                        _ensure_transition(task["status"], "accepted")
+                        att = get_attempt(task_id, att_num)
+                        if not att:
+                            return self._send_json({"error": "Попытка не найдена"}, 404)
+                        if att.get("decision") != "pending":
+                            return self._send_json(
+                                {"error": f"Попытка #{att_num} уже обработана (статус: {att.get('decision')})."},
+                                409,
+                            )
                         proposed = get_attempt_proposed_files(task_id, att_num)
                         if not proposed:
-                            return self._send_json({"error": "Попытка не найдена"}, 404)
+                            return self._send_json({"error": "Файлы попытки не найдены"}, 404)
                         commit_hash, before_snap = commit_accepted_change(
                             task_id, task["title"], proposed, site_slug=slug
                         )
@@ -620,6 +1254,7 @@ class AppHandler(BaseHTTPRequestHandler):
                                 "before_snapshot": before_snap,
                             },
                         )
+                        _invalidate_git_cache(slug)
                         add_audit(
                             task_id,
                             "attempt_accepted",
@@ -632,6 +1267,15 @@ class AppHandler(BaseHTTPRequestHandler):
                         return self._send_json(updated)
 
                     if sub_action == "reject":
+                        _ensure_transition(task["status"], "rejected")
+                        att = get_attempt(task_id, att_num)
+                        if not att:
+                            return self._send_json({"error": f"Попытка #{att_num} не найдена."}, 404)
+                        if att.get("decision") != "pending":
+                            return self._send_json(
+                                {"error": f"Попытка #{att_num} уже обработана (статус: {att.get('decision')})."},
+                                409,
+                            )
                         comment = str(body.get("comment", "")).strip()
                         if not comment:
                             return self._send_json({"error": "Напишите комментарий, что нужно исправить агенту."}, 400)
@@ -647,33 +1291,25 @@ class AppHandler(BaseHTTPRequestHandler):
                         if body.get("rerun", True):
                             fresh_task = get_task_detail(task_id)
                             mode = body.get("mode", "demo")
-                            ws_files = read_workspace_files(site_slug=slug)
-                            next_num = len(fresh_task["attempts"]) + 1
-                            agent_res = run_editor_agent(
+                            update_task_fields(task_id, {"status": "in_progress", "in_chat": True})
+                            updated = _execute_agent_job(
                                 task=fresh_task,
-                                workspace_files=ws_files,
+                                prev_status="rejected",
                                 mode=mode,
-                                attempt_number=next_num,
-                                rejection_comment=comment,
                                 simulate_error=False,
-                                api_override=body.get("api_config"),
+                                rejection_comment=comment,
+                                body=body,
+                                actor=actor,
+                                uid=uid,
                             )
-                            return self._save_attempt_response(
-                                fresh_task,
-                                mode,
-                                agent_res["model_name"],
-                                agent_res["summary"],
-                                agent_res["files"],
-                                body,
-                            )
+                            return self._send_json(updated)
 
                         updated = get_task_detail(task_id)
                         updated["gate"] = evaluate_handover_gate(updated)
                         return self._send_json(updated)
 
                 if action == "rollback":
-                    if task["status"] != "accepted":
-                        return self._send_json({"error": "Откатить можно только принятую правку."}, 400)
+                    _ensure_transition(task["status"], "rolled_back")
                     commit_hash, before_snap = get_task_rollback_data(task_id)
                     vt = get_version_tree(site_slug=slug)
                     cur_head = vt.get("current_head", "")
@@ -683,15 +1319,17 @@ class AppHandler(BaseHTTPRequestHandler):
                                 "error": (
                                     f"Нельзя безопасно откатить старую правку ({commit_hash}): поверх неё уже "
                                     f"приняты более новые изменения (текущая версия: {cur_head}). "
-                                    "Откройте «🌿 Дерево версий», чтобы явно выбрать нужную версию или создать форк."
+                                    "Откройте «Версии», чтобы явно выбрать нужную версию или создать форк."
                                 )
                             },
                             409,
                         )
+                    # Даже при force=True делаем безопасный git revert, который при конфликте вернёт 409 и не затрёт чужие коммиты
                     revert_hash = rollback_task_change(
                         task_id, task["title"], commit_hash, before_snap, site_slug=slug
                     )
                     update_task_fields(task_id, {"status": "rolled_back"})
+                    _invalidate_git_cache(slug)
                     add_audit(
                         task_id,
                         "task_rolled_back",
@@ -703,71 +1341,30 @@ class AppHandler(BaseHTTPRequestHandler):
                     updated["gate"] = evaluate_handover_gate(updated)
                     return self._send_json(updated)
 
-        except _BadRequestError as e:
-            return self._send_json({"error": e.message}, e.status)
+        except _HttpError as e:
+            return self._send_json({"error": e.message, **e.extra}, e.status)
+        except GitOpError as e:
+            return self._send_json({"error": e.message, "conflicts": e.conflicts}, e.status)
         except SandboxViolation as e:
             return self._send_json({"error": f"Блокировка песочницы: {e}"}, 400)
+        except ValueError as e:
+            return self._send_json({"error": str(e)}, 400)
         except Exception as e:
             return self._send_json({"error": str(e)}, 500)
 
         self.send_error(404, "Not found")
-
-    def _save_attempt_response(self, task, mode, model_name, summary, proposed_files, body):
-        task_id = task["id"]
-        slug = task.get("site_slug", PRIMARY_SITE_SLUG)
-        next_num = len(task["attempts"]) + 1
-        ws_files = read_workspace_files(site_slug=slug)
-        staged = materialize_staging(
-            task_id, next_num, proposed_files, task.get("files") or [], site_slug=slug
-        )
-
-        auto_checks = run_auto_checks(
-            task=task,
-            base_files=ws_files,
-            proposed_files=staged["validated_files"],
-            changed_files=staged["changed_files"],
-            out_of_scope_files=staged["out_of_scope_files"],
-        )
-        reviewer_notes = run_reviewer_agent(
-            task=task,
-            diff_text=staged["diff_text"],
-            changed_files=staged["changed_files"],
-            out_of_scope_files=staged["out_of_scope_files"],
-            mode=mode,
-            api_override=body.get("api_config"),
-        )
-
-        att_num = insert_attempt(
-            task_id=task_id,
-            mode=mode,
-            model_name=model_name,
-            summary=summary,
-            changed_files=staged["changed_files"],
-            out_of_scope_files=staged["out_of_scope_files"],
-            proposed_files=staged["validated_files"],
-            diff_text=staged["diff_text"],
-            diff_files=staged["diff_files"],
-            auto_checks=auto_checks,
-            reviewer_notes=reviewer_notes,
-        )
-        update_task_fields(task_id, {"status": "review", "in_chat": True})
-        add_audit(
-            task_id,
-            "attempt_ready",
-            f"Агент ({model_name})",
-            f"Попытка #{att_num} готова к проверке: {summary}",
-            {"changed_files": staged["changed_files"], "out_of_scope_files": staged["out_of_scope_files"]},
-        )
-        updated = get_task_detail(task_id)
-        updated["gate"] = evaluate_handover_gate(updated)
-        return self._send_json(updated)
 
 
 def main():
     ensure_workspace_initialized(PRIMARY_SITE_SLUG)
     seed_preset_messages()
     port = int(os.environ.get("PORT", "8000"))
-    server = ThreadingHTTPServer(("127.0.0.1", port), AppHandler)
+
+    class _AppServer(ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    server = _AppServer(("127.0.0.1", port), AppHandler)
     print(f"Notamedia AI Guard prototype running at http://127.0.0.1:{port}", flush=True)
     server.serve_forever()
 
