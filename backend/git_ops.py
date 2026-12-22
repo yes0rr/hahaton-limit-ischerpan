@@ -231,7 +231,7 @@ def reset_demo_workspace() -> None:
     ensure_workspace_initialized(PRIMARY_SITE_SLUG)
 
 
-def get_git_log(site_slug: str = PRIMARY_SITE_SLUG, limit: int = 12) -> List[dict]:
+def get_git_log(site_slug: str = PRIMARY_SITE_SLUG, limit: int = 20) -> List[dict]:
     ensure_workspace_initialized(site_slug)
     ws = get_site_workspace_dir(site_slug)
     res = _run_git(["log", f"-n{limit}", "--pretty=format:%h|%ad|%s", "--date=format:%Y-%m-%d %H:%M:%S"], ws)
@@ -243,3 +243,130 @@ def get_git_log(site_slug: str = PRIMARY_SITE_SLUG, limit: int = 12) -> List[dic
         if len(parts) == 3:
             commits.append({"hash": parts[0], "date": parts[1], "message": parts[2]})
     return commits
+
+
+def get_version_tree(site_slug: str = PRIMARY_SITE_SLUG, limit: int = 30) -> dict:
+    """Возвращает реальное дерево версий (ветки, форки, коммиты и связи parent->child)."""
+    ensure_workspace_initialized(site_slug)
+    ws = get_site_workspace_dir(site_slug)
+
+    cur_branch = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], ws).stdout.strip() or "main"
+    cur_head = _run_git(["rev-parse", "--short", "HEAD"], ws).stdout.strip()
+
+    br_res = _run_git(["branch", "--format=%(refname:short)|%(objectname:short)|%(HEAD)"], ws)
+    branches = []
+    for line in (br_res.stdout or "").splitlines():
+        parts = line.split("|")
+        if len(parts) == 3:
+            branches.append(
+                {
+                    "name": parts[0],
+                    "head": parts[1],
+                    "is_current": parts[2].strip() == "*",
+                    "is_main": parts[0] == "main",
+                }
+            )
+
+    log_res = _run_git(
+        [
+            "log",
+            "--all",
+            "--topo-order",
+            f"-n{limit}",
+            "--pretty=format:%H|%h|%P|%ad|%s|%D",
+            "--date=format:%Y-%m-%d %H:%M",
+        ],
+        ws,
+    )
+    commits = []
+    for line in (log_res.stdout or "").splitlines():
+        parts = line.split("|", 5)
+        if len(parts) < 5:
+            continue
+        full_h, short_h, parents_str, dt, msg = parts[:5]
+        refs_str = parts[5] if len(parts) > 5 else ""
+        parents = [p[:7] for p in parents_str.split() if p]
+        refs = [r.strip() for r in refs_str.split(",") if r.strip()]
+        commits.append(
+            {
+                "full_hash": full_h,
+                "hash": short_h,
+                "parents": parents,
+                "date": dt,
+                "message": msg,
+                "refs": refs,
+                "is_head": short_h == cur_head,
+            }
+        )
+
+    return {
+        "current_branch": cur_branch,
+        "current_head": cur_head,
+        "branches": branches,
+        "commits": commits,
+    }
+
+
+def create_fork_branch(
+    site_slug: str, fork_name: str, base_ref: str = "HEAD"
+) -> dict:
+    """Создаёт новую ветку-форк от основной версии или указанного коммита."""
+    ensure_workspace_initialized(site_slug)
+    ws = get_site_workspace_dir(site_slug)
+    import re as _re
+
+    safe = _re.sub(r"[^a-zA-Z0-9_\-]+", "-", fork_name.strip()).strip("-") or "experiment"
+    branch = safe if safe.startswith("fork/") else f"fork/{safe}"
+    # Уникализируем, если ветка уже существует
+    existing = {b["name"] for b in get_version_tree(site_slug)["branches"]}
+    candidate = branch
+    n = 2
+    while candidate in existing:
+        candidate = f"{branch}-{n}"
+        n += 1
+    ref = base_ref.strip() or "HEAD"
+    res = _run_git(["checkout", "-b", candidate, ref], ws)
+    if res.returncode != 0:
+        raise RuntimeError(f"Не удалось создать форк: {res.stderr or res.stdout}")
+    return get_version_tree(site_slug)
+
+
+def switch_branch(site_slug: str, branch_name: str) -> dict:
+    ensure_workspace_initialized(site_slug)
+    ws = get_site_workspace_dir(site_slug)
+    res = _run_git(["checkout", branch_name.strip()], ws)
+    if res.returncode != 0:
+        raise RuntimeError(f"Не удалось переключиться на ветку {branch_name}: {res.stderr or res.stdout}")
+    return get_version_tree(site_slug)
+
+
+def merge_fork_to_main(site_slug: str, fork_branch: str) -> dict:
+    """Вливает форк в основную ветку main."""
+    ensure_workspace_initialized(site_slug)
+    ws = get_site_workspace_dir(site_slug)
+    if fork_branch == "main":
+        return get_version_tree(site_slug)
+    sw = _run_git(["checkout", "main"], ws)
+    if sw.returncode != 0:
+        raise RuntimeError(f"Не удалось перейти на main: {sw.stderr}")
+    mg = _run_git(["merge", "--no-ff", fork_branch, "-m", f"Слияние форка {fork_branch} в main"], ws)
+    if mg.returncode != 0:
+        # При конфликте аккуратно берём версию форка (theirs)
+        _run_git(["merge", "--abort"], ws)
+        _run_git(["checkout", fork_branch, "--", "."], ws)
+        _run_git(["add", "."], ws)
+        _run_git(["commit", "-m", f"Применена версия из форка {fork_branch}"], ws)
+    return get_version_tree(site_slug)
+
+
+def restore_commit_version(site_slug: str, commit_hash: str) -> dict:
+    """Безопасно восстанавливает файлы сайта к состоянию любого коммита в дереве (новым коммитом)."""
+    ensure_workspace_initialized(site_slug)
+    ws = get_site_workspace_dir(site_slug)
+    clean_hash = commit_hash.strip()
+    chk = _run_git(["checkout", clean_hash, "--", "."], ws)
+    if chk.returncode != 0:
+        raise RuntimeError(f"Не удалось восстановить версию {clean_hash}: {chk.stderr or chk.stdout}")
+    _run_git(["add", "."], ws)
+    _run_git(["commit", "-m", f"Восстановлена версия {clean_hash}"], ws)
+    return get_version_tree(site_slug)

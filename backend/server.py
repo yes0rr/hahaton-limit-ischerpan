@@ -30,11 +30,16 @@ from backend.db import (
 )
 from backend.git_ops import (
     commit_accepted_change,
+    create_fork_branch,
     create_starter_site_files,
     ensure_workspace_initialized,
     get_git_log,
+    get_version_tree,
+    merge_fork_to_main,
     reset_demo_workspace,
+    restore_commit_version,
     rollback_task_change,
+    switch_branch,
 )
 from backend.llm_service import (
     _extract_json_block,
@@ -150,6 +155,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     "tasks": tasks,
                     "stats": compute_stats(site_id=sid),
                     "git_log": get_git_log(site_slug=slug),
+                    "version_tree": get_version_tree(site_slug=slug),
                     "allowed_files": get_site_allowed_files(slug),
                     "has_env_api_key": bool(cfg.get("LLM_API_KEY")),
                     "default_model": cfg.get("LLM_MODEL", "openai/gpt-4o-mini"),
@@ -250,6 +256,33 @@ class AppHandler(BaseHTTPRequestHandler):
                 create_starter_site_files(site["slug"], site["name"], site["domain"])
                 site["allowed_files"] = get_site_allowed_files(site["slug"])
                 return self._send_json(site, 201)
+
+            # Управление версиями и форками сайта: /api/sites/<id>/(fork|checkout|merge-fork|restore)
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "sites" and parts[2].isdigit():
+                site_obj = get_site(int(parts[2]))
+                if not site_obj:
+                    return self._send_json({"error": "Сайт не найден"}, 404)
+                slug = site_obj["slug"]
+                s_action = parts[3]
+                if s_action == "fork":
+                    fork_name = str(body.get("name", "experiment")).strip()
+                    base_ref = str(body.get("base_ref", "HEAD")).strip()
+                    tree = create_fork_branch(slug, fork_name, base_ref)
+                    return self._send_json({"ok": True, "version_tree": tree})
+                if s_action == "checkout":
+                    branch = str(body.get("branch", "main")).strip()
+                    tree = switch_branch(slug, branch)
+                    return self._send_json({"ok": True, "version_tree": tree})
+                if s_action == "merge-fork":
+                    fork_branch = str(body.get("branch", "")).strip()
+                    tree = merge_fork_to_main(slug, fork_branch)
+                    return self._send_json({"ok": True, "version_tree": tree})
+                if s_action == "restore":
+                    commit_hash = str(body.get("commit_hash", "")).strip()
+                    if not commit_hash:
+                        return self._send_json({"error": "Укажите хэш версии для восстановления."}, 400)
+                    tree = restore_commit_version(slug, commit_hash)
+                    return self._send_json({"ok": True, "version_tree": tree})
 
             # Создать новое сообщение в выбранном сайте
             if path == "/api/tasks":
@@ -434,6 +467,19 @@ class AppHandler(BaseHTTPRequestHandler):
                     if task["status"] != "accepted":
                         return self._send_json({"error": "Откатить можно только принятую правку."}, 400)
                     commit_hash, before_snap = get_task_rollback_data(task_id)
+                    vt = get_version_tree(site_slug=slug)
+                    cur_head = vt.get("current_head", "")
+                    if commit_hash and cur_head and commit_hash != cur_head and not body.get("force"):
+                        return self._send_json(
+                            {
+                                "error": (
+                                    f"Нельзя безопасно откатить старую правку ({commit_hash}): поверх неё уже "
+                                    f"приняты более новые изменения (текущая версия: {cur_head}). "
+                                    "Откройте «🌿 Дерево версий», чтобы явно выбрать нужную версию или создать форк."
+                                )
+                            },
+                            409,
+                        )
                     revert_hash = rollback_task_change(
                         task_id, task["title"], commit_hash, before_snap, site_slug=slug
                     )
