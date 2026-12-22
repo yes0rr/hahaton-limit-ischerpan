@@ -1,1700 +1,2222 @@
-const STATUS_LABELS = {
-  draft: "черновик",
-  confirmed: "готова",
-  in_progress: "в работе",
-  review: "черновик",
-  accepted: "принята",
-  rejected: "доработка",
-  rolled_back: "откачена",
-  declined: "вне рамок",
-};
+(() => {
+  "use strict";
 
-const LOADING_PHRASES_CLARIFY = [
-  "Читаю сообщение заказчика",
-  "Проверяю файлы сайта в песочнице",
-  "Ищу неясности и формирую план правки",
-  "Готовлю критерии приёмки",
-];
+  // ===== CONSTANTS =====
+  const STORAGE_PROFILE = "nm_demo_profile_v1";
+  const STORAGE_SETTINGS = "nm_settings_v1";
+  const STORAGE_ONBOARDED = "nm_onboarded_v1";
+  const SESSION_API_CFG = "nm_api_cfg_session_v1";
 
-const LOADING_PHRASES_AGENT = [
-  "Агент открывает файлы сайта в песочнице",
-  "Вносит изменения согласно утверждённому плану",
-  "Запускает автопроверки и Агента-проверяющего",
-  "Собирает Diff и черновик для предпросмотра",
-];
+  const STATUS_LABELS = {
+    draft: "черновик",
+    confirmed: "подтверждена",
+    in_progress: "агент работает",
+    review: "на проверке",
+    accepted: "принята",
+    rejected: "отклонена",
+    rolled_back: "откачена",
+    declined: "отказ",
+  };
 
-const state = {
-  sites: [],
-  activeSiteId: null,
-  activeSite: null,
-  tasks: [],
-  activeTaskId: null,         // текущая выбранная правка в левой панели сайта (null = новый запрос)
-  allowedFiles: [],
-  stats: {},
-  gitLog: [],
-  versionTree: { current_branch: "main", current_head: "", branches: [], commits: [] },
-  editingPlan: false,
-  dirtyPlan: false,
-  expandedDiffs: {},          // { "taskId:attNum": true } — по умолчанию всё свёрнуто (QA #6)!
-  expandedPlan: {},           // { taskId: true } — детали плана тоже можно сворачивать
-  scopeAckByAttempt: {},
-  presetsOpen: false,
-  loading: null,              // { kind: "clarify"|"agent", taskId, phraseIdx, label }
-  loadingTimer: null,
-  previewSource: "live",      // live | staging
-  previewWidth: "desktop",    // desktop | mobile
-  previewPage: "index.html",
-  previewTaskId: null,
-  previewAttemptNum: null,
-  simulateError: false,
-  manualTaskId: null,
-  apiConfig: (() => {
+  // ===== INLINE SVG ICONS =====
+  const ICONS = {
+    eye: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
+    eyeOff: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>',
+    shieldCheck: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>',
+    check: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+    google: '<svg width="17" height="17" viewBox="0 0 24 24"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.8-5.5 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.3 14.6 2.4 12 2.4 6.7 2.4 2.4 6.7 2.4 12s4.3 9.6 9.6 9.6c5.5 0 9.2-3.9 9.2-9.4 0-.6-.1-1.1-.2-1.6H12z"/></svg>',
+    yandex: '<svg width="17" height="17" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#FC3F1D"/><path d="M13.5 18h-2.1v-4.7l-3.1-6.8h2.3l2 4.6 1.9-4.6h2.2l-3.2 6.8V18z" fill="#fff"/></svg>',
+    github: '<svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.54 2.87 8.39 6.84 9.75.5.09.68-.22.68-.49 0-.24-.01-.87-.01-1.71-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.89 1.57 2.34 1.12 2.91.85.09-.66.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.27 2.75 1.05a9.3 9.3 0 0 1 5 0c1.91-1.32 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.26 10.26 0 0 0 22 12.26C22 6.58 17.52 2 12 2z"/></svg>',
+    gitverse: '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#0284c7" stroke-width="2"><circle cx="12" cy="12" r="5"/><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(-22 12 12)"/></svg>',
+    home: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>',
+    layers: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
+    settings: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+    monitor: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>',
+    globe: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>',
+    lock: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
+    chart: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>',
+    code: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+    clip: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>',
+    send: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>',
+    rollback: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>',
+    file: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
+    calendar: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>',
+    user: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
+    bot: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="8" width="18" height="12" rx="3"/><line x1="12" y1="4" x2="12" y2="8"/><circle cx="9" cy="14" r="1.5"/><circle cx="15" cy="14" r="1.5"/></svg>',
+    bell: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>',
+    sun: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/></svg>',
+    moon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+    chevronDown: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>',
+    info: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
+    logout: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
+    edit: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>',
+    trash: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
+    building: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21h18"/><path d="M5 21V7l7-4 7 4v14"/><path d="M9 10h.01M15 10h.01M9 14h.01M15 14h.01"/></svg>',
+    branch: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>',
+    list: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>',
+  };
+
+  // ===== UTILITIES =====
+  function esc(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function initials(name) {
+    const parts = String(name || "АС").trim().split(/\s+/);
+    return ((parts[0] || "А")[0] + (parts[1] ? parts[1][0] : "")).toUpperCase();
+  }
+
+  function shortTime(ts) {
+    if (!ts) return "Сегодня";
+    const s = String(ts);
+    const m = s.match(/(\d{2}:\d{2})/);
+    return m ? m[1] : s.slice(0, 10);
+  }
+
+  function loadJson(storage, key, fallback) {
     try {
-      const saved = JSON.parse(localStorage.getItem("notamedia_api_cfg") || "null");
-      if (saved && typeof saved === "object") return saved;
-    } catch (_) {}
+      const raw = storage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function saveJson(storage, key, val) {
+    try {
+      storage.setItem(key, JSON.stringify(val));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  function defaultSettings() {
     return {
-      LLM_BASE_URL: "https://gigachat.devices.sberbank.ru/api/v1",
-      LLM_MODEL: "GigaChat",
-      LLM_API_KEY: "",
+      language: "ru",
+      theme: "light", // light | dark | system
+      previewWidth: "375", // 375 | full
+      previewTab: "after", // after | before
+      notifyAgentReady: true,
+      notifyPendingTasks: true,
     };
-  })(),
-};
-
-function esc(s) {
-  return String(s ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-function shortTime(ts) {
-  if (!ts) return "";
-  const parts = String(ts).split(" ");
-  return parts[1] ? parts[1].slice(0, 5) : ts;
-}
-
-function showToast(msg) {
-  const el = document.getElementById("toast");
-  el.textContent = msg;
-  el.classList.remove("hidden");
-  clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => el.classList.add("hidden"), 2900);
-}
-
-async function api(url, opts = {}) {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...opts,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-  return data;
-}
-
-function currentMode() {
-  return document.getElementById("agentMode").value;
-}
-
-function activeTask() {
-  return state.tasks.find((t) => t.id === state.activeTaskId) || null;
-}
-
-function detectPage(task) {
-  if (!task) return "index.html";
-  const files = task.files || [];
-  const text = `${task.page || ""} ${task.source_message || ""}`.toLowerCase();
-  if (files.includes("lesson.html") || task.source_message_id === "T2") return "lesson.html?id=1";
-  if (files.includes("signup.html") || text.includes("форм")) return "signup.html";
-  if (files.includes("about.html") || text.includes("о центре") || text.includes("таблиц")) return "about.html";
-  return "index.html";
-}
-
-function getSiteHtmlPages(allowedFiles) {
-  const pages = [];
-  for (const f of allowedFiles) {
-    if (!f.endsWith(".html")) continue;
-    if (f === "lesson.html") pages.push({ value: "lesson.html?id=1", label: "lesson.html" });
-    else pages.push({ value: f, label: f });
-  }
-  return pages.length ? pages : [{ value: "index.html", label: "index.html" }];
-}
-
-function taskIcon(t) {
-  const txt = (t.source_message || "").toLowerCase();
-  if (txt.includes("фильтр")) return "▽";
-  if (txt.includes("год") || txt.includes("опечатк")) return "📄";
-  if (txt.includes("удал")) return "⛔";
-  return "</>";
-}
-
-/* ==================== ЦИКЛИЧНАЯ АНИМАЦИЯ ЗАГРУЗКИ (QA #1 & #4) ==================== */
-function startLoading(kind, label, anchorElId = null) {
-  stopLoading();
-  state.loading = { kind, label, phraseIdx: 0 };
-  renderChatStream({ preserveScroll: true });
-
-  // Плавно оставляем экран на отправленном сообщении / индикаторе (QA #4)
-  if (anchorElId) {
-    const el = document.getElementById(anchorElId);
-    if (el) el.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  } else {
-    const loader = document.getElementById("activeLoadingCard");
-    if (loader) loader.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
-  const phrases = kind === "clarify" ? LOADING_PHRASES_CLARIFY : LOADING_PHRASES_AGENT;
-  state.loadingTimer = setInterval(() => {
-    if (!state.loading) return;
-    state.loading.phraseIdx = (state.loading.phraseIdx + 1) % phrases.length;
-    const txt = document.getElementById("loadingCycleText");
-    if (txt) txt.textContent = phrases[state.loading.phraseIdx];
-  }, 850);
-}
-
-function stopLoading() {
-  if (state.loadingTimer) {
-    clearInterval(state.loadingTimer);
-    state.loadingTimer = null;
-  }
-  state.loading = null;
-}
-
-/* ==================== ЗАГРУЗКА СОСТОЯНИЯ ==================== */
-async function loadState(siteId = null, opts = {}) {
-  const sid = siteId || state.activeSiteId;
-  const q = sid ? `?site_id=${sid}` : "";
-  const data = await api(`/api/state${q}`);
-
-  const siteChanged = state.activeSiteId !== (data.active_site && data.active_site.id);
-  state.sites = data.sites || [];
-  state.activeSite = data.active_site;
-  state.activeSiteId = data.active_site ? data.active_site.id : 1;
-  state.tasks = data.tasks || [];
-  state.allowedFiles = data.allowed_files || [];
-  state.stats = data.stats || {};
-  state.gitLog = data.git_log || [];
-  state.versionTree = data.version_tree || { current_branch: "main", branches: [], commits: [] };
-
-  if (siteChanged) {
-    state.activeTaskId = null;
-    state.editingPlan = false;
-    state.dirtyPlan = false;
-    state.presetsOpen = false;
-    state.previewPage = "index.html";
-    state.previewSource = "live";
-    state.previewTaskId = null;
-    state.previewAttemptNum = null;
+  function loadApiConfig() {
+    const saved = loadJson(sessionStorage, SESSION_API_CFG, null);
+    return saved || { mode: "demo", base_url: "", model: "", api_key: "" };
   }
 
-  if (opts.selectTaskId !== undefined) {
-    state.activeTaskId = opts.selectTaskId;
-  } else if (state.activeTaskId === null && !opts.stayNew) {
-    const inChat = state.tasks.filter((t) => t.in_chat);
-    if (inChat.length > 0) {
-      state.activeTaskId = inChat[inChat.length - 1].id;
-    }
-  }
-
-  const cur = activeTask();
-  if (cur && !opts.keepPreviewSource) {
-    state.previewPage = detectPage(cur);
-    const lastAtt = (cur.attempts || []).slice(-1)[0];
-    if (lastAtt && cur.status === "review") {
-      state.previewTaskId = cur.id;
-      state.previewAttemptNum = lastAtt.number;
-      state.previewSource = "staging";
-    } else {
-      state.previewTaskId = lastAtt ? cur.id : null;
-      state.previewAttemptNum = lastAtt ? lastAtt.number : null;
-      state.previewSource = "live";
-    }
-  } else if (!cur) {
-    state.previewSource = "live";
-    state.previewTaskId = null;
-    state.previewAttemptNum = null;
-  }
-
-  renderSiteRail();
-  renderSitePanel();
-  renderChatHeader();
-  renderPresetsDrawer();
-  renderChatStream({ preserveScroll: !!opts.preserveScroll, anchorId: opts.anchorId });
-  renderVersionActionDock();
-  renderComposer();
-  updatePreview();
-}
-
-/* ==================== КОЛОНКА 1: РЕЛЬС САЙТОВ ==================== */
-function renderSiteRail() {
-  const el = document.getElementById("siteRailList");
-  el.innerHTML = state.sites
-    .map((s) => {
-      const act = s.id === state.activeSiteId ? "active" : "";
-      const ico = s.is_primary ? "🌐" : "💼";
-      return `
-        <button class="rail-site-btn ${act}" data-site-id="${s.id}" title="${esc(s.name)} (${esc(s.domain)})">
-          <div class="rail-site-tile">${ico}</div>
-          <span class="rail-site-label">${esc(s.name)}</span>
-        </button>
-      `;
-    })
-    .join("");
-
-  el.querySelectorAll(".rail-site-btn").forEach((b) => {
-    b.addEventListener("click", () => {
-      const sid = Number(b.dataset.siteId);
-      if (sid !== state.activeSiteId) loadState(sid);
+  function saveApiConfig(cfg) {
+    saveJson(sessionStorage, SESSION_API_CFG, {
+      mode: cfg.mode === "api" ? "api" : "demo",
+      base_url: String(cfg.base_url || "").trim(),
+      model: String(cfg.model || "").trim(),
+      api_key: String(cfg.api_key || "").trim(),
     });
-  });
-}
-
-/* ==================== КОЛОНКА 2: ПАНЕЛЬ ПРАВОК САЙТА ==================== */
-function renderSitePanel() {
-  const s = state.activeSite;
-  if (!s) return;
-  document.getElementById("panelSiteTitle").textContent = s.name;
-
-  const vt = state.versionTree;
-  const br = vt.current_branch || "main";
-  const isFork = br !== "main";
-  document.getElementById("lvBranchSub").textContent = isFork
-    ? `Форк: ${br} · ${vt.current_head || ""}`
-    : `Живая версия · ${vt.current_head || "main"}`;
-  const badge = document.getElementById("lvBadge");
-  badge.textContent = isFork ? "форк" : "живая";
-  badge.className = `pill ${isFork ? "pill-rejected" : "pill-live"}`;
-
-  const presets = state.tasks.filter((t) => (t.source_message_id || "").startsWith("T"));
-  const btnP = document.getElementById("btnTogglePresets");
-  if (presets.length) {
-    btnP.classList.remove("hidden");
-    btnP.textContent = `📥 Кейсы T1–T8`;
-  } else {
-    btnP.classList.add("hidden");
   }
 
-  const inChat = state.tasks.filter((t) => t.in_chat).slice().reverse();
-  const list = document.getElementById("editsList");
-
-  if (!inChat.length) {
-    list.innerHTML = `<div class="muted" style="padding:10px 6px;font-size:12.5px;">Пока нет правок. Нажмите «+ Новая правка» или выберите кейс из T1–T8.</div>`;
-    return;
+  function buildApiPayload() {
+    const cfg = loadApiConfig();
+    const out = { mode: cfg.mode };
+    if (cfg.mode === "api") {
+      out.api_config = {
+        base_url: cfg.base_url || state.defaultBaseUrl,
+        model: cfg.model || state.defaultModel,
+        api_key: cfg.api_key,
+      };
+    }
+    return out;
   }
 
-  list.innerHTML = inChat
-    .map((t) => {
-      const act = t.id === state.activeTaskId ? "active" : "";
-      const shortTitle = t.title || t.source_message;
-      const stLbl = STATUS_LABELS[t.status] || t.status;
-      return `
-        <div class="edit-card ${act}" data-tid="${t.id}">
-          <div class="edit-ico">${taskIcon(t)}</div>
-          <div class="edit-body">
-            <div class="edit-top">
-              <span class="edit-name">${esc(shortTitle)}</span>
-              <span class="edit-time">${esc(shortTime(t.updated_at || t.created_at))}</span>
+  // ===== GLOBAL STATE =====
+  const state = {
+    profile: loadJson(localStorage, STORAGE_PROFILE, null),
+    settings: Object.assign(defaultSettings(), loadJson(localStorage, STORAGE_SETTINGS, {})),
+    onboarded: localStorage.getItem(STORAGE_ONBOARDED) === "1",
+    authTab: "login", // login | register
+    authError: "",
+    showPass1: false,
+    showPass2: false,
+
+    route: "workspace", // workspace | sites | settings
+    profileMenuOpen: false,
+    examplesOpen: false,
+    siteActionsOpen: false,
+    busy: false,
+    busyText: "",
+
+    sites: [],
+    activeSiteId: null,
+    tasks: [],
+    activeTaskId: null,
+    stats: {},
+    gitLog: [],
+    versionTree: null,
+    allowedFiles: ["index.html", "lesson.html", "signup.html", "about.html", "styles.css", "catalog.js"],
+    hasEnvApiKey: false,
+    defaultModel: "openai/gpt-4o-mini",
+    defaultBaseUrl: "https://openrouter.ai/api/v1",
+
+    previewFile: "index.html",
+    previewWidth: "375",
+    previewTab: "after",
+    previewNonce: Date.now(),
+
+    composerText: "",
+    simulateError: false,
+    showRejectBox: false,
+    rejectComment: "",
+    showDiffMap: {},
+    showCardEditorMap: {},
+    settingsDraft: null,
+  };
+
+  state.previewWidth = state.settings.previewWidth || "375";
+  state.previewTab = state.settings.previewTab || "after";
+
+  // ===== THEME =====
+  function applyTheme(themePref) {
+    let resolved = themePref || "light";
+    if (resolved === "system") {
+      resolved = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    }
+    document.documentElement.setAttribute("data-theme", resolved);
+  }
+  applyTheme(state.settings.theme);
+
+  // ===== TOASTS =====
+  function toast(msg, kind = "info") {
+    const root = document.getElementById("toastRoot");
+    if (!root) return;
+    while (root.children.length >= 1) root.firstChild.remove();
+    const el = document.createElement("div");
+    el.className = "toast " + kind;
+    el.textContent = String(msg || "");
+    root.appendChild(el);
+    setTimeout(() => {
+      el.remove();
+    }, 4200);
+  }
+
+  // ===== API HELPER =====
+  async function api(url, opts = {}) {
+    const res = await fetch(url, {
+      headers: Object.assign({ "Content-Type": "application/json" }, opts.headers || {}),
+      ...opts,
+    });
+    let data = {};
+    try {
+      data = await res.json();
+    } catch {
+      data = {};
+    }
+    if (!res.ok) {
+      const msg = data.detail || data.error || ("Ошибка сервера (" + res.status + ")");
+      throw new Error(msg);
+    }
+    return data;
+  }
+
+  async function withBusy(label, fn) {
+    state.busy = true;
+    state.busyText = label || "Загрузка...";
+    render();
+    try {
+      return await fn();
+    } catch (err) {
+      toast(err.message || "Не удалось выполнить запрос", "error");
+      throw err;
+    } finally {
+      state.busy = false;
+      state.busyText = "";
+      render();
+    }
+  }
+
+  async function loadServerState(siteId = null, selectTaskId = null) {
+    const qs = siteId ? ("?site_id=" + encodeURIComponent(siteId)) : "";
+    const data = await api("/api/state" + qs);
+    state.sites = Array.isArray(data.sites) ? data.sites : [];
+    const activeSite = data.active_site || state.sites[0] || null;
+    state.activeSiteId = activeSite ? activeSite.id : null;
+    state.tasks = Array.isArray(data.tasks) ? data.tasks : [];
+    state.stats = data.stats || {};
+    state.gitLog = Array.isArray(data.git_log) ? data.git_log : [];
+    state.versionTree = data.version_tree || null;
+    state.allowedFiles = Array.isArray(data.allowed_files) && data.allowed_files.length
+      ? data.allowed_files
+      : ["index.html"];
+    state.hasEnvApiKey = Boolean(data.has_env_api_key);
+    if (data.default_model) state.defaultModel = data.default_model;
+    if (data.default_base_url) state.defaultBaseUrl = data.default_base_url;
+
+    const htmlFiles = state.allowedFiles.filter((f) => f.endsWith(".html"));
+    if (!state.allowedFiles.includes(state.previewFile)) {
+      state.previewFile = htmlFiles[0] || state.allowedFiles[0] || "index.html";
+    }
+
+    const chatTasks = state.tasks.filter((t) => t.in_chat);
+    if (selectTaskId && state.tasks.some((t) => t.id === selectTaskId)) {
+      state.activeTaskId = selectTaskId;
+    } else if (state.activeTaskId && state.tasks.some((t) => t.id === state.activeTaskId)) {
+      // keep current
+    } else if (chatTasks.length > 0) {
+      state.activeTaskId = chatTasks[chatTasks.length - 1].id;
+    } else {
+      state.activeTaskId = null;
+    }
+    state.previewNonce = Date.now();
+  }
+
+  function getActiveSite() {
+    return state.sites.find((s) => s.id === state.activeSiteId) || state.sites[0] || null;
+  }
+
+  function getActiveTask() {
+    return state.tasks.find((t) => t.id === state.activeTaskId) || null;
+  }
+
+  function statusLabel(status) {
+    return STATUS_LABELS[status] || status || "черновик";
+  }
+
+  // ===== MODALS =====
+  function closeModal() {
+    const root = document.getElementById("modalRoot");
+    root.classList.add("hidden");
+    root.setAttribute("aria-hidden", "true");
+    root.innerHTML = "";
+  }
+
+  function openModal({ title, bodyHtml, footHtml = "", wide = false, onMount = null }) {
+    const root = document.getElementById("modalRoot");
+    root.innerHTML = `
+      <div class="modal-box ${wide ? "wide" : ""}" role="dialog" aria-modal="true">
+        <div class="modal-head">
+          <h3>${esc(title)}</h3>
+          <button type="button" class="btn btn-ghost btn-xs" id="modalCloseBtn">✕</button>
+        </div>
+        <div class="modal-body">${bodyHtml}</div>
+        ${footHtml ? `<div class="modal-foot">${footHtml}</div>` : ""}
+      </div>
+    `;
+    root.classList.remove("hidden");
+    root.setAttribute("aria-hidden", "false");
+    root.onclick = (e) => {
+      if (e.target === root) closeModal();
+    };
+    const closeBtn = document.getElementById("modalCloseBtn");
+    if (closeBtn) closeBtn.onclick = closeModal;
+    if (onMount) onMount(root);
+  }
+
+  function openLegalModal(kind) {
+    const isPrivacy = kind === "privacy";
+    openModal({
+      title: isPrivacy ? "Политика конфиденциальности (демо)" : "Условия использования (демо)",
+      bodyHtml: `
+        <p style="margin:0;color:var(--text-secondary)">
+          Это учебный хакатон-прототип Notamedia AI. Авторизация работает локально в браузере (демо-режим):
+          имя и почта хранятся в localStorage, пароль нигде не сохраняется. Ключ API модели хранится только в sessionStorage текущей вкладки.
+        </p>
+      `,
+      footHtml: '<button type="button" class="btn btn-blue btn-sm" id="legalOkBtn">Понятно</button>',
+      onMount: () => {
+        document.getElementById("legalOkBtn").onclick = closeModal;
+      },
+    });
+  }
+
+  function openConnectSiteModal(sourceLabel = "") {
+    const hint = sourceLabel
+      ? `Выбран источник: ${sourceLabel}. Сервер создаёт локальную рабочую копию сайта в изолированной песочнице.`
+      : "Сервер создаст локальную рабочую копию сайта в изолированной песочнице.";
+    openModal({
+      title: "Подключить сайт",
+      bodyHtml: `
+        <div class="alert-box info">${esc(hint)}</div>
+        <div class="field">
+          <label for="newSiteName">Название сайта</label>
+          <input id="newSiteName" class="input" placeholder="Например: Сайт мастерской" />
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <label for="newSiteDomain">Домен (необязательно)</label>
+          <input id="newSiteDomain" class="input" placeholder="workshop.example" />
+        </div>
+      `,
+      footHtml: `
+        <button type="button" class="btn btn-outline btn-sm" id="cancelConnectSite">Отмена</button>
+        <button type="button" class="btn btn-green btn-sm" id="submitConnectSite">Создать рабочую копию</button>
+      `,
+      onMount: () => {
+        document.getElementById("cancelConnectSite").onclick = closeModal;
+        document.getElementById("submitConnectSite").onclick = async () => {
+          const name = document.getElementById("newSiteName").value.trim();
+          const domain = document.getElementById("newSiteDomain").value.trim();
+          if (!name) {
+            toast("Укажите название сайта", "error");
+            return;
+          }
+          closeModal();
+          await withBusy("Подключаю сайт...", async () => {
+            const site = await api("/api/sites", {
+              method: "POST",
+              body: JSON.stringify({ name, domain }),
+            });
+            state.onboarded = true;
+            localStorage.setItem(STORAGE_ONBOARDED, "1");
+            await loadServerState(site.id);
+            state.route = "workspace";
+            toast("Сайт подключён в песочницу", "success");
+          });
+        };
+      },
+    });
+  }
+
+  function openApiModal() {
+    const cfg = loadApiConfig();
+    openModal({
+      title: "Настройки API модели",
+      bodyHtml: `
+        <div class="alert-box info">
+          Ключ модели хранится только в <b>sessionStorage</b> (до закрытия вкладки) и не попадает в localStorage.
+          ${state.hasEnvApiKey ? "На сервере также найден ключ из .env." : "Для защиты без интернета используйте Демо-режим."}
+        </div>
+        <div class="field">
+          <label for="apiModeSel">Режим работы агента</label>
+          <select id="apiModeSel" class="select" style="width:100%">
+            <option value="demo" ${cfg.mode === "demo" ? "selected" : ""}>Демо-режим (без ключа и интернета)</option>
+            <option value="api" ${cfg.mode === "api" ? "selected" : ""}>Внешняя LLM по API</option>
+          </select>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-outline btn-xs" id="presetOpenRouter">OpenRouter</button>
+          <button type="button" class="btn btn-outline btn-xs" id="presetGigaChat">GigaChat (Сбер)</button>
+          <button type="button" class="btn btn-outline btn-xs" id="presetGemini">Google Gemini</button>
+        </div>
+        <div class="field">
+          <label for="apiBaseUrl">Base URL</label>
+          <input id="apiBaseUrl" class="input" value="${esc(cfg.base_url || state.defaultBaseUrl)}" />
+        </div>
+        <div class="field">
+          <label for="apiModel">Модель</label>
+          <input id="apiModel" class="input" value="${esc(cfg.model || state.defaultModel)}" />
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <label for="apiKeyInput">API-ключ (только sessionStorage)</label>
+          <input id="apiKeyInput" type="password" class="input" value="${esc(cfg.api_key)}" placeholder="sk-..." autocomplete="off" />
+        </div>
+      `,
+      footHtml: `
+        <button type="button" class="btn btn-outline btn-sm" id="clearApiKeyBtn">Очистить ключ</button>
+        <button type="button" class="btn btn-green btn-sm" id="saveApiBtn">Сохранить</button>
+      `,
+      onMount: () => {
+        document.getElementById("presetOpenRouter").onclick = () => {
+          document.getElementById("apiModeSel").value = "api";
+          document.getElementById("apiBaseUrl").value = "https://openrouter.ai/api/v1";
+          document.getElementById("apiModel").value = "openrouter/free";
+        };
+        document.getElementById("presetGigaChat").onclick = () => {
+          document.getElementById("apiModeSel").value = "api";
+          document.getElementById("apiBaseUrl").value = "https://gigachat.devices.sberbank.ru/api/v1";
+          document.getElementById("apiModel").value = "GigaChat";
+        };
+        document.getElementById("presetGemini").onclick = () => {
+          document.getElementById("apiModeSel").value = "api";
+          document.getElementById("apiBaseUrl").value = "https://generativelanguage.googleapis.com/v1beta";
+          document.getElementById("apiModel").value = "gemini-2.0-flash";
+        };
+        document.getElementById("clearApiKeyBtn").onclick = () => {
+          saveApiConfig({ mode: "demo", base_url: "", model: "", api_key: "" });
+          toast("Ключ удалён, включён демо-режим", "info");
+          closeModal();
+        };
+        document.getElementById("saveApiBtn").onclick = () => {
+          saveApiConfig({
+            mode: document.getElementById("apiModeSel").value,
+            base_url: document.getElementById("apiBaseUrl").value,
+            model: document.getElementById("apiModel").value,
+            api_key: document.getElementById("apiKeyInput").value,
+          });
+          toast("Настройки API сохранены в сессии", "success");
+          closeModal();
+        };
+      },
+    });
+  }
+
+  async function openReportModal() {
+    const site = getActiveSite();
+    const sid = site ? site.id : 1;
+    let rep = { markdown: "Нет данных", accepted_count: 0 };
+    try {
+      rep = await api("/api/report?site_id=" + encodeURIComponent(sid));
+    } catch (e) {
+      toast(e.message, "error");
+      return;
+    }
+    const s = state.stats || {};
+    openModal({
+      title: "Отчёт и статистика сайта",
+      wide: true,
+      bodyHtml: `
+        <div class="stats-grid">
+          <div class="stat-box"><div class="stat-val">${esc(s.accepted_count ?? 0)}</div><div class="stat-lbl">Принято правок</div></div>
+          <div class="stat-box"><div class="stat-val">${esc(s.stopped_on_clarification ?? 0)}</div><div class="stat-lbl">Остановлено на вопросах</div></div>
+          <div class="stat-box"><div class="stat-val">${esc(s.rolled_back_count ?? 0)}</div><div class="stat-lbl">Откачено</div></div>
+          <div class="stat-box"><div class="stat-val">${esc(s.avg_attempts ?? 0)}</div><div class="stat-lbl">Среднее попыток</div></div>
+        </div>
+        <div>
+          <div style="font-weight:700;margin-bottom:6px">Текст отчёта для заказчика</div>
+          <textarea class="textarea" rows="11" readonly id="reportMarkdown">${esc(rep.markdown || "")}</textarea>
+        </div>
+      `,
+      footHtml: `
+        <button type="button" class="btn btn-outline btn-sm" id="copyReportBtn">Скопировать</button>
+        <button type="button" class="btn btn-blue btn-sm" id="closeReportBtn">Закрыть</button>
+      `,
+      onMount: () => {
+        document.getElementById("closeReportBtn").onclick = closeModal;
+        document.getElementById("copyReportBtn").onclick = () => {
+          const txt = document.getElementById("reportMarkdown").value;
+          if (navigator.clipboard) navigator.clipboard.writeText(txt).catch(() => {});
+          toast("Отчёт скопирован", "success");
+        };
+      },
+    });
+  }
+
+  function openAuditModal(task) {
+    if (!task) {
+      toast("Сначала выберите правку", "info");
+      return;
+    }
+    const logs = Array.isArray(task.audit_log) ? task.audit_log : [];
+    const itemsHtml = logs.length
+      ? logs.map((l) => `
+          <div class="audit-item">
+            <div class="audit-top">
+              <span>${esc(l.actor || "Система")} · ${esc(l.event_type || "")}</span>
+              <span style="color:var(--text-muted)">${esc(l.created_at || "")}</span>
             </div>
-            <div class="edit-bottom">
-              <span class="edit-desc">${esc(t.source_message)}</span>
-              <span class="pill pill-${esc(t.status)}">${esc(stLbl)}</span>
+            <div class="audit-msg">${esc(l.message || "")}</div>
+          </div>
+        `).join("")
+      : '<div style="color:var(--text-muted)">Пока нет записей в журнале по этой задаче.</div>';
+
+    openModal({
+      title: "Журнал событий: " + (task.title || task.source_message_id || ("Задача #" + task.id)),
+      wide: true,
+      bodyHtml: itemsHtml,
+      footHtml: '<button type="button" class="btn btn-blue btn-sm" id="closeAuditBtn">Закрыть</button>',
+      onMount: () => {
+        document.getElementById("closeAuditBtn").onclick = closeModal;
+      },
+    });
+  }
+
+  function openVersionTreeModal() {
+    const site = getActiveSite();
+    if (!site) return;
+    const vt = state.versionTree || { current_branch: "main", current_head: "", branches: [], commits: [] };
+    const branches = Array.isArray(vt.branches) ? vt.branches : [];
+    const commits = Array.isArray(vt.commits) ? vt.commits : [];
+
+    const brHtml = branches.map((b) => `
+      <div class="audit-item" style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <div>
+          <b>${esc(b.name)}</b> <span style="color:var(--text-muted);font-size:12px">(${esc(b.head)})</span>
+          ${b.is_current ? ' <span class="status-badge live">текущая</span>' : ""}
+        </div>
+        <div style="display:flex;gap:6px">
+          ${!b.is_current ? `<button type="button" class="btn btn-outline btn-xs" data-checkout="${esc(b.name)}">Переключиться</button>` : ""}
+          ${!b.is_main ? `<button type="button" class="btn btn-green btn-xs" data-merge="${esc(b.name)}">Влить в main</button>` : ""}
+        </div>
+      </div>
+    `).join("");
+
+    const cmHtml = commits.map((c) => `
+      <div class="audit-item" style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+        <div style="min-width:0">
+          <div style="font-weight:700;font-size:12.5px">
+            <code>${esc(c.hash)}</code> · ${esc(c.date || "")}
+            ${c.is_head ? ' <span class="status-badge live">HEAD</span>' : ""}
+          </div>
+          <div style="font-size:12.5px;color:var(--text-secondary)">${esc(c.message || "")}</div>
+        </div>
+        ${!c.is_head ? `<button type="button" class="btn btn-outline btn-xs" data-restore="${esc(c.hash)}">Восстановить</button>` : ""}
+      </div>
+    `).join("");
+
+    openModal({
+      title: "Дерево версий и ветки: " + site.name,
+      wide: true,
+      bodyHtml: `
+        <div style="display:flex;gap:8px;align-items:center">
+          <input id="newForkName" class="input" placeholder="Имя новой ветки (форка), например exp-1" />
+          <button type="button" class="btn btn-blue btn-sm" id="createForkBtn">Создать форк</button>
+        </div>
+        <div style="font-weight:700">Ветки</div>
+        ${brHtml || '<div style="color:var(--text-muted)">Нет веток</div>'}
+        <div style="font-weight:700">История коммитов</div>
+        ${cmHtml || '<div style="color:var(--text-muted)">Нет коммитов</div>'}
+      `,
+      footHtml: `
+        <button type="button" class="btn btn-danger-outline btn-sm" id="resetDemoFromTree">Сбросить демо</button>
+        <button type="button" class="btn btn-outline btn-sm" id="closeTreeBtn">Закрыть</button>
+      `,
+      onMount: (root) => {
+        document.getElementById("closeTreeBtn").onclick = closeModal;
+        document.getElementById("createForkBtn").onclick = async () => {
+          const name = document.getElementById("newForkName").value.trim() || "experiment";
+          closeModal();
+          await withBusy("Создаю форк...", async () => {
+            await api(`/api/sites/${site.id}/fork`, { method: "POST", body: JSON.stringify({ name, base_ref: "HEAD" }) });
+            await loadServerState(site.id, state.activeTaskId);
+            toast("Создана ветка " + name, "success");
+          });
+        };
+        document.getElementById("resetDemoFromTree").onclick = () => {
+          closeModal();
+          handleResetDemo();
+        };
+        root.querySelectorAll("[data-checkout]").forEach((btn) => {
+          btn.onclick = async () => {
+            const branch = btn.getAttribute("data-checkout");
+            closeModal();
+            await withBusy("Переключаю ветку...", async () => {
+              await api(`/api/sites/${site.id}/checkout`, { method: "POST", body: JSON.stringify({ branch }) });
+              await loadServerState(site.id, state.activeTaskId);
+              toast("Ветка: " + branch, "success");
+            });
+          };
+        });
+        root.querySelectorAll("[data-merge]").forEach((btn) => {
+          btn.onclick = async () => {
+            const branch = btn.getAttribute("data-merge");
+            closeModal();
+            await withBusy("Вливаю форк в main...", async () => {
+              await api(`/api/sites/${site.id}/merge-fork`, { method: "POST", body: JSON.stringify({ branch }) });
+              await loadServerState(site.id, state.activeTaskId);
+              toast("Ветка влита в main", "success");
+            });
+          };
+        });
+        root.querySelectorAll("[data-restore]").forEach((btn) => {
+          btn.onclick = async () => {
+            const commitHash = btn.getAttribute("data-restore");
+            closeModal();
+            await withBusy("Восстанавливаю версию...", async () => {
+              await api(`/api/sites/${site.id}/restore`, { method: "POST", body: JSON.stringify({ commit_hash: commitHash }) });
+              await loadServerState(site.id, state.activeTaskId);
+              toast("Восстановлена версия " + commitHash, "success");
+            });
+          };
+        });
+      },
+    });
+  }
+
+  async function openManualAgentModal(task) {
+    if (!task) return;
+    let promptText = "";
+    try {
+      const res = await api(`/api/tasks/${task.id}/manual-prompt`, { method: "POST", body: "{}" });
+      promptText = res.prompt || "";
+    } catch (e) {
+      toast(e.message, "error");
+      return;
+    }
+    openModal({
+      title: "Ручной агент (без API-ключа)",
+      wide: true,
+      bodyHtml: `
+        <div class="field">
+          <label>1. Скопируйте промпт и отправьте в любую нейросеть</label>
+          <textarea id="manualPromptOut" class="textarea" rows="7" readonly>${esc(promptText)}</textarea>
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <label for="manualRespIn">2. Вставьте ответ модели сюда</label>
+          <textarea id="manualRespIn" class="textarea" rows="7" placeholder="Вставьте ответ модели с тегами <file> или HTML..."></textarea>
+        </div>
+      `,
+      footHtml: `
+        <button type="button" class="btn btn-outline btn-sm" id="copyManualPromptBtn">Скопировать промпт</button>
+        <button type="button" class="btn btn-green btn-sm" id="submitManualRespBtn">Загрузить на проверку</button>
+      `,
+      onMount: () => {
+        document.getElementById("copyManualPromptBtn").onclick = () => {
+          const v = document.getElementById("manualPromptOut").value;
+          if (navigator.clipboard) navigator.clipboard.writeText(v).catch(() => {});
+          toast("Промпт скопирован", "success");
+        };
+        document.getElementById("submitManualRespBtn").onclick = async () => {
+          const raw = document.getElementById("manualRespIn").value.trim();
+          if (!raw) {
+            toast("Вставьте ответ модели", "error");
+            return;
+          }
+          closeModal();
+          await withBusy("Проверяю ответ в песочнице...", async () => {
+            await api(`/api/tasks/${task.id}/manual-submit`, {
+              method: "POST",
+              body: JSON.stringify({ raw_response: raw }),
+            });
+            await loadServerState(state.activeSiteId, task.id);
+            state.previewTab = "after";
+            toast("Правка загружена на проверку", "success");
+          });
+        };
+      },
+    });
+  }
+
+  async function handleResetDemo() {
+    openModal({
+      title: "Сбросить демо-состояние?",
+      bodyHtml: '<p style="margin:0;color:var(--text-secondary)">Все сайты, ветки и история правок вернутся к исходному учебному состоянию.</p>',
+      footHtml: `
+        <button type="button" class="btn btn-outline btn-sm" id="cancelResetBtn">Отмена</button>
+        <button type="button" class="btn btn-danger-outline btn-sm" id="confirmResetBtn">Сбросить</button>
+      `,
+      onMount: () => {
+        document.getElementById("cancelResetBtn").onclick = closeModal;
+        document.getElementById("confirmResetBtn").onclick = async () => {
+          closeModal();
+          await withBusy("Сбрасываю демо...", async () => {
+            await api("/api/demo/reset", { method: "POST", body: "{}" });
+            state.activeTaskId = null;
+            await loadServerState(null, null);
+            toast("Демо сброшено", "success");
+          });
+        };
+      },
+    });
+  }
+
+  // ===== TASK ACTIONS =====
+  async function launchPresetTask(taskId) {
+    state.examplesOpen = false;
+    state.activeTaskId = taskId;
+    state.showRejectBox = false;
+    const t = state.tasks.find((x) => x.id === taskId);
+    if (!t) return;
+    if (!t.in_chat || (!t.title && t.status === "draft")) {
+      await withBusy("Агент разбирает сообщение...", async () => {
+        await api(`/api/tasks/${taskId}/clarify`, {
+          method: "POST",
+          body: JSON.stringify(buildApiPayload()),
+        });
+        await loadServerState(state.activeSiteId, taskId);
+      });
+    } else {
+      render();
+    }
+  }
+
+  async function handleSendComposer() {
+    const text = state.composerText.trim();
+    const site = getActiveSite();
+    if (!text || !site || state.busy) return;
+    state.composerText = "";
+    state.examplesOpen = false;
+    state.showRejectBox = false;
+    await withBusy("Создаю и разбираю задачу...", async () => {
+      const created = await api("/api/tasks", {
+        method: "POST",
+        body: JSON.stringify({ source_message: text, site_id: site.id }),
+      });
+      await api(`/api/tasks/${created.id}/clarify`, {
+        method: "POST",
+        body: JSON.stringify(buildApiPayload()),
+      });
+      await loadServerState(site.id, created.id);
+    });
+  }
+
+  async function handleClarifyTask(taskId) {
+    await withBusy("Уточняю задачу...", async () => {
+      await api(`/api/tasks/${taskId}/clarify`, {
+        method: "POST",
+        body: JSON.stringify(buildApiPayload()),
+      });
+      await loadServerState(state.activeSiteId, taskId);
+    });
+  }
+
+  async function handleConfirmAndRun(task, simulateError = false) {
+    await withBusy("Агент готовит правку в песочнице...", async () => {
+      if (!task.human_confirmed) {
+        await api(`/api/tasks/${task.id}`, {
+          method: "PUT",
+          body: JSON.stringify({ human_confirmed: true }),
+        });
+      }
+      await api(`/api/tasks/${task.id}/run-agent`, {
+        method: "POST",
+        body: JSON.stringify({
+          ...buildApiPayload(),
+          simulate_error: Boolean(simulateError),
+        }),
+      });
+      await loadServerState(state.activeSiteId, task.id);
+      state.previewTab = "after";
+      const updated = getActiveTask();
+      if (updated && updated.files && updated.files.length) {
+        const htmlF = updated.files.find((f) => f.endsWith(".html"));
+        if (htmlF) state.previewFile = htmlF;
+      }
+      if (state.settings.notifyAgentReady) {
+        toast("Агент подготовил предложение, проверьте предпросмотр", "success");
+      }
+    });
+  }
+
+  async function handleAcceptAttempt(task, attNum) {
+    await withBusy("Применяю правку к сайту...", async () => {
+      await api(`/api/tasks/${task.id}/attempts/${attNum}/accept`, {
+        method: "POST",
+        body: JSON.stringify({ comment: "" }),
+      });
+      await loadServerState(state.activeSiteId, task.id);
+      toast("Правка принята и применена к сайту", "success");
+    });
+  }
+
+  async function handleRejectAttempt(task, attNum, rerun) {
+    const comment = state.rejectComment.trim();
+    if (!comment) {
+      toast("Напишите комментарий, что нужно исправить", "error");
+      return;
+    }
+    state.showRejectBox = false;
+    state.rejectComment = "";
+    await withBusy(rerun ? "Отклоняю и запускаю повторную попытку..." : "Отклоняю попытку...", async () => {
+      await api(`/api/tasks/${task.id}/attempts/${attNum}/reject`, {
+        method: "POST",
+        body: JSON.stringify({
+          ...buildApiPayload(),
+          comment,
+          rerun: Boolean(rerun),
+        }),
+      });
+      await loadServerState(state.activeSiteId, task.id);
+      state.previewTab = "after";
+      toast(rerun ? "Вторая попытка готова к проверке" : "Попытка отклонена", "info");
+    });
+  }
+
+  async function handleRollbackTask(task) {
+    await withBusy("Откатываю принятую правку...", async () => {
+      await api(`/api/tasks/${task.id}/rollback`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      await loadServerState(state.activeSiteId, task.id);
+      toast("Правка откачена, сайт восстановлен", "success");
+    });
+  }
+
+  async function handleDeclineTask(task) {
+    await withBusy("Оформляю отказ по задаче...", async () => {
+      await api(`/api/tasks/${task.id}`, {
+        method: "PUT",
+        body: JSON.stringify({ status: "declined" }),
+      });
+      await loadServerState(state.activeSiteId, task.id);
+      toast("По задаче оформлен отказ (вне рамок)", "info");
+    });
+  }
+
+  async function handleResolveQuestion(task, qIndex, answerText) {
+    const remaining = (task.unresolved_critical_questions || []).filter((_, i) => i !== qIndex);
+    const updatedChange = answerText
+      ? ((task.change || "") + (task.change ? " " : "") + "Уточнение: " + answerText)
+      : (task.change || "");
+    await withBusy("Сохраняю ответ...", async () => {
+      await api(`/api/tasks/${task.id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          unresolved_critical_questions: remaining,
+          change: updatedChange,
+        }),
+      });
+      await loadServerState(state.activeSiteId, task.id);
+      toast("Ответ учтён в карточке задачи", "success");
+    });
+  }
+
+  async function handleSaveCardEditor(task, formEl) {
+    const title = formEl.querySelector('[name="title"]').value.trim();
+    const page = formEl.querySelector('[name="page"]').value.trim();
+    const change = formEl.querySelector('[name="change"]').value.trim();
+    const expected = formEl.querySelector('[name="expected_result"]').value.trim();
+    const checksRaw = formEl.querySelector('[name="acceptance_checks"]').value;
+    const checks = checksRaw.split("\n").map((x) => x.trim()).filter(Boolean);
+    const filesRaw = formEl.querySelector('[name="files"]').value;
+    const files = filesRaw.split(",").map((x) => x.trim()).filter(Boolean);
+    const humanConfirmed = formEl.querySelector('[name="human_confirmed"]').checked;
+
+    await withBusy("Сохраняю карточку...", async () => {
+      await api(`/api/tasks/${task.id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          title,
+          page,
+          change,
+          expected_result: expected,
+          acceptance_checks: checks,
+          files,
+          human_confirmed: humanConfirmed,
+        }),
+      });
+      state.showCardEditorMap[task.id] = false;
+      await loadServerState(state.activeSiteId, task.id);
+      toast("Карточка задачи обновлена", "success");
+    });
+  }
+
+  // ===== RENDER: AUTH =====
+  function renderAuth() {
+    const isReg = state.authTab === "register";
+    return `
+      <div class="auth-page">
+        <header class="auth-header">
+          <div class="brand">
+            <div class="brand-mark">N</div>
+            <div>
+              <div class="brand-title">Notamedia AI</div>
+              <div class="brand-sub">Агент правок сайтов</div>
             </div>
           </div>
-        </div>
-      `;
-    })
-    .join("");
+        </header>
 
-  list.querySelectorAll(".edit-card").forEach((card) => {
-    card.addEventListener("click", () => {
-      state.activeTaskId = Number(card.dataset.tid);
-      state.editingPlan = false;
-      state.dirtyPlan = false;
-      loadState(state.activeSiteId, { selectTaskId: state.activeTaskId });
-    });
-  });
-}
+        <main class="auth-main">
+          <section class="auth-card">
+            <h1>${isReg ? "Создайте аккаунт" : "Добро пожаловать"}</h1>
+            <p class="auth-lead">${isReg ? "Зарегистрируйтесь, чтобы начать работать с сайтами" : "Войдите или создайте аккаунт, чтобы работать с сайтами и правками"}</p>
 
-/* ==================== ШАПКА ЧАТА И ПОЛКА КЕЙСОВ ==================== */
-function renderChatHeader() {
-  const s = state.activeSite;
-  if (!s) return;
-  document.getElementById("hdrSiteName").textContent = s.name;
-  document.getElementById("hdrSiteMeta").textContent = `${s.domain} · ${(s.allowed_files || []).length} файлов · ${(s.allowed_files || []).join(", ")}`;
+            <div class="seg-tabs">
+              <button type="button" class="seg-tab ${!isReg ? "active" : ""}" id="tabLogin">Войти</button>
+              <button type="button" class="seg-tab ${isReg ? "active" : ""}" id="tabRegister">Создать аккаунт</button>
+            </div>
 
-  const br = state.versionTree.current_branch || "main";
-  document.getElementById("hdrBranchName").textContent = br;
-  document.getElementById("btnHeaderBranch").classList.toggle("is-fork", br !== "main");
-}
-
-function renderPresetsDrawer() {
-  const drawer = document.getElementById("presetsDrawer");
-  const presets = state.tasks.filter((t) => (t.source_message_id || "").startsWith("T"));
-  if (!state.presetsOpen || !presets.length) {
-    drawer.classList.add("hidden");
-    return;
-  }
-  drawer.classList.remove("hidden");
-  drawer.innerHTML = presets
-    .map(
-      (t) => `
-      <button class="preset-btn" data-preset-id="${t.id}">
-        <div class="preset-top">
-          <span class="preset-id">${esc(t.source_message_id)}</span>
-          <span class="preset-tag">${t.in_chat ? STATUS_LABELS[t.status] : esc(t.clarity)}</span>
-        </div>
-        <div class="preset-txt">${esc(t.source_message)}</div>
-      </button>`
-    )
-    .join("");
-
-  drawer.querySelectorAll(".preset-btn").forEach((b) => {
-    b.addEventListener("click", () => openPresetInChat(Number(b.dataset.presetId)));
-  });
-}
-
-async function openPresetInChat(taskId) {
-  const t = state.tasks.find((x) => x.id === taskId);
-  state.presetsOpen = false;
-  renderPresetsDrawer();
-  if (!t) return;
-
-  state.activeTaskId = taskId;
-  state.editingPlan = false;
-  state.dirtyPlan = false;
-
-  if (!t.in_chat) {
-    // QA #1: Показываем явную цикличную анимацию загрузки!
-    startLoading("clarify", `Анализирую сообщение ${t.source_message_id}…`);
-    try {
-      const minDelay = new Promise((r) => setTimeout(r, 450));
-      await Promise.all([
-        api(`/api/tasks/${taskId}/clarify`, {
-          method: "POST",
-          body: JSON.stringify({ mode: currentMode(), api_config: state.apiConfig }),
-        }),
-        minDelay,
-      ]);
-      showToast(`Кейс ${t.source_message_id} разобран агентом-уточнителем.`);
-    } catch (err) {
-      alert(err.message);
-    } finally {
-      stopLoading();
-    }
-  }
-  await loadState(state.activeSiteId, { selectTaskId: taskId, anchorId: `msg-user-${taskId}` });
-}
-
-/* ==================== ЦЕНТРАЛЬНАЯ ЛЕНТА ЧАТА ==================== */
-function renderChatStream(opts = {}) {
-  const stream = document.getElementById("chatStream");
-  const prevScroll = stream.scrollTop;
-  const s = state.activeSite;
-  const t = activeTask();
-  const presets = state.tasks.filter((x) => (x.source_message_id || "").startsWith("T"));
-
-  // Экран новой правки / пустого чата
-  if (!t) {
-    const starterGrid = presets.length
-      ? `
-        <div style="font-size:12.5px;font-weight:700;color:#475569;margin-top:12px;">Учебные сообщения заказчика (кликните для запуска):</div>
-        <div class="presets-drawer" style="display:grid;border:0;background:transparent;padding:8px 0 0;max-height:none;">
-          ${presets
-            .map(
-              (p) => `
-              <button class="preset-btn" data-starter-id="${p.id}">
-                <div class="preset-top">
-                  <span class="preset-id">${esc(p.source_message_id)}</span>
-                  <span class="preset-tag">${esc(p.clarity)}</span>
+            <form id="authForm" novalidate>
+              ${isReg ? `
+                <div class="field">
+                  <label for="authName">Имя</label>
+                  <input id="authName" class="input" placeholder="Как к вам обращаться" autocomplete="name" />
                 </div>
-                <div class="preset-txt">${esc(p.source_message)}</div>
-              </button>`
-            )
-            .join("")}
-        </div>`
+              ` : ""}
+
+              <div class="field">
+                <label for="authEmail">Электронная почта</label>
+                <input id="authEmail" type="email" class="input" placeholder="name@example.com" autocomplete="email" />
+              </div>
+
+              <div class="field">
+                <label for="authPass">Пароль</label>
+                <div class="input-wrap">
+                  <input id="authPass" type="${state.showPass1 ? "text" : "password"}" class="input with-eye" placeholder="${isReg ? "Не менее 8 символов" : "Введите пароль"}" autocomplete="${isReg ? "new-password" : "current-password"}" />
+                  <button type="button" class="eye-btn" id="togglePass1" aria-label="Показать пароль">${state.showPass1 ? ICONS.eyeOff : ICONS.eye}</button>
+                </div>
+              </div>
+
+              ${isReg ? `
+                <div class="field">
+                  <label for="authPass2">Повторите пароль</label>
+                  <div class="input-wrap">
+                    <input id="authPass2" type="${state.showPass2 ? "text" : "password"}" class="input with-eye" placeholder="Введите пароль ещё раз" autocomplete="new-password" />
+                    <button type="button" class="eye-btn" id="togglePass2" aria-label="Показать повтор пароля">${state.showPass2 ? ICONS.eyeOff : ICONS.eye}</button>
+                  </div>
+                </div>
+                <label class="check-row">
+                  <input type="checkbox" id="authAgree" />
+                  <span>Я принимаю <button type="button" class="link-btn" data-legal="terms">условия использования</button> и <button type="button" class="link-btn" data-legal="privacy">политику конфиденциальности</button></span>
+                </label>
+              ` : ""}
+
+              ${state.authError ? `<div class="form-error">${esc(state.authError)}</div>` : ""}
+
+              <button type="submit" class="btn btn-green btn-full">${isReg ? "Создать аккаунт" : "Войти"}</button>
+            </form>
+
+            <div class="auth-divider">или продолжить с</div>
+            <div class="oauth-grid">
+              <button type="button" class="btn btn-outline" id="oauthGoogle">${ICONS.google}<span>Google</span></button>
+              <button type="button" class="btn btn-outline" id="oauthYandex">${ICONS.yandex}<span>Яндекс</span></button>
+            </div>
+          </section>
+
+          <aside class="auth-aside">
+            <div class="safety-banner">
+              <div class="safety-shield">${ICONS.shieldCheck}</div>
+              <div>Изменения сайта только после вашего подтверждения</div>
+            </div>
+
+            <div class="mockup-window">
+              <div class="mockup-dots"><span class="d1"></span><span class="d2"></span><span class="d3"></span></div>
+              <div class="mockup-body">
+                <div>
+                  <div class="mockup-title">Ваш сайт</div>
+                  <div class="mockup-highlight">
+                    <div class="mockup-line"></div>
+                    <div class="mockup-line short"></div>
+                  </div>
+                  <div class="mockup-cta"></div>
+                </div>
+                <div class="mockup-ai-badge">✦ Правка от ИИ</div>
+                <div class="mockup-art">
+                  <svg viewBox="0 0 180 120" width="100%" height="100%" preserveAspectRatio="none">
+                    <path d="M0 95 L55 48 L95 78 L138 38 L180 80 L180 120 L0 120 Z" fill="#64748b" opacity="0.55"/>
+                    <path d="M0 105 L68 62 L118 92 L156 64 L180 88 L180 120 L0 120 Z" fill="#334155" opacity="0.7"/>
+                  </svg>
+                </div>
+              </div>
+              <div class="mockup-cards"><div></div><div></div><div></div></div>
+            </div>
+
+            <ul class="auth-checks">
+              <li><span class="check-dot">${ICONS.check}</span><span>Вносите правки на сайт с помощью ИИ</span></li>
+              <li><span class="check-dot">${ICONS.check}</span><span>Просматривайте результат и подтверждайте</span></li>
+              <li><span class="check-dot">${ICONS.check}</span><span>Работайте с несколькими сайтами в одном месте</span></li>
+            </ul>
+          </aside>
+        </main>
+
+        <footer class="auth-footer">
+          <button type="button" class="link-btn" data-legal="privacy">Политика конфиденциальности</button>
+          <span>|</span>
+          <button type="button" class="link-btn" data-legal="terms">Условия использования</button>
+        </footer>
+      </div>
+    `;
+  }
+
+  // ===== SHARED PROFILE DROPDOWN =====
+  function renderProfileMenu(fromRail = false) {
+    if (!state.profileMenuOpen) return "";
+    return `
+      <div class="profile-menu ${fromRail ? "from-rail" : ""}">
+        <button type="button" class="menu-item" data-nav="workspace">${ICONS.home}<span>Обзор</span></button>
+        <button type="button" class="menu-item" data-nav="sites">${ICONS.layers}<span>Мои сайты</span></button>
+        <button type="button" class="menu-item" data-nav="settings">${ICONS.settings}<span>Настройки</span></button>
+        <button type="button" class="menu-item" id="menuSwitchProfile">${ICONS.user}<span>Сменить профиль</span></button>
+        <button type="button" class="menu-item danger" id="menuLogout">${ICONS.logout}<span>Выйти</span></button>
+      </div>
+    `;
+  }
+
+  function renderAvatar(sizeClass = "") {
+    const p = state.profile || { name: "Анна Смирнова" };
+    if (p.avatar) {
+      return `<div class="avatar ${sizeClass}"><img src="${esc(p.avatar)}" alt="" /></div>`;
+    }
+    return `<div class="avatar ${sizeClass}">${esc(initials(p.name))}</div>`;
+  }
+
+  // ===== STANDARD SIDEBAR (for My Sites, Settings, Empty Workspace) =====
+  function renderStandardSidebar(mode = "nav") {
+    const p = state.profile || { name: "Анна Смирнова" };
+    return `
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark sm">N</div>
+          <div>
+            <div class="brand-title" style="font-size:15px">Notamedia AI</div>
+            <div class="brand-sub">Агент правок сайтов</div>
+          </div>
+        </div>
+
+        <div class="profile-trigger">
+          <button type="button" class="profile-btn" id="profileTriggerBtn">
+            ${renderAvatar()}
+            <span class="profile-name">${esc(p.name)}</span>
+            <span>${ICONS.chevronDown}</span>
+          </button>
+          ${renderProfileMenu(false)}
+        </div>
+
+        ${mode === "empty" ? `
+          <button type="button" class="btn btn-outline btn-sm btn-full" id="btnConnectSiteSide">+ Подключить сайт</button>
+          <div class="sidebar-section-title">Мои сайты</div>
+          <div class="sidebar-empty">
+            ${ICONS.monitor}
+            <span>Сайтов пока нет</span>
+          </div>
+          <div class="sidebar-footer">
+            <div class="sandbox-pill">${ICONS.lock}<span>Изолированная песочница</span></div>
+            <div class="footer-btns">
+              <button type="button" class="btn btn-outline btn-xs" id="btnOpenReport">${ICONS.chart}<span>Отчёт</span></button>
+              <button type="button" class="btn btn-outline btn-xs" id="btnOpenApi">${ICONS.code}<span>API</span></button>
+            </div>
+          </div>
+        ` : `
+          <nav class="nav-list">
+            <button type="button" class="nav-item ${state.route === "workspace" ? "active" : ""}" data-nav="workspace">${ICONS.home}<span>Обзор</span></button>
+            <button type="button" class="nav-item ${state.route === "sites" ? "active" : ""}" data-nav="sites">${ICONS.layers}<span>Мои сайты</span></button>
+            <button type="button" class="nav-item ${state.route === "settings" ? "active" : ""}" data-nav="settings">${ICONS.settings}<span>Настройки</span></button>
+          </nav>
+        `}
+      </aside>
+    `;
+  }
+
+  // ===== RENDER: EMPTY WORKSPACE (Mockup 3) =====
+  function renderEmptyWorkspace() {
+    const firstName = String((state.profile && state.profile.name) || "Анна").split(/\s+/)[0];
+    return `
+      <div class="shell">
+        ${renderStandardSidebar("empty")}
+
+        <section class="chat-col">
+          <div class="col-head">
+            <div class="col-head-left">
+              ${ICONS.monitor}
+              <div class="col-head-title">Рабочая зона</div>
+            </div>
+          </div>
+
+          <div class="empty-welcome">
+            <svg width="110" height="84" viewBox="0 0 110 84" fill="none">
+              <rect x="12" y="14" width="86" height="58" rx="10" fill="#eef4ff" stroke="#93b4f5" stroke-width="2.5"/>
+              <circle cx="24" cy="24" r="2.2" fill="#93b4f5"/>
+              <circle cx="32" cy="24" r="2.2" fill="#93b4f5"/>
+              <circle cx="40" cy="24" r="2.2" fill="#93b4f5"/>
+              <path d="M55 32 L58 43 L69 46 L58 49 L55 60 L52 49 L41 46 L52 43 Z" fill="#3b82f6"/>
+              <path d="M72 28 L73.5 33 L78.5 34.5 L73.5 36 L72 41 L70.5 36 L65.5 34.5 L70.5 33 Z" fill="#60a5fa"/>
+            </svg>
+            <h2>Добро пожаловать, ${esc(firstName)}!</h2>
+            <p>Для начала работы выберите репозиторий</p>
+
+            <div class="repo-btns">
+              <button type="button" class="repo-btn" id="btnRepoGithub">${ICONS.github}<span>GitHub →</span></button>
+              <button type="button" class="repo-btn gitverse" id="btnRepoGitverse">${ICONS.gitverse}<span>GitVerse →</span></button>
+            </div>
+            <button type="button" class="link-btn" id="btnOpenDemoSite" style="font-size:13px;font-weight:600">
+              или открыть учебный пример («Центр Открытый город»)
+            </button>
+
+            <div class="steps-row">
+              <div class="step-item"><div class="step-ico">${ICONS.clip}</div><span>Опишите правку</span></div>
+              <div class="step-line"></div>
+              <div class="step-item"><div class="step-ico">${ICONS.code}</div><span>Проверьте предложение</span></div>
+              <div class="step-line"></div>
+              <div class="step-item"><div class="step-ico">${ICONS.check}</div><span>Примите изменение</span></div>
+            </div>
+          </div>
+
+          <div class="composer-wrap">
+            <div class="composer-bar" style="opacity:0.65">
+              ${ICONS.clip}
+              <input disabled placeholder="Сначала подключите сайт или откройте учебный пример..." />
+              <button type="button" class="send-btn" disabled>${ICONS.send}</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="preview-col">
+          <div class="col-head">
+            <div class="col-head-left">
+              ${ICONS.monitor}
+              <div class="col-head-title">Предпросмотр сайта</div>
+            </div>
+          </div>
+          <div class="preview-tabs">
+            <button type="button" class="preview-tab" disabled>До</button>
+            <button type="button" class="preview-tab" disabled>После</button>
+          </div>
+          <div class="preview-stage">
+            <div class="preview-empty">
+              <svg width="72" height="58" viewBox="0 0 72 58" fill="none">
+                <rect x="6" y="8" width="60" height="42" rx="7" fill="#eef4ff" stroke="#a5b8d9" stroke-width="2"/>
+                <circle cx="24" cy="24" r="4" fill="#a5b8d9"/>
+                <path d="M12 44 L28 30 L40 40 L49 32 L60 44 Z" fill="#bfd0ec"/>
+              </svg>
+              <div>Предпросмотр появится<br/>после подключения сайта</div>
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  // ===== RENDER: ACTIVE WORKSPACE (Mockup 7) =====
+  function renderProposalCard(task, att, isLatest) {
+    const checks = Array.isArray(att.auto_checks) ? att.auto_checks : [];
+    const notes = Array.isArray(att.reviewer_notes) ? att.reviewer_notes : [];
+    const filesLabel = (att.changed_files && att.changed_files.length)
+      ? att.changed_files.join(", ")
+      : ((task.files && task.files.length) ? task.files.join(", ") : "index.html");
+    const diffKey = task.id + "_" + att.number;
+    const showDiff = Boolean(state.showDiffMap[diffKey]);
+
+    const checksHtml = checks.map((c) => `
+      <li class="proposal-check">
+        <span class="check-state ${esc(c.status || "pass")}">${c.status === "fail" ? "✕" : (c.status === "warn" ? "!" : "✓")}</span>
+        <div>
+          <div style="font-weight:600">${esc(c.title)}</div>
+          ${c.detail ? `<div class="check-detail">${esc(c.detail)}</div>` : ""}
+        </div>
+      </li>
+    `).join("");
+
+    const notesHtml = notes.length
+      ? `<div style="padding:8px 14px;border-top:1px solid var(--border);font-size:12px;color:var(--text-secondary)">
+           <b>Ревьюер:</b> ${notes.map((n) => esc(typeof n === "string" ? n : (n.message || n.text || JSON.stringify(n)))).join(" · ")}
+         </div>`
       : "";
 
-    const loadingHtml = state.loading ? renderLoadingBubble() : "";
-
-    stream.innerHTML = `
-      <div class="msg-block">
-        <div class="msg-avatar ai">AI</div>
-        <div class="msg-content">
-          <div class="msg-meta"><span class="msg-author">Чат сайта «${esc(s ? s.name : "")}»</span></div>
-          <div class="bubble-ai-text">
-            Напишите внизу, что нужно изменить на сайте, или выберите учебное сообщение заказчика. Я сначала уточню детали и составлю план, затем подготовлю черновик в песочнице и покажу предпросмотр «До / После».
-            ${starterGrid}
-          </div>
+    let actionsHtml = "";
+    if (isLatest && task.status === "review") {
+      actionsHtml = `
+        <div class="proposal-actions">
+          <button type="button" class="btn btn-green" id="btnAcceptAttempt" ${state.busy ? "disabled" : ""}>${ICONS.check}<span>Принять</span></button>
+          <button type="button" class="btn btn-outline" id="btnToggleReject" ${state.busy ? "disabled" : ""}>Отклонить</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnOpenManual">Ручной агент</button>
         </div>
-      </div>
-      ${loadingHtml}
-    `;
-    stream.querySelectorAll("[data-starter-id]").forEach((b) => {
-      b.addEventListener("click", () => openPresetInChat(Number(b.dataset.starterId)));
-    });
-    return;
-  }
-
-  const gate = t.gate || { can_handover: false, reasons: [] };
-  const unresolved = t.unresolved_critical_questions || [];
-  const attempts = t.attempts || [];
-  const parts = [];
-
-  // 1. Входящее сообщение заказчика (зелёный пузырь как на макете)
-  parts.push(`
-    <div class="msg-block" id="msg-user-${t.id}">
-      <div class="msg-avatar human">АС</div>
-      <div class="msg-content">
-        <div class="msg-meta">
-          <span class="msg-author">Менеджер · ${esc(t.source_message_id)}</span>
-          <span class="msg-time">${esc(t.created_at)}</span>
-        </div>
-        <div class="bubble-human">${esc(t.source_message)}</div>
-      </div>
-    </div>
-  `);
-
-  // 2. Предупреждение о выходе за рамки (T7)
-  if (t.out_of_scope_warning) {
-    parts.push(`
-      <div class="msg-block">
-        <div class="msg-avatar ai">AI</div>
-        <div class="msg-content">
-          <div class="msg-meta"><span class="msg-author">Агент-уточнитель</span></div>
-          <div class="proposal-card danger">
-            <div class="proposal-title-row" style="color:#991b1b;margin-bottom:6px;">⛔ Запрос выходит за рамки песочницы</div>
-            <p style="margin:0 0 10px;color:#991b1b;font-size:13.5px;">${esc(t.out_of_scope_warning)}</p>
-            ${
-              t.status !== "declined"
-                ? `<button class="btn btn-danger btn-sm" id="btnDeclineTask">Отклонить задачу (вне рамок)</button>`
-                : `<span class="pill pill-declined">Задача отклонена человеком</span>`
-            }
-          </div>
-        </div>
-      </div>
-    `);
-  }
-
-  // 3. Открытые вопросы (T2, T3, T5)
-  if (unresolved.length > 0 && t.status !== "declined") {
-    parts.push(`
-      <div class="msg-block">
-        <div class="msg-avatar ai">AI</div>
-        <div class="msg-content">
-          <div class="msg-meta"><span class="msg-author">Агент-уточнитель</span></div>
-          <div class="proposal-card warn">
-            <div class="proposal-title-row" style="color:#92400e;margin-bottom:6px;">✋ Нужны уточнения перед правкой</div>
-            <p style="margin:0 0 8px;color:#78350f;font-size:13px;">Агент не выдумывает детали за заказчика — запуск заблокирован. Напишите ответы заказчика в поле ниже (или закройте вопросы):</p>
-            <div class="q-list">
-              ${unresolved
-                .map(
-                  (q, i) => `
-                  <div class="q-item">
-                    <span>❓ ${esc(q)}</span>
-                    <button class="btn btn-ghost btn-sm btn-resolve-q" data-qidx="${i}">✓ Закрыть</button>
-                  </div>`
-                )
-                .join("")}
+        ${state.showRejectBox ? `
+          <div class="reject-box">
+            <label for="rejectCommentInput" style="font-weight:600;font-size:12.5px">Комментарий агенту, что исправить</label>
+            <textarea id="rejectCommentInput" class="textarea" rows="2" placeholder="Например: оставь ссылку прежней и не меняй другие кнопки">${esc(state.rejectComment)}</textarea>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-blue btn-sm" id="btnRejectRerun" ${state.busy ? "disabled" : ""}>Отклонить и запустить 2-ю попытку</button>
+              <button type="button" class="btn btn-outline btn-sm" id="btnRejectOnly" ${state.busy ? "disabled" : ""}>Только отклонить</button>
             </div>
           </div>
+        ` : ""}
+      `;
+    } else if (isLatest && task.status === "accepted") {
+      actionsHtml = `
+        <div class="proposal-actions">
+          <button type="button" class="btn btn-outline" id="btnRollbackTask" ${state.busy ? "disabled" : ""}>${ICONS.rollback}<span>Откатить</span></button>
+          <div class="rollback-hint">Вернуть последнюю<br/>принятую версию</div>
         </div>
-      </div>
-    `);
-  }
+      `;
+    }
 
-  // 4. Карточка плана (сворачиваемая, если уже есть попытки — QA #6!)
-  const hasAttempts = attempts.length > 0;
-  const planExpanded = !hasAttempts || !!state.expandedPlan[t.id] || state.editingPlan;
-  const checksItems = (t.acceptance_checks || []).map((c) => `<li><span class="chk-dot pass">✓</span><span>${esc(c)}</span></li>`).join("");
-
-  parts.push(`
-    <div class="msg-block" id="msg-plan-${t.id}">
-      <div class="msg-avatar ai">AI</div>
-      <div class="msg-content">
-        <div class="msg-meta">
-          <span class="msg-author">План правки · «${esc(s ? s.name : "")}»</span>
-          <span class="msg-time">${esc(shortTime(t.updated_at))}</span>
-        </div>
-
-        <div class="proposal-card">
-          <div class="proposal-head">
-            <div class="proposal-title-row">
-              <span class="code-badge">&lt;/&gt;</span>
-              <span>${esc(t.title || "Черновик карточки задачи")}</span>
-              ${state.dirtyPlan ? `<span class="dirty-badge">● не сохранено</span>` : ""}
-            </div>
-            <div style="display:flex;gap:6px;align-items:center;">
-              ${
-                hasAttempts
-                  ? `<button class="collapse-toggle" style="margin:0;" id="btnTogglePlan">${planExpanded ? "▾ Свернуть план" : "▸ Развернуть план"}</button>`
-                  : ""
-              }
-              <button class="btn btn-ghost btn-sm" id="btnEditPlan">${state.editingPlan ? "Свернуть форму" : "✏️ Редактировать"}</button>
-            </div>
-          </div>
-
-          ${
-            planExpanded
-              ? `
-                <div style="font-size:13px;color:#334155;margin-bottom:8px;">
-                  ${t.page ? `<b>Страница:</b> ${esc(t.page)} · ` : ""}
-                  <b>Файлы:</b> ${(t.files || []).length ? (t.files || []).map((f) => `<code>${esc(f)}</code>`).join(" ") : "не выбраны"}
-                </div>
-                <p style="margin:0 0 8px;font-size:13.5px;">${esc(t.change || "Описание правки ещё не заполнено.")}</p>
-                ${checksItems ? `<ul class="check-summary-list">${checksItems}</ul>` : `<div class="muted" style="font-size:12px;">Критерии приёмки не добавлены.</div>`}
-              `
-              : `<div class="muted" style="font-size:12.5px;">План утверждён (${(t.files || []).join(", ") || "site/"}). Нажмите «Развернуть план», чтобы посмотреть или изменить поля.</div>`
-          }
-
-          ${state.editingPlan ? renderEditDrawer(t) : ""}
-
-          ${
-            t.status !== "declined" && t.status !== "accepted" && t.status !== "rolled_back"
-              ? `
-                <div class="plan-action-bar">
-                  <label class="confirm-check">
-                    <input type="checkbox" id="chkConfirm" ${t.human_confirmed ? "checked" : ""}>
-                    <span>Подтверждаю задачу${state.dirtyPlan ? " (и сохраню правки)" : ""}</span>
-                  </label>
-                  ${
-                    currentMode() === "manual"
-                      ? `<button class="btn btn-primary btn-sm" id="btnOpenManual" ${gate.can_handover ? "" : "disabled"}>✋ Получить промпт</button>`
-                      : `<button class="btn btn-primary btn-sm" id="btnRunAgent" ${gate.can_handover ? "" : "disabled"}>▶ Запустить агента</button>`
-                  }
-                </div>
-                ${!gate.can_handover ? `<div style="font-size:12px;color:#b91c1c;margin-top:6px;">🔒 ${esc(gate.reasons[0])}</div>` : ""}
-              `
-              : ""
-          }
-        </div>
-      </div>
-    </div>
-  `);
-
-  // 5. Попытки агента — компактные, с изначально СВЁРНУТЫМ кодом (QA #6) и стилем макета!
-  attempts.forEach((att) => {
-    const key = `${t.id}:${att.number}`;
-    const isDiffOpen = !!state.expandedDiffs[key];
-    const totalAdded = (att.diff_files || []).reduce((acc, f) => acc + (f.added || 0), 0);
-    const totalRemoved = (att.diff_files || []).reduce((acc, f) => acc + (f.removed || 0), 0);
-
-    // Компактные пункты с зелёными/жёлтыми/красными кружками (как на скриншоте!)
-    const summaryChecks = (att.auto_checks || [])
-      .slice(0, 4)
-      .map(
-        (c) => `
-        <li>
-          <span class="chk-dot ${esc(c.status)}">${c.status === "pass" ? "✓" : c.status === "warn" ? "!" : "✕"}</span>
-          <span>${esc(c.title)}</span>
-        </li>`
-      )
-      .join("");
-
-    const reviewerAlerts = (att.reviewer_notes || [])
-      .map(
-        (n) => `
-        <li>
-          <span class="chk-dot ${n.severity === "error" ? "fail" : n.severity === "warn" ? "warn" : "pass"}">
-            ${n.severity === "error" ? "✕" : n.severity === "warn" ? "!" : "✓"}
-          </span>
-          <span><b>Проверяющий:</b> ${esc(n.text)}</span>
-        </li>`
-      )
-      .join("");
-
-    const diffBlocks = (att.diff_files || [])
-      .map(
-        (df) => `
-        <div class="diff-box">
-          <div class="diff-head">
-            <span>${esc(df.filename)} ${df.out_of_scope ? "⚠️ ВНЕ ЗАДАЧИ" : ""}</span>
-            <span><span style="color:#86efac">+${df.added}</span> <span style="color:#fca5a5">-${df.removed}</span></span>
-          </div>
-          <div class="diff-body">
-            ${df.lines.map((l) => `<div class="dl ${esc(l.type)}">${esc(l.text)}</div>`).join("")}
-          </div>
-        </div>`
-      )
-      .join("");
-
-    parts.push(`
-      <div class="msg-block" id="msg-att-${t.id}-${att.number}">
-        <div class="msg-avatar ai">AI</div>
+    return `
+      <div class="msg-block">
+        <div class="ai-avatar">AI</div>
         <div class="msg-content">
           <div class="msg-meta">
-            <span class="msg-author">Чат сайта «${esc(s ? s.name : "")}» · Попытка #${att.number}</span>
-            <span class="msg-time">${esc(shortTime(att.created_at))}</span>
+            <span class="msg-author">Чат сайта «${esc((getActiveSite() || {}).name || "")}»</span>
+            <span class="msg-time">Попытка #${esc(att.number)} · ${esc(shortTime(att.created_at))}</span>
           </div>
-
-          <div class="bubble-ai-text">${esc(att.summary)}</div>
+          <div class="bubble">${esc(att.summary || "Правка подготовлена в песочнице.")}</div>
 
           <div class="proposal-card">
             <div class="proposal-head">
-              <div class="proposal-title-row">
-                <span class="code-badge">&lt;/&gt;</span>
-                <span>Предложение агента · ${esc((att.changed_files || []).join(", ") || "без изменений")}</span>
-              </div>
-              <button class="btn btn-ghost btn-sm btn-preview-att" data-att="${att.number}">👁 Превью справа</button>
+              <div class="proposal-head-title">${ICONS.code}<span>Предложение агента · ${esc(filesLabel)}</span></div>
+              <button type="button" class="btn btn-ghost btn-xs" data-toggle-diff="${esc(diffKey)}">${showDiff ? "Скрыть diff" : "Показать diff"}</button>
             </div>
-
-            <ul class="check-summary-list">
-              ${summaryChecks}
-              ${reviewerAlerts}
-            </ul>
-
-            <button class="collapse-toggle btn-toggle-diff" data-key="${esc(key)}">
-              ${isDiffOpen ? "▾ Свернуть изменения в коде" : `▸ Показать изменения в коде (+${totalAdded} -${totalRemoved})`}
-            </button>
-
-            ${
-              isDiffOpen
-                ? `<div class="collapsible-body">
-                    ${diffBlocks || '<div class="muted">Файлы не изменились.</div>'}
-                  </div>`
-                : ""
-            }
+            ${checksHtml ? `<ul class="proposal-checks">${checksHtml}</ul>` : ""}
+            ${notesHtml}
+            ${showDiff ? `<pre class="diff-pre">${esc(att.diff || "Нет текстового diff")}</pre>` : ""}
           </div>
-        </div>
-      </div>
-    `);
 
-    if (att.decision === "rejected") {
-      parts.push(`
-        <div class="msg-block" id="msg-rej-${t.id}-${att.number}">
-          <div class="msg-avatar human">АС</div>
-          <div class="msg-content">
-            <div class="msg-meta">
-              <span class="msg-author">Замечание на доработку</span>
-              <span class="msg-time">${esc(shortTime(att.decided_at))}</span>
+          ${att.decision === "rejected" && att.comment ? `
+            <div class="alert-box warn" style="margin-top:8px">
+              <b>Отклонено человеком:</b> ${esc(att.comment)}
             </div>
-            <div class="bubble-reject">«${esc(att.comment)}»</div>
-          </div>
-        </div>
-      `);
-    }
-  });
+          ` : ""}
 
-  // Итоговое системное уведомление (если принята или откачена)
-  if (t.status === "accepted") {
-    parts.push(`
-      <div class="msg-block">
-        <div class="msg-avatar ai" style="background:var(--success);">✓</div>
-        <div class="msg-content">
-          <div class="proposal-card success">
-            <div class="proposal-title-row" style="color:#065f46;">✓ Правка применена на сайт · <code>git ${esc(t.accepted_commit_hash)}</code></div>
-            <div style="font-size:12.5px;color:#047857;margin-top:4px;">Управлять откатом или переключением версий можно в панели снизу или через 🌿 Дерево версий.</div>
-          </div>
+          ${actionsHtml}
         </div>
       </div>
-    `);
-  } else if (t.status === "rolled_back") {
-    parts.push(`
-      <div class="msg-block">
-        <div class="msg-avatar ai" style="background:#64748b;">↶</div>
-        <div class="msg-content">
-          <div class="proposal-card">
-            <div class="proposal-title-row">↶ Правка откачена (git revert)</div>
-            <div class="muted" style="margin-top:3px;">Живая версия сайта возвращена в предыдущее состояние.</div>
-          </div>
-        </div>
-      </div>
-    `);
+    `;
   }
 
-  // Если идёт загрузка — рисуем анимированный индикатор в конце ленты
-  if (state.loading) {
-    parts.push(renderLoadingBubble());
-  }
-
-  stream.innerHTML = parts.join("");
-  bindStreamEvents();
-
-  // QA #4: НЕ прыгаем резко вниз! Сохраняем позицию или плавно держим отправленное сообщение
-  if (opts.preserveScroll) {
-    stream.scrollTop = prevScroll;
-  } else if (opts.anchorId) {
-    const anchor = document.getElementById(opts.anchorId);
-    if (anchor) anchor.scrollIntoView({ behavior: "smooth", block: "start" });
-  }
-}
-
-function renderLoadingBubble() {
-  const l = state.loading;
-  const phrases = l.kind === "clarify" ? LOADING_PHRASES_CLARIFY : LOADING_PHRASES_AGENT;
-  const phrase = phrases[l.phraseIdx % phrases.length];
-  return `
-    <div class="msg-block" id="activeLoadingCard">
-      <div class="msg-avatar ai">AI</div>
-      <div class="msg-content">
-        <div class="loading-card">
-          <div class="spinner"></div>
-          <div>
-            <div class="loading-title">${esc(l.label)} <span class="loading-dots"><span></span><span></span><span></span></span></div>
-            <div class="loading-cycle" id="loadingCycleText">${esc(phrase)}</div>
-          </div>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function renderEditDrawer(t) {
-  const pills = state.allowedFiles
-    .map((f) => {
-      const sel = (t.files || []).includes(f);
-      return `<label class="file-pill ${sel ? "selected" : ""}">
-        <input type="checkbox" class="ed-file" value="${esc(f)}" ${sel ? "checked" : ""} style="display:none;">
-        ${sel ? "✓ " : ""}${esc(f)}
-      </label>`;
-    })
-    .join("");
-  return `
-    <div class="edit-drawer" id="planEditDrawer">
-      <label class="field"><span>Название *</span><input id="edTitle" type="text" value="${esc(t.title)}"></label>
-      <label class="field"><span>Страница *</span><input id="edPage" type="text" value="${esc(t.page)}"></label>
-      <div class="field"><span>Файлы в песочнице</span><div class="file-pills">${pills}</div></div>
-      <label class="field"><span>Что изменить *</span><textarea id="edChange" rows="2">${esc(t.change)}</textarea></label>
-      <label class="field"><span>Ожидаемый результат *</span><textarea id="edExpected" rows="2">${esc(t.expected_result)}</textarea></label>
-      <label class="field"><span>Критерии приёмки (по одному в строке) *</span><textarea id="edChecks" rows="3">${esc((t.acceptance_checks || []).join("\n"))}</textarea></label>
-      <div style="display:flex;gap:8px;align-items:center;">
-        <button class="btn btn-primary btn-sm" id="btnSaveDrawer">💾 Сохранить изменения</button>
-        <span class="muted" style="font-size:11.5px;">При нажатии «Подтверждаю задачу» правки тоже сохранятся автоматически.</span>
-      </div>
-    </div>
-  `;
-}
-
-function collectDrawerPayload() {
-  const drawer = document.getElementById("planEditDrawer");
-  if (!drawer) return {};
-  const files = Array.from(drawer.querySelectorAll(".ed-file:checked")).map((c) => c.value);
-  const checks = document
-    .getElementById("edChecks")
-    .value.split("\n")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return {
-    title: document.getElementById("edTitle").value,
-    page: document.getElementById("edPage").value,
-    files,
-    change: document.getElementById("edChange").value,
-    expected_result: document.getElementById("edExpected").value,
-    acceptance_checks: checks,
-  };
-}
-
-function bindStreamEvents() {
-  const t = activeTask();
-  if (!t) return;
-
-  const btnTogglePlan = document.getElementById("btnTogglePlan");
-  if (btnTogglePlan) {
-    btnTogglePlan.addEventListener("click", () => {
-      state.expandedPlan[t.id] = !state.expandedPlan[t.id];
-      renderChatStream({ preserveScroll: true });
-    });
-  }
-
-  const btnEditPlan = document.getElementById("btnEditPlan");
-  if (btnEditPlan) {
-    btnEditPlan.addEventListener("click", () => {
-      state.editingPlan = !state.editingPlan;
-      if (state.editingPlan) state.expandedPlan[t.id] = true;
-      renderChatStream({ preserveScroll: true });
-    });
-  }
-
-  // Отслеживаем несохранённые правки в форме (QA #2)
-  const drawer = document.getElementById("planEditDrawer");
-  if (drawer) {
-    const markDirty = () => {
-      if (!state.dirtyPlan) {
-        state.dirtyPlan = true;
-        const lbl = document.querySelector(".confirm-check span");
-        if (lbl) lbl.textContent = "Подтверждаю задачу (и сохраню правки)";
-      }
-    };
-    drawer.querySelectorAll("input, textarea").forEach((inp) => inp.addEventListener("input", markDirty));
-    drawer.querySelectorAll(".file-pill").forEach((pill) => {
-      pill.addEventListener("click", (e) => {
-        e.preventDefault();
-        const cb = pill.querySelector("input");
-        cb.checked = !cb.checked;
-        pill.classList.toggle("selected", cb.checked);
-        pill.lastChild.textContent = (cb.checked ? "✓ " : "") + cb.value;
-        markDirty();
-      });
-    });
-
-    document.getElementById("btnSaveDrawer").addEventListener("click", async () => {
-      await api(`/api/tasks/${t.id}`, {
-        method: "PUT",
-        body: JSON.stringify(collectDrawerPayload()),
-      });
-      state.dirtyPlan = false;
-      state.editingPlan = false;
-      showToast("Карточка задачи сохранена ✓");
-      await loadState(state.activeSiteId, { selectTaskId: t.id, preserveScroll: true });
-    });
-  }
-
-  // QA #2: «Подтверждаю задачу» АВТОМАТИЧЕСКИ сохраняет все несохранённые правки из формы!
-  const chkConfirm = document.getElementById("chkConfirm");
-  if (chkConfirm) {
-    chkConfirm.addEventListener("change", async () => {
-      const unsaved = state.editingPlan ? collectDrawerPayload() : {};
-      const hadUnsaved = state.dirtyPlan;
-      await api(`/api/tasks/${t.id}`, {
-        method: "PUT",
-        body: JSON.stringify({ ...unsaved, human_confirmed: chkConfirm.checked }),
-      });
-      state.dirtyPlan = false;
-      if (hadUnsaved) {
-        state.editingPlan = false;
-        showToast("Изменения в заявке автоматически сохранены и подтверждены ✓");
-      }
-      await loadState(state.activeSiteId, { selectTaskId: t.id, preserveScroll: true });
-    });
-  }
-
-  document.querySelectorAll(".btn-resolve-q").forEach((b) => {
-    b.addEventListener("click", async () => {
-      const qidx = Number(b.dataset.qidx);
-      const qList = [...(t.unresolved_critical_questions || [])];
-      qList.splice(qidx, 1);
-      await api(`/api/tasks/${t.id}`, {
-        method: "PUT",
-        body: JSON.stringify({ unresolved_critical_questions: qList }),
-      });
-      showToast("Вопрос закрыт.");
-      await loadState(state.activeSiteId, { selectTaskId: t.id, preserveScroll: true });
-    });
-  });
-
-  const btnDecline = document.getElementById("btnDeclineTask");
-  if (btnDecline) {
-    btnDecline.addEventListener("click", async () => {
-      await api(`/api/tasks/${t.id}`, {
-        method: "PUT",
-        body: JSON.stringify({ status: "declined", human_confirmed: false }),
-      });
-      showToast("Задача отклонена (вне рамок песочницы).");
-      await loadState(state.activeSiteId, { selectTaskId: t.id, preserveScroll: true });
-    });
-  }
-
-  const btnRun = document.getElementById("btnRunAgent");
-  if (btnRun) {
-    btnRun.addEventListener("click", async () => {
-      // Если форма открыта с несохранёнными правками — сначала автосохраним их!
-      if (state.editingPlan && state.dirtyPlan) {
-        await api(`/api/tasks/${t.id}`, {
-          method: "PUT",
-          body: JSON.stringify(collectDrawerPayload()),
-        });
-        state.dirtyPlan = false;
-        state.editingPlan = false;
-      }
-      startLoading("agent", "Агент готовит правку в песочнице", `msg-plan-${t.id}`);
-      try {
-        const minDelay = new Promise((r) => setTimeout(r, 550));
-        const [res] = await Promise.all([
-          api(`/api/tasks/${t.id}/run-agent`, {
-            method: "POST",
-            body: JSON.stringify({
-              mode: currentMode(),
-              simulate_error: state.simulateError,
-              api_config: state.apiConfig,
-            }),
-          }),
-          minDelay,
-        ]);
-        stopLoading();
-        const lastAtt = (res.attempts || []).slice(-1)[0];
-        state.previewTaskId = t.id;
-        state.previewAttemptNum = lastAtt ? lastAtt.number : 1;
-        state.previewSource = "staging";
-        showToast("Предложение агента готово! Проверьте превью «После» справа.");
-        // QA #4: НЕ прокручиваем резко вниз — держим экран ровно на плане/начале ответа!
-        await loadState(state.activeSiteId, {
-          selectTaskId: t.id,
-          preserveScroll: true,
-        });
-      } catch (err) {
-        stopLoading();
-        renderChatStream({ preserveScroll: true });
-        alert(err.message);
-      }
-    });
-  }
-
-  const btnManual = document.getElementById("btnOpenManual");
-  if (btnManual) {
-    btnManual.addEventListener("click", async () => {
-      state.manualTaskId = t.id;
-      try {
-        const data = await api(`/api/tasks/${t.id}/manual-prompt`, { method: "POST", body: "{}" });
-        document.getElementById("manualPromptText").value = data.prompt;
-        document.getElementById("manualResponseText").value = "";
-        document.getElementById("manualModal").classList.remove("hidden");
-      } catch (err) {
-        alert(err.message);
-      }
-    });
-  }
-
-  document.querySelectorAll(".btn-toggle-diff").forEach((b) => {
-    b.addEventListener("click", () => {
-      const k = b.dataset.key;
-      state.expandedDiffs[k] = !state.expandedDiffs[k];
-      renderChatStream({ preserveScroll: true });
-    });
-  });
-
-  document.querySelectorAll(".btn-preview-att").forEach((b) => {
-    b.addEventListener("click", () => {
-      state.previewTaskId = t.id;
-      state.previewAttemptNum = Number(b.dataset.att);
-      state.previewSource = "staging";
-      state.previewPage = detectPage(t);
-      updatePreview();
-      showToast(`Справа открыт черновик Попытки #${b.dataset.att}`);
-    });
-  });
-}
-
-/* ==================== QA #7: ПАНЕЛЬ ПРИНЯТЬ / ОТКАТИТЬ НА УРОВНЕ ЧАТА ==================== */
-function renderVersionActionDock() {
-  const dock = document.getElementById("versionActionDock");
-  const t = activeTask();
-  const vt = state.versionTree;
-  const hasHistory = (vt.commits || []).length > 1;
-  const lastAtt = t && (t.attempts || []).length ? t.attempts[t.attempts.length - 1] : null;
-  const canAcceptPending = Boolean(t && lastAtt && lastAtt.decision === "pending");
-
-  // Если нечего принимать и нечего откатывать — скрываем док
-  if (!canAcceptPending && !hasHistory) {
-    dock.classList.add("hidden");
-    return;
-  }
-
-  dock.classList.remove("hidden");
-  const scopeKey = canAcceptPending ? `${t.id}:${lastAtt.number}` : "";
-  const needsScopeAck = canAcceptPending && (lastAtt.out_of_scope_files || []).length > 0;
-  const acked = !!state.scopeAckByAttempt[scopeKey];
-
-  // Находим последний принятый коммит, который можно безопасно откатить (только на вершине ветки / через дерево версий)
-  const latestAcceptedTask = state.tasks
-    .filter((x) => x.status === "accepted" && x.accepted_commit_hash)
-    .slice()
-    .reverse()[0];
-
-  dock.innerHTML = `
-    <div style="display:flex;flex-direction:column;gap:6px;width:100%;">
-      ${
-        needsScopeAck
-          ? `<label class="confirm-check" style="color:#b91c1c;font-size:12.5px;">
-              <input type="checkbox" id="chkDockScopeAck" ${acked ? "checked" : ""}>
-              Подтверждаю изменение файлов вне списка задачи (${esc(lastAtt.out_of_scope_files.join(", "))})
-            </label>`
-          : ""
-      }
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-        <div class="dock-buttons">
-          <button
-            class="btn-accept-main"
-            id="btnDockAccept"
-            ${canAcceptPending && (!needsScopeAck || acked) ? "" : "disabled"}
-            title="${canAcceptPending ? `Применить Попытку #${lastAtt.number} в ветку ${vt.current_branch}` : "Нет активного черновика для применения"}"
-          >
-            ✓ Принять
-          </button>
-          <button
-            class="btn-rollback-main"
-            id="btnDockRollback"
-            ${hasHistory ? "" : "disabled"}
-            title="Откатить последнее изменение в ветке ${vt.current_branch}"
-          >
-            ↶ Откатить
-          </button>
-          <button class="btn btn-ghost btn-sm" id="btnDockTree">🌿 Дерево версий</button>
-        </div>
-        <div class="dock-note">
-          ${
-            canAcceptPending
-              ? `Применит в ветку <b>${esc(vt.current_branch)}</b>`
-              : latestAcceptedTask
-              ? `Вернуть последнюю принятую версию (<code>${esc(vt.current_head)}</code>)`
-              : `Ветка <b>${esc(vt.current_branch)}</b>`
-          }
-        </div>
-      </div>
-    </div>
-  `;
-
-  const chkScope = document.getElementById("chkDockScopeAck");
-  if (chkScope) {
-    chkScope.addEventListener("change", () => {
-      state.scopeAckByAttempt[scopeKey] = chkScope.checked;
-      renderVersionActionDock();
-    });
-  }
-
-  document.getElementById("btnDockAccept").addEventListener("click", async () => {
-    if (!canAcceptPending) return;
-    const btn = document.getElementById("btnDockAccept");
-    btn.disabled = true;
-    try {
-      await api(`/api/tasks/${t.id}/attempts/${lastAtt.number}/accept`, { method: "POST", body: "{}" });
-      state.previewSource = "live";
-      showToast(`Правка принята в ветку ${state.versionTree.current_branch}!`);
-      await loadState(state.activeSiteId, { selectTaskId: t.id, preserveScroll: true });
-    } catch (err) {
-      alert(err.message);
-      btn.disabled = false;
-    }
-  });
-
-  document.getElementById("btnDockRollback").addEventListener("click", async () => {
-    // Безопасный откат на уровне сайта: откатываем либо текущую последнюю принятую задачу, либо предыдущий коммит в дереве
-    if (latestAcceptedTask && latestAcceptedTask.accepted_commit_hash === state.versionTree.current_head) {
-      await api(`/api/tasks/${latestAcceptedTask.id}/rollback`, { method: "POST", body: "{}" });
-      showToast(`Последняя правка (${latestAcceptedTask.source_message_id}) откачена!`);
-      await loadState(state.activeSiteId, { selectTaskId: state.activeTaskId, preserveScroll: true });
-    } else if ((state.versionTree.commits || []).length > 1) {
-      // Открываем дерево версий, чтобы безопасно выбрать нужную версию без поломки сайта!
-      openVersionTreeModal();
-      showToast("Выберите в дереве версий, к какому состоянию откатить сайт.");
-    }
-  });
-
-  document.getElementById("btnDockTree").addEventListener("click", openVersionTreeModal);
-}
-
-/* ==================== QA #3: КОМПОЗЕР С РАЗНЕСЁННЫМИ ТЕГАМИ И ПОДСКАЗКАМИ ==================== */
-function getComposerMode() {
-  const t = activeTask();
-  if (!t) return { type: "new_task", task: null };
-  const lastAtt = (t.attempts || []).slice(-1)[0];
-  if (lastAtt && lastAtt.decision === "pending") return { type: "reject_comment", task: t };
-  if ((t.unresolved_critical_questions || []).length > 0 && t.status !== "declined") {
-    return { type: "answer_questions", task: t };
-  }
-  return { type: "new_task", task: null };
-}
-
-function renderComposer() {
-  const mode = getComposerMode();
-  const ctx = document.getElementById("composerContext");
-  const hints = document.getElementById("composerHints");
-  const inp = document.getElementById("chatInput");
-  const tip = document.getElementById("composerTip");
-
-  if (mode.type === "answer_questions") {
-    const t = mode.task;
-    ctx.innerHTML = `<span class="ctx-tag warn">💬 Ответ на вопросы (${esc(t.source_message_id)}) <button class="ctx-clear" id="btnClearCtx" title="Создать новую правку">✕</button></span>`;
-    inp.placeholder = `Введите ответ заказчика для ${t.source_message_id}...`;
-    tip.textContent = "Enter — закрыть вопросы и обновить план";
-    if (t.source_message_id === "T2") {
-      hints.innerHTML = `<button class="quick-chip" data-fill="На странице занятия (lesson.html) сделайте кнопку «Записаться» ярко-синей и контрастной">💡 Ответ для T2</button>`;
-    } else if (t.source_message_id === "T3") {
-      hints.innerHTML = `<button class="quick-chip" data-fill="Оставьте Учебный код, Занятие, необязательный Комментарий и галочку правил; при ошибке пишите, какое поле пустое">💡 Ответ для T3</button>`;
-    } else {
-      hints.innerHTML = "";
-    }
-  } else if (mode.type === "reject_comment") {
-    const t = mode.task;
-    ctx.innerHTML = `<span class="ctx-tag">↺ Замечание агенту (${esc(t.source_message_id)}) <button class="ctx-clear" id="btnClearCtx" title="Создать новую правку">✕</button></span>`;
-    inp.placeholder = `Что исправить в попытке? (отклонит и сделает новую)...`;
-    tip.textContent = "Enter — отправить на доработку";
-    hints.innerHTML = `<button class="quick-chip" data-fill="Верните прежнюю ссылку, измените только текст кнопки">💡 «Верните прежнюю ссылку...»</button>`;
-  } else {
-    ctx.innerHTML = "";
-    hints.innerHTML = "";
-    inp.placeholder = `Напишите, что изменить на сайте «${state.activeSite ? state.activeSite.name : ""}»...`;
-    tip.textContent = "Enter — создать новую правку";
-  }
-
-  const clearBtn = document.getElementById("btnClearCtx");
-  if (clearBtn) {
-    clearBtn.addEventListener("click", () => {
-      state.activeTaskId = null;
-      renderSitePanel();
-      renderChatStream();
-      renderVersionActionDock();
-      renderComposer();
-      inp.focus();
-    });
-  }
-  hints.querySelectorAll(".quick-chip").forEach((c) => {
-    c.addEventListener("click", () => {
-      inp.value = c.dataset.fill;
-      inp.focus();
-    });
-  });
-}
-
-async function handleSend() {
-  const inp = document.getElementById("chatInput");
-  const text = inp.value.trim();
-  if (!text) return;
-  const mode = getComposerMode();
-  inp.value = "";
-
-  try {
-    if (mode.type === "answer_questions") {
-      const t = mode.task;
-      const curChange = (t.change || "").trim();
-      const newChange = curChange ? `${curChange}\nУточнение заказчика: ${text}` : text;
-      const defaultFile = state.allowedFiles[0] || "index.html";
-      const page = t.page || (t.source_message_id === "T2" ? "lesson.html (Карточка занятия)" : defaultFile);
-      const files = (t.files || []).length
-        ? t.files
-        : t.source_message_id === "T2"
-        ? ["styles.css", "lesson.html"]
-        : [defaultFile];
-
-      await api(`/api/tasks/${t.id}`, {
-        method: "PUT",
-        body: JSON.stringify({
-          page,
-          files,
-          change: newChange,
-          expected_result: t.expected_result || `Выполнено согласно уточнению заказчика: ${text}`,
-          acceptance_checks: (t.acceptance_checks || []).length
-            ? t.acceptance_checks
-            : [`Учтено требование заказчика: ${text}`, "На ширине 375 px нет горизонтальной прокрутки"],
-          unresolved_critical_questions: [],
-        }),
-      });
-      showToast("Ответ заказчика учтён! Подтвердите задачу и запускайте агента.");
-      await loadState(state.activeSiteId, { selectTaskId: t.id, preserveScroll: true });
-    } else if (mode.type === "reject_comment") {
-      const t = mode.task;
-      const last = t.attempts[t.attempts.length - 1];
-      const rerun = currentMode() !== "manual";
-      startLoading("agent", `Отправляю замечание и готовлю Попытку #${last.number + 1}`);
-      try {
-        const minDelay = new Promise((r) => setTimeout(r, 550));
-        const [res] = await Promise.all([
-          api(`/api/tasks/${t.id}/attempts/${last.number}/reject`, {
-            method: "POST",
-            body: JSON.stringify({
-              comment: text,
-              rerun,
-              mode: currentMode(),
-              api_config: state.apiConfig,
-            }),
-          }),
-          minDelay,
-        ]);
-        stopLoading();
-        const newAtt = (res.attempts || []).slice(-1)[0];
-        state.previewTaskId = t.id;
-        state.previewAttemptNum = newAtt ? newAtt.number : last.number;
-        state.previewSource = "staging";
-        showToast("Готова исправленная попытка!");
-        // QA #4: оставляем экран на отправленном замечании (не прокручиваем мимо него вниз!)
-        await loadState(state.activeSiteId, {
-          selectTaskId: t.id,
-          anchorId: `msg-rej-${t.id}-${last.number}`,
-        });
-      } catch (err) {
-        stopLoading();
-        renderChatStream({ preserveScroll: true });
-        throw err;
-      }
-    } else {
-      startLoading("clarify", "Анализирую ваш запрос…");
-      try {
-        const created = await api("/api/tasks", {
-          method: "POST",
-          body: JSON.stringify({ source_message: text, site_id: state.activeSiteId }),
-        });
-        const minDelay = new Promise((r) => setTimeout(r, 450));
-        await Promise.all([
-          api(`/api/tasks/${created.id}/clarify`, {
-            method: "POST",
-            body: JSON.stringify({ mode: currentMode(), api_config: state.apiConfig }),
-          }),
-          minDelay,
-        ]);
-        stopLoading();
-        showToast("Новая правка создана и разобрана ИИ.");
-        await loadState(state.activeSiteId, {
-          selectTaskId: created.id,
-          anchorId: `msg-user-${created.id}`,
-        });
-      } catch (err) {
-        stopLoading();
-        renderChatStream({ preserveScroll: true });
-        throw err;
-      }
-    }
-  } catch (err) {
-    alert(err.message);
-  }
-}
-
-/* ==================== ВИЗУАЛЬНОЕ ДЕРЕВО ВЕРСИЙ И ФОРКИ (QA #5 + #7) ==================== */
-async function openVersionTreeModal() {
-  await loadState(state.activeSiteId, { selectTaskId: state.activeTaskId, preserveScroll: true });
-  renderVersionTreeModal();
-  document.getElementById("versionTreeModal").classList.remove("hidden");
-}
-
-function renderVersionTreeModal() {
-  const s = state.activeSite;
-  const vt = state.versionTree;
-  document.getElementById("vtSiteName").textContent = s ? s.name : "";
-
-  const branchBtns = (vt.branches || [])
-    .map(
-      (b) => `
-      <button class="branch-btn ${b.is_current ? "active" : ""}" data-branch="${esc(b.name)}">
-        ${b.is_main ? "🌐" : "🌿"} ${esc(b.name)} <code>${esc(b.head)}</code>
-      </button>`
-    )
-    .join("");
-
-  const isOnFork = vt.current_branch && vt.current_branch !== "main";
-
-  const nodesHtml = (vt.commits || [])
-    .map((c) => {
-      const refsBadges = (c.refs || [])
-        .map((r) => `<span class="pill ${r.includes("main") ? "pill-live" : "pill-rejected"}">${esc(r)}</span>`)
-        .join(" ");
-      const isForkCommit = (c.refs || []).some((r) => r.includes("fork/"));
+  function renderTaskChat(task, site) {
+    if (!task) {
       return `
-        <div class="vt-node ${c.is_head ? "is-head" : ""} ${isForkCommit ? "is-fork-node" : ""}">
-          <span class="vt-dot"></span>
-          <div style="min-width:0;flex:1;">
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              <code>${esc(c.hash)}</code>
-              <b>${esc(c.message)}</b>
-              ${c.is_head ? '<span class="pill pill-confirmed">ТЕКУЩАЯ</span>' : ""}
-              ${refsBadges}
-            </div>
-            <div class="muted" style="font-size:11.5px;margin-top:2px;">
-              ${esc(c.date)} ${c.parents && c.parents.length ? `· родитель: ${c.parents.join(", ")}` : "· начальная версия"}
-            </div>
+        <div class="empty-welcome">
+          <h2>Выберите правку или опишите новую</h2>
+          <p>Можно написать сообщение внизу или открыть готовый пример T1–T8.</p>
+          <button type="button" class="btn btn-blue btn-sm" id="btnQuickExamplesEmpty">Открыть примеры T1–T8</button>
+        </div>
+      `;
+    }
+
+    const p = state.profile || { name: "Анна Смирнова" };
+    const gate = task.gate || { can_handover: false, reasons: [] };
+    const unresolved = Array.isArray(task.unresolved_critical_questions) ? task.unresolved_critical_questions : [];
+    const attempts = Array.isArray(task.attempts) ? task.attempts : [];
+    const hasOutOfScope = Boolean(task.out_of_scope_warning);
+    const editOpen = Boolean(state.showCardEditorMap[task.id]);
+
+    let bodyBlocks = "";
+
+    // User message
+    bodyBlocks += `
+      <div class="msg-block">
+        ${renderAvatar()}
+        <div class="msg-content">
+          <div class="msg-meta">
+            <span class="msg-author">${esc(p.name)}</span>
+            <span class="msg-time">${esc(task.source_message_id || "")} · ${esc(shortTime(task.created_at))}</span>
           </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button class="btn btn-ghost btn-sm btn-vt-fork" data-hash="${esc(c.hash)}" title="Создать форк от этой версии">🌿 Форк отсюда</button>
-            ${
-              !c.is_head
-                ? `<button class="btn btn-primary btn-sm btn-vt-restore" data-hash="${esc(c.hash)}">↺ Восстановить</button>`
-                : ""
-            }
+          <div class="bubble user">${esc(task.source_message)}</div>
+        </div>
+      </div>
+    `;
+
+    // Out-of-scope / declined / clarification / card confirmation block (shown when no attempts yet or status is draft/confirmed/declined)
+    if (task.status === "declined") {
+      bodyBlocks += `
+        <div class="msg-block">
+          <div class="ai-avatar">AI</div>
+          <div class="msg-content">
+            <div class="msg-meta"><span class="msg-author">Чат сайта «${esc(site.name)}»</span></div>
+            <div class="alert-box danger">
+              <b>Отказ по задаче.</b> ${esc(task.out_of_scope_warning || "Задача выходит за рамки учебного сайта или требует необратимых действий.")}
+            </div>
           </div>
         </div>
       `;
-    })
-    .join("");
-
-  document.getElementById("versionTreeBody").innerHTML = `
-    <div class="vt-toolbar">
-      <div>
-        <div style="font-size:11.5px;font-weight:700;color:#64748b;margin-bottom:5px;">ВЕТКИ И ФОРКИ САЙТА:</div>
-        <div class="branch-list">${branchBtns}</div>
-      </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-        <input id="newForkName" type="text" placeholder="Имя форка, напр. red-design" style="border:1px solid #cbd5e1;border-radius:8px;padding:6px 9px;font-size:12.5px;width:185px;">
-        <button class="btn btn-primary btn-sm" id="btnCreateFork">🌿 Создать форк</button>
-        ${isOnFork ? `<button class="btn btn-success btn-sm" id="btnMergeFork">🔀 Влить форк в main</button>` : ""}
-      </div>
-    </div>
-
-    <div style="font-size:12px;font-weight:700;color:#475569;margin-bottom:8px;">ВИЗУАЛЬНОЕ ДЕРЕВО ВЕРСИЙ (Git):</div>
-    <div class="vt-tree">${nodesHtml}</div>
-  `;
-
-  document.querySelectorAll(".branch-btn").forEach((b) => {
-    b.addEventListener("click", async () => {
-      const br = b.dataset.branch;
-      await api(`/api/sites/${state.activeSiteId}/checkout`, {
-        method: "POST",
-        body: JSON.stringify({ branch: br }),
-      });
-      showToast(`Переключено на ветку ${br}`);
-      await loadState(state.activeSiteId, { selectTaskId: state.activeTaskId, preserveScroll: true });
-      renderVersionTreeModal();
-    });
-  });
-
-  document.getElementById("btnCreateFork").addEventListener("click", async () => {
-    const name = document.getElementById("newForkName").value.trim() || "experiment";
-    await api(`/api/sites/${state.activeSiteId}/fork`, {
-      method: "POST",
-      body: JSON.stringify({ name, base_ref: "HEAD" }),
-    });
-    showToast(`Создан форк от текущей версии! Можно безопасно тестировать правки.`);
-    await loadState(state.activeSiteId, { selectTaskId: state.activeTaskId, preserveScroll: true });
-    renderVersionTreeModal();
-  });
-
-  const btnMerge = document.getElementById("btnMergeFork");
-  if (btnMerge) {
-    btnMerge.addEventListener("click", async () => {
-      await api(`/api/sites/${state.activeSiteId}/merge-fork`, {
-        method: "POST",
-        body: JSON.stringify({ branch: state.versionTree.current_branch }),
-      });
-      showToast("Форк успешно влит в основную версию (main)!");
-      await loadState(state.activeSiteId, { selectTaskId: state.activeTaskId, preserveScroll: true });
-      renderVersionTreeModal();
-    });
-  }
-
-  document.querySelectorAll(".btn-vt-fork").forEach((b) => {
-    b.addEventListener("click", async () => {
-      const base = b.dataset.hash;
-      const name = prompt(`Название нового форка от версии ${base}:`, `from-${base}`);
-      if (!name) return;
-      await api(`/api/sites/${state.activeSiteId}/fork`, {
-        method: "POST",
-        body: JSON.stringify({ name, base_ref: base }),
-      });
-      showToast(`Создан форк от версии ${base}!`);
-      await loadState(state.activeSiteId, { selectTaskId: state.activeTaskId, preserveScroll: true });
-      renderVersionTreeModal();
-    });
-  });
-
-  document.querySelectorAll(".btn-vt-restore").forEach((b) => {
-    b.addEventListener("click", async () => {
-      const h = b.dataset.hash;
-      const idx = (vt.commits || []).findIndex((c) => c.hash === h);
-      const newerCount = idx > 0 ? idx : 0;
-      const warn =
-        newerCount > 0
-          ? `Внимание: поверх версии ${h} уже сделано более новых изменений (${newerCount} шт.).\n\n` +
-            `Восстановление создаст новый коммит с файлами версии ${h} (текущая история Git сохранится, можно будет вернуться обратно).\n` +
-            `Если не хотите менять текущую ветку, нажмите «Отмена» и используйте «🌿 Форк отсюда».\n\nПродолжить восстановление?`
-          : `Восстановить файлы сайта к состоянию версии ${h}?`;
-      if (!confirm(warn)) return;
-      await api(`/api/sites/${state.activeSiteId}/restore`, {
-        method: "POST",
-        body: JSON.stringify({ commit_hash: h }),
-      });
-      showToast(`Сайт восстановлен к версии ${h} (создан новый коммит, история сохранена)!`);
-      await loadState(state.activeSiteId, { selectTaskId: state.activeTaskId, preserveScroll: true });
-      renderVersionTreeModal();
-    });
-  });
-}
-
-/* ==================== КОЛОНКА 4: ПРЕДПРОСМОТР САЙТА ==================== */
-function updatePreview() {
-  const s = state.activeSite;
-  if (!s) return;
-  const slug = s.slug;
-
-  const pageSel = document.getElementById("previewPageSelect");
-  const pages = getSiteHtmlPages(state.allowedFiles);
-  pageSel.innerHTML = pages.map((p) => `<option value="${esc(p.value)}">${esc(p.label)}</option>`).join("");
-  if (!pages.some((p) => p.value === state.previewPage)) state.previewPage = pages[0].value;
-  pageSel.value = state.previewPage;
-
-  const hasStaging = Boolean(state.previewTaskId && state.previewAttemptNum);
-  const srcMode = state.previewSource === "staging" && hasStaging ? "staging" : "live";
-
-  document.getElementById("btnSrcStaging").classList.toggle("active", srcMode === "staging");
-  document.getElementById("btnSrcLive").classList.toggle("active", srcMode === "live");
-  document.getElementById("btnSrcStaging").disabled = !hasStaging;
-  document.getElementById("btnToggleMobile").classList.toggle("active", state.previewWidth === "mobile");
-
-  const baseUrl =
-    srcMode === "staging"
-      ? `/site/s/${slug}/staging/${state.previewTaskId}/${state.previewAttemptNum}/${state.previewPage}`
-      : `/site/s/${slug}/live/${state.previewPage}`;
-
-  const bust = (baseUrl.includes("?") ? "&" : "?") + "_t=" + Date.now();
-  const frame = document.getElementById("previewFrame");
-  frame.classList.toggle("mobile-375", state.previewWidth === "mobile");
-  frame.src = baseUrl + bust;
-
-  const footerStatus = document.getElementById("previewFooterStatus");
-  if (srcMode === "staging") {
-    footerStatus.textContent = `ⓘ Черновик (Попытка #${state.previewAttemptNum}) · не применён к сайту`;
-  } else {
-    footerStatus.textContent = `✓ Живая версия · ветка ${state.versionTree.current_branch || "main"}`;
-  }
-  document.getElementById("btnOpenLiveTab").href = `/site/s/${slug}/live/${state.previewPage}`;
-}
-
-/* ==================== ИНИЦИАЛИЗАЦИЯ СОБЫТИЙ ==================== */
-function initEvents() {
-  document.getElementById("btnAddSite").addEventListener("click", () => {
-    document.getElementById("newSiteName").value = "";
-    document.getElementById("newSiteDomain").value = "";
-    document.getElementById("addSiteModal").classList.remove("hidden");
-    document.getElementById("newSiteName").focus();
-  });
-
-  document.getElementById("btnConfirmAddSite").addEventListener("click", async () => {
-    const name = document.getElementById("newSiteName").value.trim();
-    const domain = document.getElementById("newSiteDomain").value.trim();
-    if (!name) return alert("Введите название сайта.");
-    const site = await api("/api/sites", { method: "POST", body: JSON.stringify({ name, domain }) });
-    document.getElementById("addSiteModal").classList.add("hidden");
-    showToast(`Сайт «${site.name}» подключён!`);
-    await loadState(site.id, { stayNew: true });
-  });
-
-  document.getElementById("btnOpenVersionTree").addEventListener("click", openVersionTreeModal);
-  document.getElementById("btnHeaderBranch").addEventListener("click", openVersionTreeModal);
-
-  document.getElementById("btnNewEdit").addEventListener("click", () => {
-    state.activeTaskId = null;
-    state.editingPlan = false;
-    state.dirtyPlan = false;
-    state.previewSource = "live";
-    renderSitePanel();
-    renderChatStream();
-    renderVersionActionDock();
-    renderComposer();
-    updatePreview();
-    document.getElementById("chatInput").focus();
-  });
-
-  document.getElementById("btnTogglePresets").addEventListener("click", () => {
-    state.presetsOpen = !state.presetsOpen;
-    renderPresetsDrawer();
-  });
-  document.getElementById("btnAttachPresets").addEventListener("click", () => {
-    state.presetsOpen = !state.presetsOpen;
-    renderPresetsDrawer();
-  });
-
-  document.getElementById("btnSiteMenu").addEventListener("click", () => {
-    document.getElementById("siteMenuModal").classList.remove("hidden");
-  });
-  document.getElementById("btnMenuOpenTree").addEventListener("click", () => {
-    document.getElementById("siteMenuModal").classList.add("hidden");
-    openVersionTreeModal();
-  });
-  document.getElementById("btnMenuOpenAudit").addEventListener("click", () => {
-    document.getElementById("siteMenuModal").classList.add("hidden");
-    document.getElementById("btnToggleAudit").click();
-  });
-
-  document.getElementById("btnSend").addEventListener("click", handleSend);
-  document.getElementById("chatInput").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      handleSend();
-    }
-  });
-
-  document.getElementById("chkSimError").addEventListener("change", (e) => {
-    state.simulateError = e.target.checked;
-  });
-
-  document.getElementById("agentMode").addEventListener("change", () => {
-    renderChatStream({ preserveScroll: true });
-  });
-
-  document.getElementById("btnSrcStaging").addEventListener("click", () => {
-    state.previewSource = "staging";
-    updatePreview();
-  });
-  document.getElementById("btnSrcLive").addEventListener("click", () => {
-    state.previewSource = "live";
-    updatePreview();
-  });
-  document.getElementById("btnToggleMobile").addEventListener("click", () => {
-    state.previewWidth = state.previewWidth === "mobile" ? "desktop" : "mobile";
-    updatePreview();
-  });
-  document.getElementById("previewPageSelect").addEventListener("change", (e) => {
-    state.previewPage = e.target.value;
-    updatePreview();
-  });
-
-  document.getElementById("previewFrame").addEventListener("load", () => {
-    const badge = document.getElementById("scrollBadge");
-    setTimeout(() => {
-      try {
-        const frame = document.getElementById("previewFrame");
-        const doc = frame.contentDocument;
-        const sw = doc.documentElement.scrollWidth;
-        const cw = frame.clientWidth;
-        if (state.previewWidth === "mobile") {
-          if (sw <= 375) {
-            badge.className = "scroll-badge ok";
-            badge.textContent = `✓ 375px OK (${sw}px)`;
-          } else {
-            badge.className = "scroll-badge fail";
-            badge.textContent = `✕ Скролл (${sw}px > 375px)`;
-          }
-        } else {
-          badge.className = "scroll-badge";
-          badge.textContent = `ПК · ${cw}px`;
-        }
-      } catch (_) {
-        badge.className = "scroll-badge";
-        badge.textContent = "Готово";
-      }
-    }, 80);
-  });
-
-  // Журнал
-  document.getElementById("btnToggleAudit").addEventListener("click", () => {
-    const s = state.activeSite;
-    document.getElementById("auditSiteTitle").textContent = s ? `«${s.name}»` : "";
-    const allLogs = [];
-    state.tasks.forEach((t) => {
-      (t.audit_log || []).forEach((l) => allLogs.push({ ...l, code: t.source_message_id }));
-    });
-    allLogs.sort((a, b) => b.id - a.id);
-    document.getElementById("auditBody").innerHTML = allLogs.length
-      ? allLogs
-          .map(
-            (l) => `
-            <div class="audit-row">
-              <div class="audit-time">${esc(l.created_at)}</div>
-              <div class="audit-actor">${esc(l.code)} · ${esc(l.actor)}</div>
-              <div>${esc(l.message)}</div>
-            </div>`
-          )
-          .join("")
-      : `<div class="muted">Событий пока нет.</div>`;
-    document.getElementById("auditModal").classList.remove("hidden");
-  });
-
-  // API modal — подсветка выбранной нейросети
-  function syncApiPresetHighlight() {
-    const url = (document.getElementById("apiBaseUrl").value || "").toLowerCase();
-    const model = (document.getElementById("apiModel").value || "").toLowerCase();
-    const isGiga = url.includes("sberbank.ru") || url.includes("giga.chat") || model.startsWith("gigachat");
-    const isOpenRouter = url.includes("openrouter.ai");
-    const isGemini = url.includes("googleapis.com") || model.includes("gemini");
-    document.getElementById("presetGigaChat").classList.toggle("active", isGiga);
-    document.getElementById("presetOpenRouter").classList.toggle("active", isOpenRouter);
-    document.getElementById("presetGemini").classList.toggle("active", isGemini);
-  }
-
-  document.getElementById("presetGigaChat").addEventListener("click", () => {
-    document.getElementById("apiBaseUrl").value = "https://gigachat.devices.sberbank.ru/api/v1";
-    document.getElementById("apiModel").value = "GigaChat";
-    document.getElementById("apiHint").innerHTML = "Выбран <b>GigaChat (Сбер)</b>: вставьте <b>Authorization key</b> из Sber Studio — OAuth-токен подтянется сам!";
-    syncApiPresetHighlight();
-  });
-  document.getElementById("presetOpenRouter").addEventListener("click", () => {
-    document.getElementById("apiBaseUrl").value = "https://openrouter.ai/api/v1";
-    document.getElementById("apiModel").value = "openrouter/free";
-    document.getElementById("apiHint").innerHTML = "Выбран <b>OpenRouter</b>: вставьте ключ <code>sk-or-v1-...</code> с openrouter.ai/keys.";
-    syncApiPresetHighlight();
-  });
-  document.getElementById("presetGemini").addEventListener("click", () => {
-    document.getElementById("apiBaseUrl").value = "https://generativelanguage.googleapis.com/v1beta";
-    document.getElementById("apiModel").value = "gemini-2.5-flash";
-    document.getElementById("apiHint").innerHTML = "Выбран <b>Google Gemini</b>: вставьте ключ Google AI Studio.";
-    syncApiPresetHighlight();
-  });
-  document.getElementById("apiBaseUrl").addEventListener("input", syncApiPresetHighlight);
-  document.getElementById("apiModel").addEventListener("input", syncApiPresetHighlight);
-
-  document.getElementById("btnApiSettings").addEventListener("click", () => {
-    document.getElementById("apiBaseUrl").value = state.apiConfig.LLM_BASE_URL;
-    document.getElementById("apiModel").value = state.apiConfig.LLM_MODEL;
-    document.getElementById("apiKey").value = state.apiConfig.LLM_API_KEY;
-    syncApiPresetHighlight();
-    document.getElementById("apiModal").classList.remove("hidden");
-  });
-  document.getElementById("saveApiSettings").addEventListener("click", () => {
-    state.apiConfig.LLM_BASE_URL = document.getElementById("apiBaseUrl").value.trim();
-    state.apiConfig.LLM_MODEL = document.getElementById("apiModel").value.trim();
-    state.apiConfig.LLM_API_KEY = document.getElementById("apiKey").value.trim();
-    try {
-      localStorage.setItem("notamedia_api_cfg", JSON.stringify(state.apiConfig));
-    } catch (_) {}
-    if (state.apiConfig.LLM_API_KEY) {
-      document.getElementById("agentMode").value = "api";
-      renderChatStream({ preserveScroll: true });
-    }
-    document.getElementById("apiModal").classList.add("hidden");
-    showToast("Настройки API сохранены и включён режим 🌐 LLM API!");
-  });
-
-  // Отчёт и статистика
-  document.getElementById("btnOpenStats").addEventListener("click", async () => {
-    await loadState(state.activeSiteId, { selectTaskId: state.activeTaskId, preserveScroll: true });
-    const rep = await api(`/api/report?site_id=${state.activeSiteId}`);
-    const s = state.stats;
-    const gitHtml = (state.gitLog || [])
-      .map((c) => `<li><code>${esc(c.hash)}</code> <span class="muted">${esc(c.date)}</span> — ${esc(c.message)}</li>`)
-      .join("");
-
-    document.getElementById("statsBody").innerHTML = `
-      <div class="kpi-grid">
-        <div class="kpi-box"><div class="kpi-val">${s.accepted_count || 0}</div><div class="kpi-lbl">Принято</div></div>
-        <div class="kpi-box"><div class="kpi-val">${s.accepted_first_try || 0}</div><div class="kpi-lbl">С 1-й попытки</div></div>
-        <div class="kpi-box"><div class="kpi-val">${s.avg_attempts || 0}</div><div class="kpi-lbl">Средн. попыток</div></div>
-        <div class="kpi-box"><div class="kpi-val">${s.stopped_on_clarification || 0}</div><div class="kpi-lbl">На уточнении</div></div>
-      </div>
-      <div class="proposal-card" style="margin-bottom:12px;">
-        <div class="proposal-title-row" style="margin-bottom:6px;">Git-история сайта «${esc(state.activeSite ? state.activeSite.name : "")}»</div>
-        <ul style="margin:0;padding-left:18px;font-size:12.5px;">${gitHtml}</ul>
-      </div>
-      <div class="proposal-card">
-        <div class="proposal-head">
-          <span class="proposal-title-row">Отчёт для заказчика</span>
-          <button class="btn btn-primary btn-sm" id="btnCopyRep">📋 Скопировать</button>
+    } else if (attempts.length === 0 || task.status === "draft" || task.status === "confirmed") {
+      const questionsHtml = unresolved.map((q, idx) => `
+        <div class="question-item">
+          <div style="flex:1">
+            <div style="font-weight:600;margin-bottom:6px">${idx + 1}. ${esc(q)}</div>
+            <div style="display:flex;gap:6px">
+              <input class="input" style="height:32px;font-size:12.5px" data-q-input="${idx}" placeholder="Ответ заказчика..." />
+              <button type="button" class="btn btn-blue btn-xs" data-q-resolve="${idx}" ${state.busy ? "disabled" : ""}>Ответить</button>
+            </div>
+          </div>
         </div>
-        <textarea id="repText" rows="8" style="width:100%;border:1px solid #cbd5e1;border-radius:8px;padding:8px;font-family:inherit;font-size:12.5px;" readonly>${esc(rep.markdown)}</textarea>
+      `).join("");
+
+      const cardEditorHtml = editOpen ? `
+        <form id="cardEditForm" style="display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--border);padding-top:10px">
+          <div class="card-fields-grid">
+            <div class="field" style="margin:0"><label>Название</label><input class="input" name="title" value="${esc(task.title)}" /></div>
+            <div class="field" style="margin:0"><label>Страница</label><input class="input" name="page" value="${esc(task.page)}" /></div>
+          </div>
+          <div class="field" style="margin:0"><label>Файлы (через запятую)</label><input class="input" name="files" value="${esc((task.files || []).join(", "))}" /></div>
+          <div class="field" style="margin:0"><label>Что изменить</label><textarea class="textarea" rows="2" name="change">${esc(task.change)}</textarea></div>
+          <div class="field" style="margin:0"><label>Ожидаемый результат</label><textarea class="textarea" rows="2" name="expected_result">${esc(task.expected_result)}</textarea></div>
+          <div class="field" style="margin:0"><label>Критерии приёмки (по строке)</label><textarea class="textarea" rows="2" name="acceptance_checks">${esc((task.acceptance_checks || []).join("\n"))}</textarea></div>
+          <label class="check-row" style="margin:2px 0"><input type="checkbox" name="human_confirmed" ${task.human_confirmed ? "checked" : ""} /><span>Подтверждаю карточку задачи</span></label>
+          <div style="display:flex;gap:8px">
+            <button type="submit" class="btn btn-green btn-sm">Сохранить карточку</button>
+            <button type="button" class="btn btn-outline btn-sm" id="cancelCardEdit">Отмена</button>
+          </div>
+        </form>
+      ` : "";
+
+      const canQuickRun = unresolved.length === 0 && !hasOutOfScope && Boolean(task.title && task.change && task.expected_result);
+
+      bodyBlocks += `
+        <div class="msg-block">
+          <div class="ai-avatar">AI</div>
+          <div class="msg-content">
+            <div class="msg-meta">
+              <span class="msg-author">Чат сайта «${esc(site.name)}»</span>
+              <span class="status-badge ${esc(task.status)}">${esc(statusLabel(task.status))}</span>
+            </div>
+
+            <div class="gate-card">
+              ${hasOutOfScope ? `
+                <div class="alert-box danger">
+                  <b>Выход за рамки задачи:</b> ${esc(task.out_of_scope_warning)}
+                </div>
+              ` : ""}
+
+              ${unresolved.length > 0 ? `
+                <div class="alert-box warn">
+                  <b>Передача агенту остановлена.</b> Нужно уточнить у заказчика (${unresolved.length}):
+                </div>
+                ${questionsHtml}
+              ` : (task.title ? `
+                <div style="font-size:13px">
+                  <div><b>Карточка:</b> ${esc(task.title)}</div>
+                  ${task.change ? `<div style="color:var(--text-secondary);margin-top:3px">${esc(task.change)}</div>` : ""}
+                  ${(task.files && task.files.length) ? `<div style="color:var(--text-muted);font-size:12px;margin-top:4px">Файлы: ${esc(task.files.join(", "))}</div>` : ""}
+                </div>
+              ` : `
+                <div style="color:var(--text-secondary);font-size:13px">Нажмите «Уточнить агентом», чтобы разобрать сообщение в карточку задачи.</div>
+              `)}
+
+              ${cardEditorHtml}
+
+              <div class="proposal-actions" style="margin-top:2px">
+                ${!task.title ? `<button type="button" class="btn btn-blue btn-sm" id="btnClarifyTask" ${state.busy ? "disabled" : ""}>Уточнить агентом</button>` : ""}
+                ${canQuickRun ? `
+                  <button type="button" class="btn btn-green btn-sm" id="btnConfirmAndRun" ${state.busy ? "disabled" : ""}>Подтвердить и запустить агента</button>
+                  <button type="button" class="btn btn-outline btn-sm" id="btnRunSimError" ${state.busy ? "disabled" : ""}>Запуск с ошибкой (демо)</button>
+                ` : ""}
+                ${hasOutOfScope ? `
+                  <button type="button" class="btn btn-danger-outline btn-sm" id="btnDeclineTask" ${state.busy ? "disabled" : ""}>Оформить отказ</button>
+                ` : ""}
+                <button type="button" class="btn btn-ghost btn-sm" id="btnToggleCardEditor">${editOpen ? "Скрыть карточку" : "Редактировать карточку"}</button>
+                ${gate.can_handover ? `<button type="button" class="btn btn-ghost btn-sm" id="btnOpenManual">Ручной агент</button>` : ""}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // Attempts list
+    attempts.forEach((att, idx) => {
+      bodyBlocks += renderProposalCard(task, att, idx === attempts.length - 1);
+    });
+
+    if (task.status === "rolled_back") {
+      bodyBlocks += `
+        <div class="alert-box warn">
+          Правка откачена. Сайт возвращён к версии до принятия этой задачи.
+        </div>
+      `;
+    }
+
+    if (state.busy) {
+      bodyBlocks += `
+        <div class="alert-box info" style="display:flex;align-items:center;gap:10px">
+          <span class="spinner"></span>
+          <span>${esc(state.busyText || "Работаю...")}</span>
+        </div>
+      `;
+    }
+
+    return bodyBlocks;
+  }
+
+  function renderWorkspace() {
+    const site = getActiveSite();
+    if (!site || !state.onboarded) {
+      return renderEmptyWorkspace();
+    }
+
+    const task = getActiveTask();
+    const chatTasks = state.tasks.filter((t) => t.in_chat || t.id === state.activeTaskId);
+    const htmlFiles = state.allowedFiles.filter((f) => f.endsWith(".html"));
+    const previewFileList = htmlFiles.length ? htmlFiles : state.allowedFiles;
+
+    // Preview URL logic
+    const lastAtt = task && task.attempts && task.attempts.length
+      ? task.attempts[task.attempts.length - 1]
+      : null;
+    const liveUrl = `/site/s/${encodeURIComponent(site.slug)}/live/${encodeURIComponent(state.previewFile)}?v=${state.previewNonce}`;
+    const stagingUrl = lastAtt
+      ? `${lastAtt.staging_url_prefix}/${encodeURIComponent(state.previewFile)}?v=${state.previewNonce}`
+      : liveUrl;
+    const iframeSrc = state.previewTab === "before" ? liveUrl : (task && task.status === "accepted" ? liveUrl : stagingUrl);
+
+    let previewFootText = "Живая версия сайта";
+    if (task) {
+      if (task.status === "accepted") previewFootText = "Принято · применено к сайту";
+      else if (task.status === "rolled_back") previewFootText = "Откачено · возвращена прошлая версия";
+      else if (task.status === "declined") previewFootText = "Отказ · сайт не изменялся";
+      else if (lastAtt) previewFootText = "Черновик · не применён к сайту";
+    }
+
+    const railSitesHtml = state.sites.map((s) => `
+      <button type="button" class="rail-site ${s.id === site.id ? "active" : ""}" data-select-site="${s.id}" title="${esc(s.name)}">
+        <span class="rail-site-ico">${ICONS.building}</span>
+        <span class="rail-site-label">${esc(s.name)}</span>
+      </button>
+    `).join("");
+
+    const tasksListHtml = chatTasks.map((t) => `
+      <button type="button" class="task-row ${task && t.id === task.id ? "active" : ""}" data-select-task="${t.id}">
+        <span class="task-row-ico">${ICONS.code}</span>
+        <span class="task-row-body">
+          <span class="task-row-top">
+            <span class="task-row-name">${esc(t.title || t.source_message_id || ("Правка #" + t.id))}</span>
+            <span class="task-row-time">${esc(shortTime(t.updated_at || t.created_at))}</span>
+          </span>
+          <span class="task-row-sub">
+            <span class="task-row-desc">${esc(t.source_message)}</span>
+            <span class="status-badge ${esc(t.status)}">${esc(statusLabel(t.status))}</span>
+          </span>
+        </span>
+      </button>
+    `).join("");
+
+    const examplesHtml = state.examplesOpen ? `
+      <div class="examples-popover">
+        <div style="font-weight:700;font-size:12px;padding:4px 8px;color:var(--text-muted)">Готовые сообщения кейса (T1–T8)</div>
+        ${state.tasks.map((t) => `
+          <button type="button" class="example-row" data-preset-task="${t.id}">
+            <span class="example-id">${esc(t.source_message_id || ("#" + t.id))}</span>
+            <span style="flex:1">
+              <span>${esc(t.source_message)}</span>
+              <span class="status-badge ${esc(t.status)}" style="margin-left:6px">${esc(statusLabel(t.status))}</span>
+            </span>
+          </button>
+        `).join("")}
+      </div>
+    ` : "";
+
+    return `
+      <div class="shell">
+        <nav class="site-rail" aria-label="Сайты и навигация">
+          <div class="brand-mark sm">N</div>
+          <div class="profile-trigger">
+            <button type="button" style="border:none;background:none;padding:0" id="profileTriggerBtn" title="Профиль">
+              ${renderAvatar()}
+            </button>
+            ${renderProfileMenu(true)}
+          </div>
+          <button type="button" class="rail-add" id="btnRailAddSite" title="Подключить сайт">+</button>
+          <div class="rail-sites">${railSitesHtml}</div>
+          <div class="rail-bottom">
+            <button type="button" class="rail-ico-btn" data-nav="sites" title="Мои сайты">${ICONS.layers}</button>
+            <button type="button" class="rail-ico-btn" data-nav="settings" title="Настройки">${ICONS.settings}</button>
+          </div>
+        </nav>
+
+        <aside class="tasks-col">
+          <div class="tasks-col-head">
+            <button type="button" class="tasks-col-title" data-nav="sites" title="К списку сайтов">
+              <span>←</span>
+              <span style="overflow:hidden;text-overflow:ellipsis">${esc(site.name)}</span>
+            </button>
+            <button type="button" class="btn btn-ghost btn-xs" id="btnOpenTreeHead" title="Дерево версий и сброс">•••</button>
+          </div>
+
+          <div class="tasks-list">
+            <button type="button" class="task-row" id="btnCurrentVersionRow">
+              <span class="task-row-ico">${ICONS.globe}</span>
+              <span class="task-row-body">
+                <span class="task-row-top">
+                  <span class="task-row-name">Текущая версия</span>
+                </span>
+                <span class="task-row-sub">
+                  <span class="task-row-desc">Живая версия сайта</span>
+                  <span class="status-badge live">живая</span>
+                </span>
+              </span>
+            </button>
+
+            ${tasksListHtml}
+
+            <button type="button" class="new-task-btn" id="btnNewTask">+ Новая правка</button>
+          </div>
+
+          <div class="tasks-col-foot">
+            <div class="sandbox-pill">${ICONS.lock}<span>Изолированная песочница</span></div>
+            <div class="footer-btns">
+              <button type="button" class="btn btn-outline btn-xs" id="btnOpenReport">${ICONS.chart}<span>Отчёт</span></button>
+              <button type="button" class="btn btn-outline btn-xs" id="btnOpenApi">${ICONS.code}<span>API</span></button>
+            </div>
+          </div>
+        </aside>
+
+        <section class="chat-col">
+          <div class="col-head">
+            <div class="col-head-left">
+              <span style="color:var(--blue)">${ICONS.globe}</span>
+              <div style="min-width:0">
+                <div class="col-head-title">${esc(site.name)}</div>
+                <div class="col-head-sub">${esc(site.domain || "local")} · ${state.allowedFiles.length} файлов · ${esc(state.allowedFiles.slice(0, 3).join(", "))}...</div>
+              </div>
+            </div>
+            <div class="col-head-actions">
+              <button type="button" class="btn btn-outline btn-xs" id="btnOpenAudit">${ICONS.list}<span>Журнал</span></button>
+              <button type="button" class="btn btn-outline btn-xs" id="btnOpenTree">${ICONS.branch}<span>Версии</span></button>
+            </div>
+          </div>
+
+          <div class="chat-feed" id="chatFeed">
+            ${renderTaskChat(task, site)}
+          </div>
+
+          <div class="composer-wrap">
+            ${examplesHtml}
+            <div class="composer-tools">
+              <button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры T1–T8 ${state.examplesOpen ? "▴" : "▾"}</button>
+              <span style="font-size:11.5px;color:var(--text-muted)">Режим: ${loadApiConfig().mode === "api" ? "API" : "Демо"}</span>
+            </div>
+            <form class="composer-bar" id="composerForm">
+              <span style="color:var(--text-muted)">${ICONS.clip}</span>
+              <input id="composerInput" value="${esc(state.composerText)}" placeholder="Напишите, что изменить на сайте..." ${state.busy ? "disabled" : ""} />
+              <button type="submit" class="send-btn" ${state.busy ? "disabled" : ""} aria-label="Отправить">${ICONS.send}</button>
+            </form>
+          </div>
+        </section>
+
+        <section class="preview-col">
+          <div class="col-head">
+            <div class="col-head-left">
+              ${ICONS.monitor}
+              <div class="col-head-title">Предпросмотр сайта</div>
+            </div>
+            <div class="preview-controls">
+              <select class="preview-select" id="previewFileSel" aria-label="Страница">
+                ${previewFileList.map((f) => `<option value="${esc(f)}" ${f === state.previewFile ? "selected" : ""}>${esc(f)}</option>`).join("")}
+              </select>
+              <select class="preview-select" id="previewWidthSel" aria-label="Ширина">
+                <option value="375" ${state.previewWidth === "375" ? "selected" : ""}>375px</option>
+                <option value="full" ${state.previewWidth === "full" ? "selected" : ""}>100%</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="preview-tabs">
+            <button type="button" class="preview-tab ${state.previewTab === "before" ? "active" : ""}" id="tabPreviewBefore">До</button>
+            <button type="button" class="preview-tab ${state.previewTab === "after" ? "active" : ""}" id="tabPreviewAfter">После</button>
+          </div>
+
+          <div class="preview-stage">
+            <iframe
+              id="previewIframe"
+              class="preview-iframe"
+              style="width:${state.previewWidth === "375" ? "375px" : "100%"}"
+              src="${esc(iframeSrc)}"
+              title="Предпросмотр сайта"
+            ></iframe>
+          </div>
+
+          <div class="preview-foot">
+            ${ICONS.info}
+            <span>${esc(previewFootText)}</span>
+          </div>
+        </section>
       </div>
     `;
-    document.getElementById("btnCopyRep").addEventListener("click", () => {
-      navigator.clipboard.writeText(document.getElementById("repText").value);
-      showToast("Отчёт скопирован.");
-    });
-    document.getElementById("statsModal").classList.remove("hidden");
-  });
+  }
 
-  // Ручной агент
-  document.getElementById("btnCopyPrompt").addEventListener("click", () => {
-    navigator.clipboard.writeText(document.getElementById("manualPromptText").value);
-    showToast("Промпт скопирован!");
-  });
-  document.getElementById("btnSubmitManual").addEventListener("click", async () => {
-    const raw = document.getElementById("manualResponseText").value.trim();
-    if (!raw || !state.manualTaskId) return alert("Вставьте ответ модели.");
-    try {
-      await api(`/api/tasks/${state.manualTaskId}/manual-submit`, {
-        method: "POST",
-        body: JSON.stringify({ raw_response: raw }),
+  // ===== RENDER: MY SITES (Mockup 4) =====
+  function renderMySites() {
+    const rowsHtml = state.sites.map((s) => {
+      const filesCount = (s.allowed_files && s.allowed_files.length) || 6;
+      const changesText = s.accepted_count > 0 ? "Изменения сегодня" : "Изменений нет";
+      return `
+        <div class="site-row ${s.id === state.activeSiteId ? "active" : ""}" data-open-site="${s.id}">
+          <div class="site-row-ico">${ICONS.building}</div>
+          <div class="site-row-info">
+            <div class="site-row-name">${esc(s.name)}</div>
+            <div class="site-row-domain">${esc(s.domain || "local")}</div>
+          </div>
+          <div class="site-meta">${ICONS.file}<span>${filesCount} ${filesCount % 10 === 1 && filesCount % 100 !== 11 ? "файл" : (filesCount % 10 >= 2 && filesCount % 10 <= 4 && (filesCount % 100 < 10 || filesCount % 100 >= 20) ? "файла" : "файлов")}</span></div>
+          <div class="site-meta">${ICONS.calendar}<span>${changesText}</span></div>
+          <span class="workcopy-badge">Рабочая копия</span>
+          <div class="site-row-actions">
+            <button type="button" class="btn btn-outline btn-sm" disabled title="Скоро (сервер пока не поддерживает переименование)">${ICONS.edit}<span>Переименовать</span></button>
+            <button type="button" class="btn btn-danger-outline btn-sm" disabled title="Скоро (сервер пока не поддерживает удаление)">${ICONS.trash}<span>Удалить</span></button>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    return `
+      <div class="shell">
+        ${renderStandardSidebar("nav")}
+        <main class="page-main">
+          <div class="page-head">
+            <div>
+              <h1>Мои сайты</h1>
+              <p>Управляйте подключёнными сайтами и их версиями</p>
+            </div>
+            <button type="button" class="btn btn-green" id="btnConnectSitePage">+ Подключить сайт</button>
+          </div>
+
+          <div class="sites-list">
+            ${rowsHtml || '<div style="color:var(--text-muted)">Сайтов пока нет. Нажмите «+ Подключить сайт».</div>'}
+          </div>
+
+          <div class="page-note">
+            ${ICONS.info}
+            <span>Удаление сайта убирает его из рабочего пространства.</span>
+          </div>
+        </main>
+      </div>
+    `;
+  }
+
+  // ===== RENDER: SETTINGS (Mockup 5) =====
+  function renderSettings() {
+    if (!state.settingsDraft) {
+      state.settingsDraft = {
+        ...state.settings,
+        name: (state.profile && state.profile.name) || "Анна Смирнова",
+        email: (state.profile && state.profile.email) || "anna@example.com",
+        avatar: (state.profile && state.profile.avatar) || "",
+      };
+    }
+    const d = state.settingsDraft;
+    return `
+      <div class="shell">
+        ${renderStandardSidebar("nav")}
+        <main class="page-main">
+          <div class="page-head">
+            <div>
+              <h1>Настройки</h1>
+              <p>Управляйте профилем, рабочим пространством и параметрами ИИ-агента</p>
+            </div>
+          </div>
+
+          <div class="settings-wrap">
+            <section class="settings-card">
+              <div class="settings-card-head">
+                <div class="settings-card-ico">${ICONS.user}</div>
+                <div>
+                  <h3>Профиль и вход</h3>
+                  <p>Ваши данные и параметры входа в Notamedia AI (демо-профиль в браузере).</p>
+                </div>
+              </div>
+              <div class="profile-grid">
+                <div class="profile-avatar-col">
+                  ${d.avatar ? `<div class="avatar lg"><img src="${esc(d.avatar)}" alt="" /></div>` : `<div class="avatar lg">${esc(initials(d.name))}</div>`}
+                  <label class="btn btn-outline btn-xs" style="cursor:pointer">
+                    Изменить фото
+                    <input type="file" id="setAvatarFile" accept="image/*" class="hidden" />
+                  </label>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:10px">
+                  <div class="field" style="margin:0">
+                    <label for="setName">Имя</label>
+                    <input id="setName" class="input" value="${esc(d.name)}" />
+                  </div>
+                  <div class="setting-row-inline">
+                    <div class="field" style="margin:0">
+                      <label for="setEmail">Электронная почта</label>
+                      <input id="setEmail" type="email" class="input" value="${esc(d.email)}" />
+                    </div>
+                    <button type="button" class="btn btn-outline btn-sm" id="btnDemoChangeEmail">Изменить почту</button>
+                  </div>
+                  <div class="setting-row-inline">
+                    <div class="field" style="margin:0">
+                      <label>Пароль</label>
+                      <input class="input" type="password" value="••••••••••••" readonly />
+                    </div>
+                    <button type="button" class="btn btn-outline btn-sm" id="btnDemoChangePass">Изменить пароль</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-card">
+              <div class="settings-card-head">
+                <div class="settings-card-ico">${ICONS.layers}</div>
+                <div>
+                  <h3>Рабочее пространство</h3>
+                  <p>Общие параметры интерфейса и работы с сервисом.</p>
+                </div>
+              </div>
+              <div class="workspace-grid">
+                <div class="field" style="margin:0">
+                  <label for="setLang">Язык интерфейса</label>
+                  <select id="setLang" class="select" style="width:100%">
+                    <option value="ru" selected>Русский</option>
+                  </select>
+                </div>
+                <div class="field" style="margin:0">
+                  <label>Тема интерфейса</label>
+                  <div class="theme-pills">
+                    <button type="button" class="theme-pill ${d.theme === "light" ? "active" : ""}" data-theme-pick="light">${ICONS.sun}<span>Светлая</span></button>
+                    <button type="button" class="theme-pill ${d.theme === "dark" ? "active" : ""}" data-theme-pick="dark">${ICONS.moon}<span>Тёмная</span></button>
+                    <button type="button" class="theme-pill ${d.theme === "system" ? "active" : ""}" data-theme-pick="system">${ICONS.monitor}<span>Системная</span></button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-card">
+              <div class="settings-card-head">
+                <div class="settings-card-ico">${ICONS.bot}</div>
+                <div>
+                  <h3>ИИ-агент и предпросмотр</h3>
+                  <p>Настройте параметры предпросмотра правок (ключ API задаётся отдельно в окне API).</p>
+                </div>
+              </div>
+              <div class="agent-setting-row">
+                <label for="setPreviewWidth" style="font-weight:600">Ширина экрана по умолчанию</label>
+                <select id="setPreviewWidth" class="select">
+                  <option value="375" ${d.previewWidth === "375" ? "selected" : ""}>375 px · мобильный</option>
+                  <option value="full" ${d.previewWidth === "full" ? "selected" : ""}>100% · полная ширина</option>
+                </select>
+              </div>
+              <div class="agent-setting-row">
+                <label style="font-weight:600">Открывать вкладку</label>
+                <div class="seg-tabs" style="margin:0">
+                  <button type="button" class="seg-tab ${d.previewTab === "after" ? "active" : ""}" data-tab-pick="after">После</button>
+                  <button type="button" class="seg-tab ${d.previewTab === "before" ? "active" : ""}" data-tab-pick="before">До</button>
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-card">
+              <div class="settings-card-head">
+                <div class="settings-card-ico">${ICONS.bell}</div>
+                <div>
+                  <h3>Уведомления</h3>
+                  <p>Настройте, о каких событиях вас уведомлять в сервисе.</p>
+                </div>
+              </div>
+              <div class="toggle-row">
+                <div>
+                  <div style="font-weight:700">Ответ агента готов</div>
+                  <div style="font-size:12.5px;color:var(--text-muted)">Уведомлять, когда ИИ-агент подготовил результат (вариант правки или предпросмотр).</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="setNotifyReady" ${d.notifyAgentReady ? "checked" : ""} />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="toggle-row">
+                <div>
+                  <div style="font-weight:700">Напоминания о незавершённых задачах</div>
+                  <div style="font-size:12.5px;color:var(--text-muted)">Напоминать, если задача требует вашего подтверждения.</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="setNotifyPending" ${d.notifyPendingTasks ? "checked" : ""} />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </section>
+
+            <div class="settings-footer">
+              <button type="button" class="btn btn-outline" id="btnCancelSettings">Отменить</button>
+              <button type="button" class="btn btn-green" id="btnSaveSettings">Сохранить изменения</button>
+            </div>
+          </div>
+        </main>
+      </div>
+    `;
+  }
+
+  // ===== MAIN RENDER & EVENT BINDING =====
+  function render() {
+    const app = document.getElementById("app");
+    if (!state.profile) {
+      app.innerHTML = renderAuth();
+      bindAuthEvents();
+      return;
+    }
+
+    if (state.route === "sites") {
+      app.innerHTML = renderMySites();
+    } else if (state.route === "settings") {
+      app.innerHTML = renderSettings();
+    } else {
+      app.innerHTML = renderWorkspace();
+    }
+    bindAppEvents();
+    const feed = document.getElementById("chatFeed");
+    if (feed && state.route === "workspace") {
+      feed.scrollTop = feed.scrollHeight;
+    }
+  }
+
+  function completeDemoLogin(name, email, isNewRegistration = false) {
+    state.profile = {
+      name: name || "Анна Смирнова",
+      email: email || "anna@example.com",
+      avatar: "",
+    };
+    saveJson(localStorage, STORAGE_PROFILE, state.profile);
+    state.authError = "";
+    if (isNewRegistration) {
+      state.onboarded = false;
+      localStorage.removeItem(STORAGE_ONBOARDED);
+    }
+    state.route = "workspace";
+    loadServerState().then(() => render()).catch((e) => {
+      toast(e.message, "error");
+      render();
+    });
+  }
+
+  function bindAuthEvents() {
+    const tabLogin = document.getElementById("tabLogin");
+    const tabReg = document.getElementById("tabRegister");
+    if (tabLogin) tabLogin.onclick = () => { state.authTab = "login"; state.authError = ""; render(); };
+    if (tabReg) tabReg.onclick = () => { state.authTab = "register"; state.authError = ""; render(); };
+
+    const t1 = document.getElementById("togglePass1");
+    if (t1) t1.onclick = () => { state.showPass1 = !state.showPass1; render(); };
+    const t2 = document.getElementById("togglePass2");
+    if (t2) t2.onclick = () => { state.showPass2 = !state.showPass2; render(); };
+
+    document.querySelectorAll("[data-legal]").forEach((el) => {
+      el.onclick = () => openLegalModal(el.getAttribute("data-legal"));
+    });
+
+    const gBtn = document.getElementById("oauthGoogle");
+    if (gBtn) gBtn.onclick = () => completeDemoLogin("Анна Смирнова", "anna@gmail.com", false);
+    const yBtn = document.getElementById("oauthYandex");
+    if (yBtn) yBtn.onclick = () => completeDemoLogin("Анна Смирнова", "anna@yandex.ru", false);
+
+    const form = document.getElementById("authForm");
+    if (form) {
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        const isReg = state.authTab === "register";
+        const email = (document.getElementById("authEmail").value || "").trim();
+        const pass = document.getElementById("authPass").value || "";
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          state.authError = "Введите корректную электронную почту.";
+          render();
+          return;
+        }
+        if (pass.length < 8) {
+          state.authError = "Пароль должен содержать не менее 8 символов.";
+          render();
+          return;
+        }
+        if (isReg) {
+          const name = (document.getElementById("authName").value || "").trim();
+          const pass2 = document.getElementById("authPass2").value || "";
+          const agree = document.getElementById("authAgree").checked;
+          if (!name) {
+            state.authError = "Укажите ваше имя.";
+            render();
+            return;
+          }
+          if (pass !== pass2) {
+            state.authError = "Пароли не совпадают.";
+            render();
+            return;
+          }
+          if (!agree) {
+            state.authError = "Нужно принять условия использования и политику конфиденциальности.";
+            render();
+            return;
+          }
+          completeDemoLogin(name, email, true);
+        } else {
+          const guessedName = email.split("@")[0];
+          const pretty = guessedName.charAt(0).toUpperCase() + guessedName.slice(1);
+          completeDemoLogin(pretty || "Анна Смирнова", email, false);
+        }
+      };
+    }
+  }
+
+  function bindAppEvents() {
+    // Profile menu toggle
+    const pBtn = document.getElementById("profileTriggerBtn");
+    if (pBtn) {
+      pBtn.onclick = (e) => {
+        e.stopPropagation();
+        state.profileMenuOpen = !state.profileMenuOpen;
+        render();
+      };
+    }
+
+    const menuSwitch = document.getElementById("menuSwitchProfile");
+    if (menuSwitch) {
+      menuSwitch.onclick = () => {
+        state.profileMenuOpen = false;
+        state.profile = null;
+        localStorage.removeItem(STORAGE_PROFILE);
+        state.authTab = "login";
+        render();
+      };
+    }
+    const menuLogout = document.getElementById("menuLogout");
+    if (menuLogout) {
+      menuLogout.onclick = () => {
+        state.profileMenuOpen = false;
+        state.profile = null;
+        localStorage.removeItem(STORAGE_PROFILE);
+        sessionStorage.removeItem(SESSION_API_CFG);
+        state.authTab = "login";
+        render();
+      };
+    }
+
+    // Navigation buttons
+    document.querySelectorAll("[data-nav]").forEach((el) => {
+      el.onclick = () => {
+        const target = el.getAttribute("data-nav");
+        state.profileMenuOpen = false;
+        state.settingsDraft = null;
+        state.route = target;
+        render();
+      };
+    });
+
+    // Empty workspace buttons
+    const btnRepoGh = document.getElementById("btnRepoGithub");
+    if (btnRepoGh) btnRepoGh.onclick = () => openConnectSiteModal("GitHub");
+    const btnRepoGv = document.getElementById("btnRepoGitverse");
+    if (btnRepoGv) btnRepoGv.onclick = () => openConnectSiteModal("GitVerse");
+    const btnDemoSite = document.getElementById("btnOpenDemoSite");
+    if (btnDemoSite) {
+      btnDemoSite.onclick = async () => {
+        state.onboarded = true;
+        localStorage.setItem(STORAGE_ONBOARDED, "1");
+        if (!state.sites.length) {
+          await loadServerState();
+        }
+        state.route = "workspace";
+        render();
+      };
+    }
+
+    // Connect site buttons
+    ["btnConnectSiteSide", "btnRailAddSite", "btnConnectSitePage"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.onclick = () => openConnectSiteModal();
+    });
+
+    // Report & API buttons
+    const btnRep = document.getElementById("btnOpenReport");
+    if (btnRep) btnRep.onclick = openReportModal;
+    const btnApi = document.getElementById("btnOpenApi");
+    if (btnApi) btnApi.onclick = openApiModal;
+
+    // Workspace rail & tasks
+    document.querySelectorAll("[data-select-site]").forEach((el) => {
+      el.onclick = async () => {
+        const sid = Number(el.getAttribute("data-select-site"));
+        if (sid === state.activeSiteId) return;
+        state.activeTaskId = null;
+        await withBusy("Загружаю сайт...", () => loadServerState(sid));
+      };
+    });
+    document.querySelectorAll("[data-open-site]").forEach((el) => {
+      el.onclick = async (e) => {
+        if (e.target.closest("button")) return;
+        const sid = Number(el.getAttribute("data-open-site"));
+        state.onboarded = true;
+        localStorage.setItem(STORAGE_ONBOARDED, "1");
+        state.route = "workspace";
+        await withBusy("Открываю сайт...", () => loadServerState(sid));
+      };
+    });
+    document.querySelectorAll("[data-select-task]").forEach((el) => {
+      el.onclick = () => {
+        state.activeTaskId = Number(el.getAttribute("data-select-task"));
+        state.showRejectBox = false;
+        state.previewNonce = Date.now();
+        render();
+      };
+    });
+
+    const btnNewTask = document.getElementById("btnNewTask");
+    if (btnNewTask) {
+      btnNewTask.onclick = () => {
+        const inp = document.getElementById("composerInput");
+        if (inp) inp.focus();
+      };
+    }
+
+    const btnTree = document.getElementById("btnOpenTree");
+    if (btnTree) btnTree.onclick = openVersionTreeModal;
+    const btnTreeHead = document.getElementById("btnOpenTreeHead");
+    if (btnTreeHead) btnTreeHead.onclick = openVersionTreeModal;
+    const btnCurVer = document.getElementById("btnCurrentVersionRow");
+    if (btnCurVer) btnCurVer.onclick = openVersionTreeModal;
+
+    const btnAudit = document.getElementById("btnOpenAudit");
+    if (btnAudit) btnAudit.onclick = () => openAuditModal(getActiveTask());
+
+    // Quick examples T1-T8
+    const btnEx = document.getElementById("btnToggleExamples");
+    if (btnEx) btnEx.onclick = () => { state.examplesOpen = !state.examplesOpen; render(); };
+    const btnExEmpty = document.getElementById("btnQuickExamplesEmpty");
+    if (btnExEmpty) btnExEmpty.onclick = () => { state.examplesOpen = true; render(); };
+    document.querySelectorAll("[data-preset-task]").forEach((el) => {
+      el.onclick = () => launchPresetTask(Number(el.getAttribute("data-preset-task")));
+    });
+
+    // Composer
+    const compInput = document.getElementById("composerInput");
+    if (compInput) {
+      compInput.oninput = (e) => { state.composerText = e.target.value; };
+    }
+    const compForm = document.getElementById("composerForm");
+    if (compForm) {
+      compForm.onsubmit = (e) => {
+        e.preventDefault();
+        handleSendComposer();
+      };
+    }
+
+    // Task actions inside chat
+    const task = getActiveTask();
+    if (task) {
+      const btnClarify = document.getElementById("btnClarifyTask");
+      if (btnClarify) btnClarify.onclick = () => handleClarifyTask(task.id);
+
+      const btnRun = document.getElementById("btnConfirmAndRun");
+      if (btnRun) btnRun.onclick = () => handleConfirmAndRun(task, false);
+
+      const btnRunErr = document.getElementById("btnRunSimError");
+      if (btnRunErr) btnRunErr.onclick = () => handleConfirmAndRun(task, true);
+
+      const btnDecline = document.getElementById("btnDeclineTask");
+      if (btnDecline) btnDecline.onclick = () => handleDeclineTask(task);
+
+      const btnManual = document.getElementById("btnOpenManual");
+      if (btnManual) btnManual.onclick = () => openManualAgentModal(task);
+
+      const btnToggleEd = document.getElementById("btnToggleCardEditor");
+      if (btnToggleEd) {
+        btnToggleEd.onclick = () => {
+          state.showCardEditorMap[task.id] = !state.showCardEditorMap[task.id];
+          render();
+        };
+      }
+      const cancelEd = document.getElementById("cancelCardEdit");
+      if (cancelEd) {
+        cancelEd.onclick = () => { state.showCardEditorMap[task.id] = false; render(); };
+      }
+      const cardForm = document.getElementById("cardEditForm");
+      if (cardForm) {
+        cardForm.onsubmit = (e) => {
+          e.preventDefault();
+          handleSaveCardEditor(task, cardForm);
+        };
+      }
+
+      document.querySelectorAll("[data-q-resolve]").forEach((btn) => {
+        btn.onclick = () => {
+          const idx = Number(btn.getAttribute("data-q-resolve"));
+          const inp = document.querySelector(`[data-q-input="${idx}"]`);
+          const ans = inp ? inp.value.trim() : "";
+          handleResolveQuestion(task, idx, ans);
+        };
       });
-      document.getElementById("manualModal").classList.add("hidden");
-      showToast("Ответ загружен как попытка агента!");
-      await loadState(state.activeSiteId, { selectTaskId: state.manualTaskId, preserveScroll: true });
-    } catch (err) {
-      alert(err.message);
+
+      const lastAtt = task.attempts && task.attempts.length ? task.attempts[task.attempts.length - 1] : null;
+      const btnAcc = document.getElementById("btnAcceptAttempt");
+      if (btnAcc && lastAtt) btnAcc.onclick = () => handleAcceptAttempt(task, lastAtt.number);
+
+      const btnTogRej = document.getElementById("btnToggleReject");
+      if (btnTogRej) btnTogRej.onclick = () => { state.showRejectBox = !state.showRejectBox; render(); };
+
+      const rejInput = document.getElementById("rejectCommentInput");
+      if (rejInput) rejInput.oninput = (e) => { state.rejectComment = e.target.value; };
+
+      const btnRejRerun = document.getElementById("btnRejectRerun");
+      if (btnRejRerun && lastAtt) btnRejRerun.onclick = () => handleRejectAttempt(task, lastAtt.number, true);
+
+      const btnRejOnly = document.getElementById("btnRejectOnly");
+      if (btnRejOnly && lastAtt) btnRejOnly.onclick = () => handleRejectAttempt(task, lastAtt.number, false);
+
+      const btnRoll = document.getElementById("btnRollbackTask");
+      if (btnRoll) btnRoll.onclick = () => handleRollbackTask(task);
+
+      document.querySelectorAll("[data-toggle-diff]").forEach((btn) => {
+        btn.onclick = () => {
+          const k = btn.getAttribute("data-toggle-diff");
+          state.showDiffMap[k] = !state.showDiffMap[k];
+          render();
+        };
+      });
+    }
+
+    // Preview controls
+    const fSel = document.getElementById("previewFileSel");
+    if (fSel) fSel.onchange = (e) => { state.previewFile = e.target.value; state.previewNonce = Date.now(); render(); };
+    const wSel = document.getElementById("previewWidthSel");
+    if (wSel) wSel.onchange = (e) => { state.previewWidth = e.target.value; render(); };
+    const tBefore = document.getElementById("tabPreviewBefore");
+    if (tBefore) tBefore.onclick = () => { state.previewTab = "before"; render(); };
+    const tAfter = document.getElementById("tabPreviewAfter");
+    if (tAfter) tAfter.onclick = () => { state.previewTab = "after"; render(); };
+
+    // Settings page events
+    if (state.route === "settings" && state.settingsDraft) {
+      const d = state.settingsDraft;
+      const setName = document.getElementById("setName");
+      if (setName) setName.oninput = (e) => { d.name = e.target.value; };
+      const setEmail = document.getElementById("setEmail");
+      if (setEmail) setEmail.oninput = (e) => { d.email = e.target.value; };
+      const setAvatar = document.getElementById("setAvatarFile");
+      if (setAvatar) {
+        setAvatar.onchange = (e) => {
+          const file = e.target.files && e.target.files[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = () => { d.avatar = String(reader.result || ""); render(); };
+          reader.readAsDataURL(file);
+        };
+      }
+      const btnEmail = document.getElementById("btnDemoChangeEmail");
+      if (btnEmail) btnEmail.onclick = () => toast("Отредактируйте поле почты и нажмите «Сохранить изменения»", "info");
+      const btnPass = document.getElementById("btnDemoChangePass");
+      if (btnPass) btnPass.onclick = () => toast("В демо-режиме пароль на сервере не хранится", "info");
+
+      document.querySelectorAll("[data-theme-pick]").forEach((btn) => {
+        btn.onclick = () => {
+          d.theme = btn.getAttribute("data-theme-pick");
+          applyTheme(d.theme);
+          render();
+        };
+      });
+      const setPW = document.getElementById("setPreviewWidth");
+      if (setPW) setPW.onchange = (e) => { d.previewWidth = e.target.value; };
+      document.querySelectorAll("[data-tab-pick]").forEach((btn) => {
+        btn.onclick = () => { d.previewTab = btn.getAttribute("data-tab-pick"); render(); };
+      });
+      const nReady = document.getElementById("setNotifyReady");
+      if (nReady) nReady.onchange = (e) => { d.notifyAgentReady = e.target.checked; };
+      const nPend = document.getElementById("setNotifyPending");
+      if (nPend) nPend.onchange = (e) => { d.notifyPendingTasks = e.target.checked; };
+
+      const btnCancel = document.getElementById("btnCancelSettings");
+      if (btnCancel) {
+        btnCancel.onclick = () => {
+          state.settingsDraft = null;
+          applyTheme(state.settings.theme);
+          toast("Изменения отменены", "info");
+          render();
+        };
+      }
+      const btnSave = document.getElementById("btnSaveSettings");
+      if (btnSave) {
+        btnSave.onclick = () => {
+          state.profile = {
+            name: (d.name || "").trim() || "Анна Смирнова",
+            email: (d.email || "").trim() || "anna@example.com",
+            avatar: d.avatar || "",
+          };
+          state.settings = {
+            language: "ru",
+            theme: d.theme,
+            previewWidth: d.previewWidth,
+            previewTab: d.previewTab,
+            notifyAgentReady: Boolean(d.notifyAgentReady),
+            notifyPendingTasks: Boolean(d.notifyPendingTasks),
+          };
+          state.previewWidth = state.settings.previewWidth;
+          state.previewTab = state.settings.previewTab;
+          saveJson(localStorage, STORAGE_PROFILE, state.profile);
+          saveJson(localStorage, STORAGE_SETTINGS, state.settings);
+          applyTheme(state.settings.theme);
+          state.settingsDraft = null;
+          toast("Настройки сохранены", "success");
+          render();
+        };
+      }
+    }
+  }
+
+  // Close dropdown on outside click
+  document.addEventListener("click", (e) => {
+    if (state.profileMenuOpen && !e.target.closest(".profile-trigger")) {
+      state.profileMenuOpen = false;
+      render();
     }
   });
 
-  // Сброс демо
-  document.getElementById("btnResetDemo").addEventListener("click", async () => {
-    if (!confirm("Сбросить сайты, Git-ветки и историю правок в исходное демо-состояние?")) return;
-    await api("/api/demo/reset", { method: "POST", body: "{}" });
-    document.getElementById("siteMenuModal").classList.add("hidden");
-    state.activeSiteId = null;
-    state.activeTaskId = null;
-    state.expandedDiffs = {};
-    state.expandedPlan = {};
-    state.previewSource = "live";
-    showToast("Демо сброшено в начало.");
-    await loadState(null, { stayNew: true });
-  });
+  // ===== INIT =====
+  async function init() {
+    render();
+    if (state.profile) {
+      try {
+        await loadServerState();
+      } catch (e) {
+        toast("Не удалось подключиться к серверу: " + e.message, "error");
+      }
+      render();
+    }
+  }
 
-  document.querySelectorAll("[data-close]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.getElementById(btn.dataset.close).classList.add("hidden");
-    });
-  });
-}
-
-initEvents();
-loadState();
+  init();
+})();
