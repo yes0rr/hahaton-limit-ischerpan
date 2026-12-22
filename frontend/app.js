@@ -108,8 +108,11 @@
   }
 
   function loadApiConfig() {
+    if (state.defaultAgentMode === "api") {
+      return { mode: "api", base_url: "", model: "", api_key: "" };
+    }
     const saved = loadJson(sessionStorage, SESSION_API_CFG, null);
-    return saved || { mode: "demo", base_url: "", model: "", api_key: "" };
+    return saved || { mode: state.defaultAgentMode, base_url: "", model: "", api_key: "" };
   }
 
   function saveApiConfig(cfg) {
@@ -162,6 +165,7 @@
     versionTree: null,
     allowedFiles: ["index.html", "lesson.html", "signup.html", "about.html", "styles.css", "catalog.js"],
     hasEnvApiKey: false,
+    defaultAgentMode: "demo",
     defaultModel: "openai/gpt-4o-mini",
     defaultBaseUrl: "https://openrouter.ai/api/v1",
 
@@ -258,6 +262,7 @@
       ? data.allowed_files
       : ["index.html"];
     state.hasEnvApiKey = Boolean(data.has_env_api_key);
+    state.defaultAgentMode = data.default_agent_mode === "api" ? "api" : "demo";
     if (data.default_model) state.defaultModel = data.default_model;
     if (data.default_base_url) state.defaultBaseUrl = data.default_base_url;
 
@@ -386,6 +391,12 @@
   }
 
   function openApiModal() {
+    if (state.defaultAgentMode === "api") {
+      return openModal({
+        title: "Модель на сервере",
+        bodyHtml: `<div class="alert-box info">Активная модель: <b>${esc(state.defaultModel)}</b> через локальную Ollama. Для работы в панели ключ API не нужен.</div>`,
+      });
+    }
     const cfg = loadApiConfig();
     openModal({
       title: "Настройки API модели",
@@ -1204,6 +1215,36 @@
     });
   }
 
+  async function handleSiteSuggestions() {
+    const site = getActiveSite();
+    if (!site) return;
+    await withBusy("Изучаю недавние правки и страницы...", async () => {
+      const result = await api(`/api/sites/${site.id}/suggestions`, {
+        method: "POST", body: "{}",
+      });
+      const items = result.suggestions || [];
+      openModal({
+        title: "Предложения Qwen",
+        bodyHtml: items.length ? items.map((item, index) => `
+          <div class="field">
+            <strong>${esc(item.title)}</strong>
+            <p>${esc(item.evidence)}</p>
+            <p>${esc(item.request)}</p>
+            <button type="button" class="btn btn-outline btn-sm" data-use-suggestion="${index}">Вставить в черновик</button>
+          </div>`).join("") : "<p>Пока нет улучшений, которые можно обосновать по страницам и истории.</p>",
+        onMount: (root) => {
+          root.querySelectorAll("[data-use-suggestion]").forEach((button) => {
+            button.onclick = () => {
+              state.composerText = items[Number(button.dataset.useSuggestion)].request;
+              closeModal();
+              render();
+            };
+          });
+        },
+      });
+    });
+  }
+
   async function handleClarifyTask(taskId) {
     await withBusy("Уточняю задачу...", async () => {
       await api(`/api/tasks/${taskId}/clarify`, {
@@ -1299,20 +1340,18 @@
   }
 
   async function handleResolveQuestion(task, qIndex, answerText) {
-    const remaining = (task.unresolved_critical_questions || []).filter((_, i) => i !== qIndex);
-    const updatedChange = answerText
-      ? ((task.change || "") + (task.change ? " " : "") + "Уточнение: " + answerText)
-      : (task.change || "");
-    await withBusy("Сохраняю ответ...", async () => {
-      await api(`/api/tasks/${task.id}`, {
-        method: "PUT",
-        body: JSON.stringify({
-          unresolved_critical_questions: remaining,
-          change: updatedChange,
-        }),
+    const question = task.unresolved_critical_questions?.[qIndex];
+    if (!question || !answerText.trim()) {
+      toast("Введите ответ на уточняющий вопрос", "error");
+      return;
+    }
+    await withBusy("Учитываю ответ в карточке...", async () => {
+      await api(`/api/tasks/${task.id}/answer`, {
+        method: "POST",
+        body: JSON.stringify({ ...buildApiPayload(), question, answer: answerText.trim() }),
       });
       await loadServerState(state.activeSiteId, task.id);
-      toast("Ответ учтён в карточке задачи", "success");
+      toast("Карточка обновлена с учётом ответа", "success");
     });
   }
 
@@ -2014,8 +2053,9 @@
               </div>
             ` : ""}
             <div class="composer-tools">
+              ${state.defaultAgentMode === "api" && !state.demoAccount ? '<button type="button" class="btn btn-outline btn-xs" id="btnSiteSuggestions">Идеи Qwen</button>' : ""}
               <button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры T1–T8 ${state.examplesOpen ? "▴" : "▾"}</button>
-              <span style="font-size:11.5px;color:var(--text-muted)">Режим: ${loadApiConfig().mode === "api" ? "API" : "Демо"}</span>
+              <span style="font-size:11.5px;color:var(--text-muted)">${state.defaultAgentMode === "api" ? esc(state.defaultModel) : loadApiConfig().mode === "api" ? "API" : "Демо"}</span>
             </div>
             <form class="composer-bar" id="composerForm">
               <span style="color:var(--text-muted)">${ICONS.clip}</span>
@@ -2538,6 +2578,8 @@
     if (btnAudit) btnAudit.onclick = () => openAuditModal(getActiveTask());
 
     // Quick examples T1-T8
+    const suggestions = document.getElementById("btnSiteSuggestions");
+    if (suggestions) suggestions.onclick = handleSiteSuggestions;
     const btnEx = document.getElementById("btnToggleExamples");
     if (btnEx) btnEx.onclick = () => { state.examplesOpen = !state.examplesOpen; render(); };
     const btnExEmpty = document.getElementById("btnQuickExamplesEmpty");

@@ -13,6 +13,9 @@ def evaluate_handover_gate(task: Dict[str, Any]) -> Dict[str, Any]:
     """
     reasons: List[str] = []
 
+    if task.get("out_of_scope_warning"):
+        reasons.append(str(task["out_of_scope_warning"]))
+
     if task.get("status") == "declined":
         reasons.append("Задача отклонена (вне рамок или небезопасна).")
 
