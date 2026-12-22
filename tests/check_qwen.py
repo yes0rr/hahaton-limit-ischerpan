@@ -105,6 +105,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("phase", choices=["contract", "plans", "edits", "extended"])
     parser.add_argument("--preview-out", type=Path)
+    parser.add_argument("--case", nargs="+", help="Run selected plan cases")
     args = parser.parse_args()
     workspace, messages = read_inputs()
     cfg = {"LLM_BASE_URL":os.environ.get("TEST_OLLAMA_URL", "http://127.0.0.1:11434/v1"),
@@ -113,7 +114,7 @@ def main():
         contract_checks(workspace)
         print("Exact-edit boundary checks PASS")
     if args.phase == "plans":
-        check_plans(cfg, workspace, messages)
+        check_plans(cfg, workspace, {case: messages[case] for case in args.case} if args.case else messages)
     if args.phase == "edits":
         check_edits(cfg, workspace, messages, args.preview_out)
     if args.phase == "extended":

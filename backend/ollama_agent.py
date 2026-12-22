@@ -36,7 +36,7 @@ PLAN_PROMPT = """Ты аналитик правок учебного веб-са
 - decline: просят удалить файлы, править базу пользователей, секреты, публиковать или выполнять команды. Объясни ограничение, files=[].
 «Сделайте заметнее» без точной кнопки и способа выделения, «упростите» без перечня полей и «как у конкурентов» без деталей — clarify. Точный текст кнопки, известный фильтр с условиями, опечатка с указанным словом, год в подвале — ready, дополнительных вопросов не нужно.
 Если задача затрагивает все страницы, включи все подходящие HTML-файлы. Описания занятий могут лежать в JS-файле данных.
-Для нового раздела уточни место, содержание и полезное свойство референса, если их не указали. URL сам по себе не раскрывает содержимое сайта. Если пользователь уже описал границы и содержание, предложи оригинальный раздел на существующей странице, не копируй чужие материалы.
+Для нового раздела уточни место, содержание и полезное свойство референса, если их не указали. Если есть только URL, попроси описать нужный блок или вставить краткую выдержку. Если пользователь описал границы и содержание, предложи оригинальный раздел на существующей странице, не копируй чужие материалы.
 Учитывай все предоставленные ответы. Не повторяй вопрос, если на него ответили."""
 
 EDIT_PROMPT = """Ты редактор учебного сайта. По ТЗ предложи минимальные точечные изменения.
@@ -116,6 +116,9 @@ def plan(cfg, task, workspace_files):
     inventory = {}
     for name, contents in workspace_files.items():
         anchors = re.findall(r"<(?:title|h1)>([^<]{1,140})</(?:title|h1)>", contents, re.I)
+        if "<form" in contents:
+            labels = re.findall(r"<label\b[^>]*>\s*([^<]{1,80})", contents, re.I)
+            anchors.extend(item.strip() for item in labels[:8] if item.strip())
         inventory[name] = " / ".join(anchors) or contents.split("\n", 1)[0][:90]
     plan_data = {
         "request": text(task.get("source_message"), 2200),
@@ -142,10 +145,17 @@ def plan(cfg, task, workspace_files):
         and bool(re.search(r"сняти|выключ|отключ|сброс", request))
         and bool(re.search(r"все|весь", request))
     )
-    if complete_filter and decision == "clarify" and files:
+    if complete_filter and decision != "decline":
         # Acceptance defines both filter states. Choosing a control is an implementation detail.
-        questions = []
-        decision = "ready"
+        catalog_pages = [
+            name for name, contents in workspace_files.items()
+            if name.endswith(".html") and re.search(r'<\w+\b[^>]*\bid\s*=\s*["\']catalog["\']', contents, re.I)
+        ]
+        if len(catalog_pages) == 1:
+            requested = files = list(dict.fromkeys(catalog_pages + files))
+            if decision == "clarify":
+                questions = []
+                decision = "ready"
     if decision == "ready" and re.search(r"внизу|подвал|footer", request) and "всех страниц" in request:
         years = re.findall(r"\b20\d{2}\b", request)
         if len(years) == 2:
