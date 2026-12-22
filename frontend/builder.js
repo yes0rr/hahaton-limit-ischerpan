@@ -1,0 +1,1489 @@
+/* ===== ВИЗУАЛЬНЫЙ КОНСТРУКТОР САЙТОВ NOTAMEDIA ===== */
+(function () {
+  "use strict";
+
+  const TOKEN = (window.crypto && typeof window.crypto.randomUUID === "function")
+    ? window.crypto.randomUUID()
+    : ("bd-" + Math.random().toString(36).slice(2) + Date.now().toString(36));
+
+  function esc(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function rgbToHex(color) {
+    if (!color) return "#0f172a";
+    const s = String(color).trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toLowerCase();
+    if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+      return "#" + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
+    }
+    const m = s.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (!m) return "#0f172a";
+    const toHex = function (n) {
+      return Math.max(0, Math.min(255, parseInt(n, 10) || 0)).toString(16).padStart(2, "0");
+    };
+    return "#" + toHex(m[1]) + toHex(m[2]) + toHex(m[3]);
+  }
+
+  const PLACEHOLDER_SVG =
+    "data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%27460%27 height=%27145%27 viewBox=%270 0 460 145%27%3E%3Crect width=%27460%27 height=%27145%27 fill=%27%23e2e8f0%27/%3E%3Ctext x=%2750%25%27 y=%2750%25%27 dominant-baseline=%27middle%27 text-anchor=%27middle%27 fill=%27%23475569%27 font-family=%27sans-serif%27 font-size=%2716%27%3E%D0%9C%D0%B5%D1%81%D1%82%D0%BE %D0%B4%D0%BB%D1%8F %D1%84%D0%BE%D1%82%D0%BE%3C/text%3E%3C/svg%3E";
+
+  // Внутреннее состояние конструктора
+  const bState = {
+    active: false,
+    tab: "block", // block | ai | ask
+    siteId: 1,
+    pageFile: "index.html",
+    sourceUrl: "",
+    originalHtml: "",
+    generatedPage: null,
+    selected: null,
+    changes: [],
+    showDiff: false,
+    undoCount: 0,
+    hints: [],
+    hintsNote: "",
+    hintsLoading: false,
+    hintsAiLoading: false,
+    dismissedHintIds: new Set(),
+    blockHints: [],
+    blockHintsNote: "",
+    blockHintsLoading: false,
+    blockHintsAiLoading: false,
+    aiDesc: "",
+    aiLoading: false,
+    aiNote: "",
+    chatMessages: [],
+    chatInput: "",
+    chatLoading: false,
+    savedDraft: null,
+    draftNoticeDismissed: false,
+    blocksSummary: [],
+  };
+
+  let hostApi = null;
+  let hintTimer = null;
+  let fetchSeq = 0;
+  let hintsSeq = 0;
+  let blockHintsSeq = 0;
+  let hintsAbort = null;
+  let blockHintsAbort = null;
+  let genAbort = null;
+  let chatAbort = null;
+  const builderHtmlCache = new Map();
+
+  // Безопасный рендер сгенерированной страницы из списка блоков JSON
+  function renderBlockHtml(b, idx) {
+    const bid = "nm-gen-" + idx;
+    const col = esc(b.color || "#0f172a");
+    const bg = esc(b.bg_color || "#ffffff");
+    if (b.type === "hero") {
+      return (
+        '<section data-nm-block="' + bid + '" style="background:' + bg + ';color:' + col + ';padding:28px 20px;border-radius:10px;margin-bottom:16px;">' +
+        '<h1 data-nm-block="' + bid + '-h1" style="margin:0 0 10px;font-size:25px;line-height:1.25;color:' + col + ';">' + esc(b.title) + '</h1>' +
+        '<p data-nm-block="' + bid + '-p" style="margin:0 0 16px;font-size:15px;line-height:1.5;color:#334155;">' + esc(b.subtitle) + '</p>' +
+        '<button type="button" data-nm-block="' + bid + '-btn" class="nm-btn" style="background:#0b67f5;color:#ffffff;border:none;padding:10px 18px;border-radius:8px;font-size:15px;font-weight:600;cursor:pointer;">' + esc(b.button_text || "Записаться") + '</button>' +
+        '</section>'
+      );
+    }
+    if (b.type === "heading") {
+      return '<h2 data-nm-block="' + bid + '" style="margin:20px 0 10px;font-size:22px;color:' + col + ';background:' + bg + ';padding:4px 0;">' + esc(b.text) + '</h2>';
+    }
+    if (b.type === "text") {
+      return '<p data-nm-block="' + bid + '" style="margin:0 0 14px;font-size:15px;line-height:1.55;color:' + col + ';background:' + bg + ';padding:4px 0;">' + esc(b.text) + '</p>';
+    }
+    if (b.type === "button") {
+      return (
+        '<div data-nm-block="' + bid + '-wrap" style="margin:14px 0;">' +
+        '<button type="button" data-nm-block="' + bid + '" class="nm-btn" style="background:' + bg + ';color:' + col + ';border:none;padding:10px 18px;border-radius:8px;font-size:15px;font-weight:600;cursor:pointer;">' + esc(b.text) + '</button>' +
+        '</div>'
+      );
+    }
+    if (b.type === "image") {
+      const cap = esc(b.caption || "Фотография");
+      const alt = esc(b.alt || "");
+      return (
+        '<figure data-nm-block="' + bid + '" style="margin:0 0 16px;background:' + bg + ';color:' + col + ';border:1px solid #cbd5e1;border-radius:10px;padding:16px;text-align:center;">' +
+        '<img data-nm-block="' + bid + '-img" alt="' + alt + '" src="' + PLACEHOLDER_SVG + '" style="max-width:100%;height:auto;border-radius:6px;display:block;margin:0 auto 8px;" />' +
+        '<figcaption data-nm-block="' + bid + '-cap" style="font-size:13px;color:' + col + ';">' + cap + '</figcaption>' +
+        '</figure>'
+      );
+    }
+    if (b.type === "cards") {
+      const itemsHtml = (b.items || []).map(function (it, j) {
+        return (
+          '<div data-nm-block="' + bid + '-item-' + j + '" style="border:1px solid #dfe6f0;border-radius:8px;padding:14px;background:#ffffff;margin-bottom:10px;">' +
+          '<h3 data-nm-block="' + bid + '-it-t-' + j + '" style="margin:0 0 6px;font-size:17px;color:#0f172a;">' + esc(it.title) + '</h3>' +
+          '<p data-nm-block="' + bid + '-it-p-' + j + '" style="margin:0 0 8px;font-size:14px;color:#475569;">' + esc(it.text) + '</p>' +
+          (it.meta ? '<div data-nm-block="' + bid + '-it-m-' + j + '" style="font-size:14px;font-weight:700;color:#0b67f5;">' + esc(it.meta) + '</div>' : '') +
+          '</div>'
+        );
+      }).join("");
+      return (
+        '<section data-nm-block="' + bid + '" style="margin:0 0 18px;background:' + bg + ';color:' + col + ';">' +
+        '<h2 data-nm-block="' + bid + '-title" style="margin:0 0 10px;font-size:20px;color:' + col + ';">' + esc(b.title || "Раздел") + '</h2>' +
+        itemsHtml +
+        '</section>'
+      );
+    }
+    if (b.type === "form") {
+      const fieldsHtml = (b.fields || ["Ваше имя", "Телефон"]).map(function (f) {
+        return (
+          '<div style="margin-bottom:10px;">' +
+          '<label style="display:block;font-size:13px;margin-bottom:4px;color:#334155;">' + esc(f) + '</label>' +
+          '<input type="text" placeholder="' + esc(f) + '" style="width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:14px;" />' +
+          '</div>'
+        );
+      }).join("");
+      return (
+        '<form data-nm-block="' + bid + '" style="margin:0 0 18px;background:' + bg + ';color:' + col + ';border:1px solid #dfe6f0;border-radius:10px;padding:18px;">' +
+        '<h2 data-nm-block="' + bid + '-title" style="margin:0 0 12px;font-size:19px;color:' + col + ';">' + esc(b.title || "Заявка") + '</h2>' +
+        fieldsHtml +
+        '<button type="button" data-nm-block="' + bid + '-btn" class="nm-btn" style="background:#009866;color:#ffffff;border:none;padding:10px 18px;border-radius:8px;font-size:15px;font-weight:600;cursor:pointer;">' + esc(b.button_text || "Отправить") + '</button>' +
+        '</form>'
+      );
+    }
+    if (b.type === "footer") {
+      return '<footer data-nm-block="' + bid + '" style="margin-top:20px;padding:16px;border-radius:8px;background:' + bg + ';color:' + col + ';font-size:13px;line-height:1.45;">' + esc(b.text) + '</footer>';
+    }
+    return "";
+  }
+
+  function buildGeneratedPageHtml(pageTitle, blocks) {
+    const bodyHtml = (blocks || []).map(function (b, i) { return renderBlockHtml(b, i); }).join("\n");
+    return (
+      '<!doctype html>\n<html lang="ru">\n<head>\n<meta charset="UTF-8">\n' +
+      '<meta name="viewport" content="width=device-width, initial-scale=1">\n' +
+      '<title>' + esc(pageTitle || "Новая страница") + '</title>\n' +
+      '<style>\n' +
+      'body { margin: 0; padding: 18px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; background: #ffffff; line-height: 1.5; }\n' +
+      'main { max-width: 720px; margin: 0 auto; }\n' +
+      '</style>\n</head>\n<body>\n<main>\n' + bodyHtml + '\n</main>\n</body>\n</html>'
+    );
+  }
+
+  // Инъекция скрипта конструктора в HTML превью (через srcdoc + postMessage)
+  function buildBuilderInjectedHtml(rawHtml, baseUrl, token) {
+    const baseTag = baseUrl ? ('<base href="' + esc(baseUrl) + '">') : "";
+    const scriptBody = [
+      "(function(){",
+      "  var TOKEN = " + JSON.stringify(token) + ";",
+      "  var SVG_SRC = " + JSON.stringify(PLACEHOLDER_SVG) + ";",
+      "  var hoveredEl = null;",
+      "  var selectedEl = null;",
+      "  var undoStack = [];",
+      "  var blockCounter = 1;",
+      "  var styleEl = document.createElement('style');",
+      "  styleEl.setAttribute('data-nm-builder-ui', 'style');",
+      "  styleEl.textContent = 'html.nm-builder-on, html.nm-builder-on * { cursor: pointer !important; }';",
+      "  (document.head || document.documentElement).appendChild(styleEl);",
+      "  document.documentElement.classList.add('nm-builder-on');",
+      "  function makeBox(id, border, bg, z) {",
+      "    var d = document.createElement('div');",
+      "    d.setAttribute('data-nm-builder-ui', id);",
+      "    d.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;pointer-events:none;box-sizing:border-box;border:' + border + ';background:' + bg + ';border-radius:4px;z-index:' + z + ';display:none;';",
+      "    document.body.appendChild(d);",
+      "    return d;",
+      "  }",
+      "  var hoverBox = makeBox('hover', '2px dashed #0b67f5', 'rgba(11,103,245,0.06)', '2147483644');",
+      "  var selectBox = makeBox('select', '2px solid #0b67f5', 'rgba(11,103,245,0.10)', '2147483645');",
+      "  var label = document.createElement('div');",
+      "  label.setAttribute('data-nm-builder-ui', 'label');",
+      "  label.style.cssText = 'position:fixed;left:0;top:0;pointer-events:none;z-index:2147483646;background:#0f172a;color:#ffffff;font:600 11px/1.3 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;padding:2px 7px;border-radius:4px;max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:none;';",
+      "  document.body.appendChild(label);",
+      "  function post(type, payload) {",
+      "    var msg = Object.assign({ type: type, token: TOKEN }, payload || {});",
+      "    window.parent.postMessage(msg, '*');",
+      "  }",
+      "  function isUiNode(el) {",
+      "    return !el || el.nodeType !== 1 || el === document.documentElement || el === document.body || el.hasAttribute('data-nm-builder-ui');",
+      "  }",
+      "  function cssEsc(v) {",
+      "    if (window.CSS && typeof window.CSS.escape === 'function') return window.CSS.escape(v);",
+      "    return String(v).replace(/([^a-zA-Z0-9_-])/g, '\\\\$1');",
+      "  }",
+      "  function buildSelector(el) {",
+      "    if (!el || el.nodeType !== 1) return '';",
+      "    var bid = el.getAttribute('data-nm-block');",
+      "    if (bid) {",
+      "      var byBid = '[data-nm-block=\"' + cssEsc(bid) + '\"]';",
+      "      try { if (document.querySelectorAll(byBid).length === 1) return byBid; } catch (_) {}",
+      "    }",
+      "    if (el.id) {",
+      "      var byId = '#' + cssEsc(el.id);",
+      "      try { if (document.querySelectorAll(byId).length === 1) return byId; } catch (_) {}",
+      "    }",
+      "    var parts = [];",
+      "    var cur = el;",
+      "    var depth = 0;",
+      "    while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement && depth < 6) {",
+      "      var part = cur.tagName.toLowerCase();",
+      "      var sibs = cur.parentElement ? Array.prototype.filter.call(cur.parentElement.children, function(n){ return !n.hasAttribute('data-nm-builder-ui') && n.tagName === cur.tagName; }) : [];",
+      "      if (sibs.length > 1) part += ':nth-of-type(' + (sibs.indexOf(cur) + 1) + ')';",
+      "      parts.unshift(part);",
+      "      var cand = parts.join(' > ');",
+      "      try { if (document.querySelectorAll(cand).length === 1) return cand; } catch (_) {}",
+      "      cur = cur.parentElement;",
+      "      depth++;",
+      "    }",
+      "    return parts.join(' > ');",
+      "  }",
+      "  function getEffectiveBg(el) {",
+      "    var cur = el;",
+      "    while (cur && cur.nodeType === 1) {",
+      "      var bg = window.getComputedStyle(cur).backgroundColor;",
+      "      if (bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)') return bg;",
+      "      cur = cur.parentElement;",
+      "    }",
+      "    return 'rgb(255, 255, 255)';",
+      "  }",
+      "  function getElementInfo(el) {",
+      "    if (!el || isUiNode(el)) return null;",
+      "    var cs = window.getComputedStyle(el);",
+      "    var prev = el.previousElementSibling;",
+      "    while (prev && prev.hasAttribute('data-nm-builder-ui')) prev = prev.previousElementSibling;",
+      "    var next = el.nextElementSibling;",
+      "    while (next && next.hasAttribute('data-nm-builder-ui')) next = next.nextElementSibling;",
+      "    return {",
+      "      selector: buildSelector(el),",
+      "      tag: el.tagName.toLowerCase(),",
+      "      className: typeof el.className === 'string' ? el.className : '',",
+      "      text: (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 300),",
+      "      color: cs.color || 'rgb(15, 23, 42)',",
+      "      bgColor: getEffectiveBg(el),",
+      "      fontSize: cs.fontSize || '16px',",
+      "      alt: el.tagName.toLowerCase() === 'img' ? (el.getAttribute('alt') || '') : null,",
+      "      canMoveUp: !!prev,",
+      "      canMoveDown: !!next",
+      "    };",
+      "  }",
+      "  function placeBox(box, el) {",
+      "    if (!el || !document.contains(el)) { box.style.display = 'none'; return; }",
+      "    var r = el.getBoundingClientRect();",
+      "    box.style.left = r.left + 'px';",
+      "    box.style.top = r.top + 'px';",
+      "    box.style.width = Math.max(4, r.width) + 'px';",
+      "    box.style.height = Math.max(4, r.height) + 'px';",
+      "    box.style.display = 'block';",
+      "  }",
+      "  function placeLabel(el) {",
+      "    if (!el || !document.contains(el)) { label.style.display = 'none'; return; }",
+      "    var r = el.getBoundingClientRect();",
+      "    label.textContent = el.tagName.toLowerCase() + (el.className && typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\\s+/)[0] : '');",
+      "    label.style.left = Math.max(4, r.left) + 'px';",
+      "    label.style.top = Math.max(4, r.top - 22) + 'px';",
+      "    label.style.display = 'block';",
+      "  }",
+      "  function refreshBoxes() {",
+      "    if (selectedEl && document.contains(selectedEl)) placeBox(selectBox, selectedEl);",
+      "    else selectBox.style.display = 'none';",
+      "    if (hoveredEl && hoveredEl !== selectedEl && document.contains(hoveredEl)) {",
+      "      placeBox(hoverBox, hoveredEl);",
+      "      placeLabel(hoveredEl);",
+      "    } else {",
+      "      hoverBox.style.display = 'none';",
+      "      if (selectedEl && document.contains(selectedEl)) placeLabel(selectedEl);",
+      "      else label.style.display = 'none';",
+      "    }",
+      "  }",
+      "  function cleanBodyHtml() {",
+      "    var clone = document.body.cloneNode(true);",
+      "    clone.querySelectorAll('[data-nm-builder-ui]').forEach(function(n){ n.remove(); });",
+      "    return clone.innerHTML;",
+      "  }",
+      "  function pushUndo() {",
+      "    undoStack.push(cleanBodyHtml());",
+      "    if (undoStack.length > 25) undoStack.shift();",
+      "  }",
+      "  function reattachOverlays() {",
+      "    if (!document.body.contains(hoverBox)) document.body.appendChild(hoverBox);",
+      "    if (!document.body.contains(selectBox)) document.body.appendChild(selectBox);",
+      "    if (!document.body.contains(label)) document.body.appendChild(label);",
+      "  }",
+      "  function collectSummary() {",
+      "    var nodes = document.querySelectorAll('h1, h2, h3, p, a.button, button, img, form, footer, [data-nm-block]');",
+      "    var list = [];",
+      "    var seen = new Set();",
+      "    nodes.forEach(function(el) {",
+      "      if (isUiNode(el)) return;",
+      "      var sel = buildSelector(el);",
+      "      if (!sel || seen.has(sel)) return;",
+      "      seen.add(sel);",
+      "      var info = getElementInfo(el);",
+      "      if (info) list.push(info);",
+      "    });",
+      "    return list.slice(0, 40);",
+      "  }",
+      "  function createBlockNode(b) {",
+      "    var id = 'nm-added-' + (blockCounter++);",
+      "    var col = b.color || '#0f172a';",
+      "    var bg = b.bg_color || '#ffffff';",
+      "    if (b.type === 'heading') {",
+      "      var h = document.createElement('h2');",
+      "      h.setAttribute('data-nm-block', id);",
+      "      h.textContent = b.text || 'Новый заголовок';",
+      "      h.style.cssText = 'margin:18px 0 8px;font-size:22px;color:' + col + ';background:' + bg + ';padding:4px 0;';",
+      "      return h;",
+      "    }",
+      "    if (b.type === 'text') {",
+      "      var p = document.createElement('p');",
+      "      p.setAttribute('data-nm-block', id);",
+      "      p.textContent = b.text || 'Новый абзац текста.';",
+      "      p.style.cssText = 'margin:0 0 14px;font-size:15px;line-height:1.5;color:' + col + ';background:' + bg + ';padding:4px 0;';",
+      "      return p;",
+      "    }",
+      "    if (b.type === 'button') {",
+      "      var btn = document.createElement('button');",
+      "      btn.type = 'button';",
+      "      btn.setAttribute('data-nm-block', id);",
+      "      btn.className = 'button';",
+      "      btn.textContent = b.text || 'Записаться';",
+      "      btn.style.cssText = 'display:inline-block;margin:10px 0;padding:10px 18px;border:none;border-radius:8px;font-size:15px;font-weight:600;color:' + (b.color || '#ffffff') + ';background:' + (b.bg_color || '#0b67f5') + ';';",
+      "      return btn;",
+      "    }",
+      "    if (b.type === 'image') {",
+      "      var fig = document.createElement('figure');",
+      "      fig.setAttribute('data-nm-block', id);",
+      "      fig.style.cssText = 'margin:14px 0;padding:16px;border:1px solid #cbd5e1;border-radius:10px;background:' + (b.bg_color || '#f8fafc') + ';text-align:center;';",
+      "      var img = document.createElement('img');",
+      "      img.setAttribute('data-nm-block', id + '-img');",
+      "      img.setAttribute('alt', b.alt || '');",
+      "      img.src = SVG_SRC;",
+      "      img.style.cssText = 'max-width:100%;height:auto;border-radius:6px;display:block;margin:0 auto 8px;';",
+      "      var cap = document.createElement('figcaption');",
+      "      cap.setAttribute('data-nm-block', id + '-cap');",
+      "      cap.textContent = b.caption || 'Карточка с изображением';",
+      "      cap.style.cssText = 'font-size:13px;color:' + col + ';';",
+      "      fig.appendChild(img);",
+      "      fig.appendChild(cap);",
+      "      return fig;",
+      "    }",
+      "    if (b.type === 'cards') {",
+      "      var sec = document.createElement('section');",
+      "      sec.setAttribute('data-nm-block', id);",
+      "      sec.style.cssText = 'margin:16px 0;background:' + bg + ';color:' + col + ';';",
+      "      var st = document.createElement('h2');",
+      "      st.setAttribute('data-nm-block', id + '-t');",
+      "      st.textContent = b.title || 'Программы и цены';",
+      "      st.style.cssText = 'margin:0 0 10px;font-size:20px;color:' + col + ';';",
+      "      sec.appendChild(st);",
+      "      (b.items || []).forEach(function(it, j) {",
+      "        var card = document.createElement('div');",
+      "        card.setAttribute('data-nm-block', id + '-c-' + j);",
+      "        card.style.cssText = 'border:1px solid #dfe6f0;border-radius:8px;padding:12px;margin-bottom:8px;background:#ffffff;';",
+      "        var ct = document.createElement('h3');",
+      "        ct.textContent = it.title || 'Пункт';",
+      "        ct.style.cssText = 'margin:0 0 4px;font-size:16px;color:#0f172a;';",
+      "        var cp = document.createElement('p');",
+      "        cp.textContent = it.text || '';",
+      "        cp.style.cssText = 'margin:0 0 6px;font-size:14px;color:#475569;';",
+      "        card.appendChild(ct);",
+      "        card.appendChild(cp);",
+      "        if (it.meta) {",
+      "          var cm = document.createElement('div');",
+      "          cm.textContent = it.meta;",
+      "          cm.style.cssText = 'font-size:14px;font-weight:700;color:#0b67f5;';",
+      "          card.appendChild(cm);",
+      "        }",
+      "        sec.appendChild(card);",
+      "      });",
+      "      return sec;",
+      "    }",
+      "    if (b.type === 'form') {",
+      "      var form = document.createElement('form');",
+      "      form.setAttribute('data-nm-block', id);",
+      "      form.style.cssText = 'margin:16px 0;padding:16px;border:1px solid #dfe6f0;border-radius:10px;background:' + (b.bg_color || '#f8fafc') + ';color:' + col + ';';",
+      "      var ft = document.createElement('h2');",
+      "      ft.setAttribute('data-nm-block', id + '-t');",
+      "      ft.textContent = b.title || 'Запись на занятие';",
+      "      ft.style.cssText = 'margin:0 0 10px;font-size:18px;color:' + col + ';';",
+      "      form.appendChild(ft);",
+      "      (b.fields || ['Ваше имя', 'Телефон или Telegram']).forEach(function(f) {",
+      "        var wrap = document.createElement('div');",
+      "        wrap.style.marginBottom = '8px';",
+      "        var inp = document.createElement('input');",
+      "        inp.type = 'text';",
+      "        inp.placeholder = f;",
+      "        inp.style.cssText = 'width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:14px;';",
+      "        wrap.appendChild(inp);",
+      "        form.appendChild(wrap);",
+      "      });",
+      "      var fb = document.createElement('button');",
+      "      fb.type = 'button';",
+      "      fb.setAttribute('data-nm-block', id + '-btn');",
+      "      fb.textContent = b.button_text || 'Отправить заявку';",
+      "      fb.style.cssText = 'background:#009866;color:#ffffff;border:none;padding:9px 16px;border-radius:8px;font-size:14px;font-weight:600;';",
+      "      form.appendChild(fb);",
+      "      return form;",
+      "    }",
+      "    var foot = document.createElement('footer');",
+      "    foot.setAttribute('data-nm-block', id);",
+      "    foot.textContent = b.text || 'Контакты: +7 (3822) 55-12-34 · info@example.ru · 2026';",
+      "    foot.style.cssText = 'margin-top:18px;padding:14px;border-radius:8px;background:' + (b.bg_color || '#f1f5f9') + ';color:' + (b.color || '#475569') + ';font-size:13px;';",
+      "    return foot;",
+      "  }",
+      "  document.addEventListener('mousemove', function(e) {",
+      "    var t = e.target;",
+      "    if (isUiNode(t)) return;",
+      "    hoveredEl = t;",
+      "    refreshBoxes();",
+      "  }, true);",
+      "  document.addEventListener('click', function(e) {",
+      "    var t = e.target;",
+      "    if (isUiNode(t)) return;",
+      "    e.preventDefault();",
+      "    e.stopPropagation();",
+      "    selectedEl = t;",
+      "    refreshBoxes();",
+      "    post('nm-builder:select', { element: getElementInfo(t) });",
+      "  }, true);",
+      "  document.addEventListener('submit', function(e) { e.preventDefault(); }, true);",
+      "  document.addEventListener('keydown', function(e) {",
+      "    if (e.key === 'Escape') { e.preventDefault(); post('nm-builder:escape'); }",
+      "  }, true);",
+      "  window.addEventListener('scroll', refreshBoxes, true);",
+      "  window.addEventListener('resize', refreshBoxes);",
+      "  window.addEventListener('message', function(e) {",
+      "    var d = e.data;",
+      "    if (!d || d.token !== TOKEN) return;",
+      "    if (d.type === 'nm-builder:get-summary') {",
+      "      post('nm-builder:summary', { blocks: collectSummary(), undoCount: undoStack.length });",
+      "      return;",
+      "    }",
+      "    if (d.type === 'nm-builder:undo') {",
+      "      if (!undoStack.length) return;",
+      "      document.body.innerHTML = undoStack.pop();",
+      "      reattachOverlays();",
+      "      selectedEl = null;",
+      "      hoveredEl = null;",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', { element: null, blocks: collectSummary(), undoCount: undoStack.length });",
+      "      return;",
+      "    }",
+      "    if (d.type === 'nm-builder:add-block') {",
+      "      pushUndo();",
+      "      var node = createBlockNode(d.block || {});",
+      "      var host = document.querySelector('main') || document.body;",
+      "      var foot = host.querySelector('footer');",
+      "      if (d.block && d.block.type === 'footer') host.appendChild(node);",
+      "      else if (foot && foot.parentNode === host) host.insertBefore(node, foot);",
+      "      else host.appendChild(node);",
+      "      reattachOverlays();",
+      "      selectedEl = node;",
+      "      try { node.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', { element: getElementInfo(node), blocks: collectSummary(), undoCount: undoStack.length });",
+      "      return;",
+      "    }",
+      "    var target = null;",
+      "    if (d.selector) { try { target = document.querySelector(d.selector); } catch (_) {} }",
+      "    if (!target && selectedEl && document.contains(selectedEl)) target = selectedEl;",
+      "    if (!target || isUiNode(target)) return;",
+      "    if (d.type === 'nm-builder:set-text') {",
+      "      pushUndo();",
+      "      target.textContent = String(d.text || '');",
+      "      selectedEl = target;",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', { element: getElementInfo(target), blocks: collectSummary(), undoCount: undoStack.length });",
+      "    } else if (d.type === 'nm-builder:set-style') {",
+      "      pushUndo();",
+      "      var st = d.style || {};",
+      "      if (st.color) target.style.color = st.color;",
+      "      if (st.backgroundColor) target.style.backgroundColor = st.backgroundColor;",
+      "      if (st.fontSize) target.style.fontSize = st.fontSize;",
+      "      selectedEl = target;",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', { element: getElementInfo(target), blocks: collectSummary(), undoCount: undoStack.length });",
+      "    } else if (d.type === 'nm-builder:set-attr') {",
+      "      pushUndo();",
+      "      if (d.attr === 'alt') target.setAttribute('alt', String(d.val || ''));",
+      "      selectedEl = target;",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', { element: getElementInfo(target), blocks: collectSummary(), undoCount: undoStack.length });",
+      "    } else if (d.type === 'nm-builder:move') {",
+      "      var parent = target.parentElement;",
+      "      if (!parent) return;",
+      "      if (d.dir === 'up') {",
+      "        var prev = target.previousElementSibling;",
+      "        while (prev && prev.hasAttribute('data-nm-builder-ui')) prev = prev.previousElementSibling;",
+      "        if (prev) { pushUndo(); parent.insertBefore(target, prev); }",
+      "      } else {",
+      "        var next = target.nextElementSibling;",
+      "        while (next && next.hasAttribute('data-nm-builder-ui')) next = next.nextElementSibling;",
+      "        if (next) { pushUndo(); parent.insertBefore(next, target); }",
+      "      }",
+      "      selectedEl = target;",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', { element: getElementInfo(target), blocks: collectSummary(), undoCount: undoStack.length });",
+      "    } else if (d.type === 'nm-builder:duplicate') {",
+      "      pushUndo();",
+      "      var clone = target.cloneNode(true);",
+      "      clone.removeAttribute('id');",
+      "      clone.setAttribute('data-nm-block', 'nm-dup-' + (blockCounter++));",
+      "      target.parentElement.insertBefore(clone, target.nextSibling);",
+      "      selectedEl = clone;",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', { element: getElementInfo(clone), blocks: collectSummary(), undoCount: undoStack.length });",
+      "    } else if (d.type === 'nm-builder:delete') {",
+      "      pushUndo();",
+      "      target.remove();",
+      "      selectedEl = null;",
+      "      hoveredEl = null;",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', { element: null, blocks: collectSummary(), undoCount: undoStack.length });",
+      "    }",
+      "  });",
+      "  post('nm-builder:ready', { blocks: collectSummary(), undoCount: 0 });",
+      "})();"
+    ].join("\n");
+
+    const scriptTag = '<script data-nm-builder="1">\n' + scriptBody + '\n</' + 'script>';
+    let html = String(rawHtml || "");
+    if (baseTag) {
+      if (/<head\b[^>]*>/i.test(html)) {
+        html = html.replace(/<head\b[^>]*>/i, function (m) { return m + "\n  " + baseTag; });
+      } else {
+        html = baseTag + "\n" + html;
+      }
+    }
+    if (/<\/body>/i.test(html)) {
+      html = html.replace(/<\/body>/i, scriptTag + "\n</body>");
+    } else {
+      html += "\n" + scriptTag;
+    }
+    return html;
+  }
+
+  function postToIframe(msg) {
+    const iframe = document.getElementById("previewIframe");
+    if (!iframe || !iframe.contentWindow) return;
+    iframe.contentWindow.postMessage(Object.assign({ token: TOKEN }, msg), "*");
+  }
+
+  function recordChange(selector, kind, summary, before, after) {
+    bState.changes.push({
+      id: Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+      selector: selector || "body",
+      kind: kind,
+      summary: summary,
+      before: String(before || "").slice(0, 120),
+      after: String(after || "").slice(0, 120),
+    });
+  }
+
+  function scheduleProactiveHints() {
+    if (hintTimer) clearTimeout(hintTimer);
+    hintTimer = setTimeout(function () {
+      fetchProactiveHints();
+    }, 260);
+  }
+
+  function abortIf(ctrl) {
+    if (ctrl) {
+      try { ctrl.abort(); } catch (_) {}
+    }
+    return null;
+  }
+
+  function mergeHintsUnique(primary, secondary) {
+    const seen = new Set();
+    const out = [];
+    (primary || []).concat(secondary || []).forEach(function (item) {
+      if (!item || !item.id || bState.dismissedHintIds.has(item.id) || seen.has(item.id)) return;
+      seen.add(item.id);
+      out.push(item);
+    });
+    return out.slice(0, 6);
+  }
+
+  async function fetchProactiveHints() {
+    if (!hostApi || !bState.active) return;
+    hintsAbort = abortIf(hintsAbort);
+    const seq = ++hintsSeq;
+    const basePayload = {
+      kind: "page_review",
+      blocks_summary: bState.blocksSummary,
+      page_title: bState.generatedPage ? bState.generatedPage.page_title : bState.pageFile,
+      api_config: hostApi.getApiConfig ? hostApi.getApiConfig() : undefined,
+    };
+
+    // Этап 1: мгновенно показываем проверки по правилам
+    bState.hintsLoading = bState.hints.length === 0;
+    bState.hintsAiLoading = false;
+    renderPanel();
+    let ruleTips = [];
+    try {
+      const ruleRes = await hostApi.api("/api/constructor/hint", {
+        method: "POST",
+        body: JSON.stringify(Object.assign({}, basePayload, { hints_mode: "rules" })),
+      });
+      if (seq !== hintsSeq || !bState.active) return;
+      ruleTips = (ruleRes.suggestions || []).filter(function (s) { return !bState.dismissedHintIds.has(s.id); });
+      bState.hints = ruleTips;
+      bState.hintsNote = ruleRes.note || "Проверки по правилам";
+    } catch (_) {
+      if (seq !== hintsSeq) return;
+      bState.hintsNote = "Не удалось загрузить подсказки";
+    } finally {
+      if (seq === hintsSeq) {
+        bState.hintsLoading = false;
+        renderPanel();
+      }
+    }
+
+    // Этап 2: асинхронно подгружаем советы ИИ с возможностью отмены
+    hintsAbort = new AbortController();
+    bState.hintsAiLoading = true;
+    renderPanel();
+    try {
+      const aiRes = await hostApi.api("/api/constructor/hint", {
+        method: "POST",
+        signal: hintsAbort.signal,
+        body: JSON.stringify(Object.assign({}, basePayload, { hints_mode: "llm" })),
+      });
+      if (seq !== hintsSeq || !bState.active) return;
+      const aiTips = (aiRes.suggestions || []).filter(function (s) { return !bState.dismissedHintIds.has(s.id); });
+      if (aiTips.length) {
+        bState.hints = mergeHintsUnique(aiTips, ruleTips);
+      }
+      if (aiRes.note) bState.hintsNote = aiRes.note;
+    } catch (err) {
+      if (seq !== hintsSeq) return;
+      if (err && err.name === "AbortError") {
+        bState.hintsNote = "Подсказки ИИ отменены, показаны проверки по правилам";
+      }
+    } finally {
+      if (seq === hintsSeq) {
+        bState.hintsAiLoading = false;
+        hintsAbort = null;
+        renderPanel();
+      }
+    }
+  }
+
+  async function fetchBlockHints(kind) {
+    if (!hostApi || !bState.selected) return;
+    blockHintsAbort = abortIf(blockHintsAbort);
+    const seq = ++blockHintsSeq;
+    const basePayload = {
+      kind: kind,
+      block: bState.selected,
+      blocks_summary: bState.blocksSummary,
+      api_config: hostApi.getApiConfig ? hostApi.getApiConfig() : undefined,
+    };
+
+    // Этап 1: быстрые подсказки по правилам
+    bState.blockHintsLoading = true;
+    bState.blockHintsAiLoading = false;
+    bState.blockHints = [];
+    renderPanel();
+    let ruleTips = [];
+    try {
+      const ruleRes = await hostApi.api("/api/constructor/hint", {
+        method: "POST",
+        body: JSON.stringify(Object.assign({}, basePayload, { hints_mode: "rules" })),
+      });
+      if (seq !== blockHintsSeq || !bState.active) return;
+      ruleTips = ruleRes.suggestions || [];
+      bState.blockHints = ruleTips;
+      bState.blockHintsNote = ruleRes.note || "Проверки по правилам";
+    } catch (_) {
+      if (seq === blockHintsSeq) hostApi.toast("Не удалось получить подсказки для блока", "error");
+    } finally {
+      if (seq === blockHintsSeq) {
+        bState.blockHintsLoading = false;
+        renderPanel();
+      }
+    }
+
+    // Этап 2: советы ИИ с кнопкой отмены
+    blockHintsAbort = new AbortController();
+    bState.blockHintsAiLoading = true;
+    renderPanel();
+    try {
+      const aiRes = await hostApi.api("/api/constructor/hint", {
+        method: "POST",
+        signal: blockHintsAbort.signal,
+        body: JSON.stringify(Object.assign({}, basePayload, { hints_mode: "llm" })),
+      });
+      if (seq !== blockHintsSeq || !bState.active) return;
+      const aiTips = aiRes.suggestions || [];
+      if (aiTips.length) {
+        bState.blockHints = mergeHintsUnique(aiTips, ruleTips);
+      }
+      if (aiRes.note) bState.blockHintsNote = aiRes.note;
+    } catch (err) {
+      if (seq !== blockHintsSeq) return;
+      if (err && err.name === "AbortError") {
+        bState.blockHintsNote = "Запрос к ИИ отменён";
+      }
+    } finally {
+      if (seq === blockHintsSeq) {
+        bState.blockHintsAiLoading = false;
+        blockHintsAbort = null;
+        renderPanel();
+      }
+    }
+  }
+
+  function applySuggestion(s) {
+    if (!s) return;
+    if (s.action === "set_text") {
+      recordChange(s.selector, "text", "Подсказка: " + s.title, "", s.value);
+      postToIframe({ type: "nm-builder:set-text", selector: s.selector, text: s.value });
+    } else if (s.action === "set_style") {
+      recordChange(s.selector, "style", "Подсказка: " + s.title, "", JSON.stringify(s.value));
+      postToIframe({ type: "nm-builder:set-style", selector: s.selector, style: s.value });
+    } else if (s.action === "set_attr") {
+      recordChange(s.selector, "attr", "Подсказка: " + s.title, "", s.value.attr + '="' + s.value.val + '"');
+      postToIframe({ type: "nm-builder:set-attr", selector: s.selector, attr: s.value.attr, val: s.value.val });
+    } else if (s.action === "add_block") {
+      recordChange("body", "add", "Добавлен блок (" + s.value.type + ") по подсказке", "", s.title);
+      postToIframe({ type: "nm-builder:add-block", block: s.value });
+    }
+    if (s.id) bState.dismissedHintIds.add(s.id);
+    bState.hints = bState.hints.filter(function (x) { return x.id !== s.id; });
+    bState.blockHints = bState.blockHints.filter(function (x) { return x.id !== s.id; });
+    if (hostApi && hostApi.api) {
+      hostApi.api("/api/constructor/log-hint", {
+        method: "POST",
+        body: JSON.stringify({ site_id: bState.siteId, title: s.title, selector: s.selector || "" }),
+      }).catch(function () {});
+    }
+    hostApi.toast("Правка применена в превью", "success");
+    renderPanel();
+  }
+
+  async function handleGeneratePage() {
+    const desc = bState.aiDesc.trim();
+    if (!desc) {
+      hostApi.toast("Опишите, какой сайт нужно собрать", "info");
+      return;
+    }
+    genAbort = abortIf(genAbort);
+    genAbort = new AbortController();
+    bState.aiLoading = true;
+    renderPanel();
+    try {
+      const res = await hostApi.api("/api/constructor/generate", {
+        method: "POST",
+        signal: genAbort.signal,
+        body: JSON.stringify({
+          site_id: bState.siteId,
+          description: desc,
+          api_config: hostApi.getApiConfig ? hostApi.getApiConfig() : undefined,
+        }),
+      });
+      bState.generatedPage = res;
+      bState.aiNote = res.note || "";
+      bState.selected = null;
+      bState.dismissedHintIds.clear();
+      bState.changes = [];
+      recordChange("page", "generate", "Собрана страница по описанию: «" + desc + "»", "", (res.blocks || []).length + " блоков");
+      const html = buildGeneratedPageHtml(res.page_title, res.blocks);
+      const iframe = document.getElementById("previewIframe");
+      if (iframe) {
+        iframe.removeAttribute("src");
+        iframe.setAttribute("data-builder-url", "generated://" + Date.now());
+        iframe.srcdoc = buildBuilderInjectedHtml(html, "", TOKEN);
+      }
+      hostApi.toast("Страница собрана, можно редактировать блоки", "success");
+    } catch (e) {
+      if (e && e.name === "AbortError") {
+        bState.aiNote = "Сборка страницы отменена";
+      } else {
+        hostApi.toast((e && e.message) || "Ошибка генерации страницы", "error");
+      }
+    } finally {
+      bState.aiLoading = false;
+      genAbort = null;
+      renderPanel();
+    }
+  }
+
+  async function handleAskAi() {
+    const q = bState.chatInput.trim();
+    if (!q || bState.chatLoading) return;
+    bState.chatMessages.push({ role: "user", text: q });
+    bState.chatInput = "";
+    chatAbort = abortIf(chatAbort);
+    chatAbort = new AbortController();
+    bState.chatLoading = true;
+    renderPanel();
+    try {
+      const res = await hostApi.api("/api/constructor/ask", {
+        method: "POST",
+        signal: chatAbort.signal,
+        body: JSON.stringify({
+          site_id: bState.siteId,
+          question: q,
+          block: bState.selected,
+          blocks_summary: bState.blocksSummary,
+          page_title: bState.generatedPage ? bState.generatedPage.page_title : bState.pageFile,
+          api_config: hostApi.getApiConfig ? hostApi.getApiConfig() : undefined,
+        }),
+      });
+      bState.chatMessages.push({
+        role: "bot",
+        text: res.answer || "Готово.",
+        note: res.note || "",
+        proposed_change: res.proposed_change || null,
+        applied: false,
+      });
+    } catch (e) {
+      if (e && e.name === "AbortError") {
+        bState.chatMessages.push({ role: "bot", text: "Запрос отменён." });
+      } else {
+        bState.chatMessages.push({ role: "bot", text: "Не удалось получить ответ от сервера." });
+      }
+    } finally {
+      bState.chatLoading = false;
+      chatAbort = null;
+      renderPanel();
+    }
+  }
+
+  async function saveDraft() {
+    try {
+      const res = await hostApi.api("/api/constructor/draft", {
+        method: "PUT",
+        body: JSON.stringify({
+          site_id: bState.siteId,
+          page_file: bState.pageFile,
+          changes: bState.changes,
+          generated_page: bState.generatedPage,
+        }),
+      });
+      bState.savedDraft = res.draft || null;
+      hostApi.toast("Черновик сохранён в базе данных", "success");
+    } catch (e) {
+      hostApi.toast("Не удалось сохранить черновик: " + (e && e.message ? e.message : "ошибка"), "error");
+    }
+  }
+
+  async function loadSavedDraft() {
+    try {
+      const url = "/api/constructor/draft?site_id=" + encodeURIComponent(bState.siteId) + "&page=" + encodeURIComponent(bState.pageFile);
+      const res = await hostApi.api(url);
+      const d = res && res.draft;
+      if (d && ((Array.isArray(d.changes) && d.changes.length) || d.generated_page)) {
+        bState.savedDraft = d;
+        bState.draftNoticeDismissed = false;
+        renderPanel();
+      } else {
+        bState.savedDraft = null;
+      }
+    } catch (_) {
+      bState.savedDraft = null;
+    }
+  }
+
+  function restoreSavedDraft() {
+    const d = bState.savedDraft;
+    if (!d) return;
+    if (d.generated_page && Array.isArray(d.generated_page.blocks) && d.generated_page.blocks.length) {
+      bState.generatedPage = d.generated_page;
+      postToIframe({ type: "nm-builder:replace-page", page: d.generated_page });
+    }
+    if (Array.isArray(d.changes)) {
+      bState.changes = d.changes.slice();
+    }
+    bState.draftNoticeDismissed = true;
+    hostApi.toast("Черновик восстановлен из базы данных", "success");
+    renderPanel();
+  }
+
+  async function clearSavedDraft() {
+    try {
+      await hostApi.api("/api/constructor/draft", {
+        method: "PUT",
+        body: JSON.stringify({ site_id: bState.siteId, page_file: bState.pageFile, clear: true }),
+      });
+    } catch (_) {}
+    bState.savedDraft = null;
+    bState.draftNoticeDismissed = true;
+    hostApi.toast("Черновик удалён", "info");
+    renderPanel();
+  }
+
+  function buildTaskDescription() {
+    const lines = [];
+    if (bState.generatedPage) {
+      lines.push("Конструктор сайтов: новая страница «" + bState.generatedPage.page_title + "» (файл " + bState.pageFile + ").");
+    } else {
+      lines.push("Конструктор сайтов: правки на странице " + bState.pageFile + ".");
+    }
+    if (bState.changes.length) {
+      lines.push("Список изменений:");
+      bState.changes.forEach(function (c, i) {
+        let row = (i + 1) + ". [" + c.selector + "] " + c.summary;
+        if (c.before && c.after) row += ' (было: "' + c.before + '" -> стало: "' + c.after + '")';
+        else if (c.after) row += " (" + c.after + ")";
+        lines.push(row);
+      });
+    }
+    return lines.join("\n");
+  }
+
+  async function handleSendAsTask() {
+    if (!bState.changes.length) {
+      hostApi.toast("Сначала внесите хотя бы одно изменение", "info");
+      return;
+    }
+    const text = buildTaskDescription();
+    if (hostApi && typeof hostApi.onSendTask === "function") {
+      await hostApi.onSendTask(text);
+      bState.changes = [];
+      bState.generatedPage = null;
+      bState.selected = null;
+      bState.active = false;
+    }
+  }
+
+  function loadIframeForBuilder(url) {
+    const iframe = document.getElementById("previewIframe");
+    if (!iframe || !url) return;
+    if (bState.generatedPage) {
+      const marker = "generated://" + bState.generatedPage.page_title;
+      if (iframe.getAttribute("data-builder-url") !== marker) {
+        const html = buildGeneratedPageHtml(bState.generatedPage.page_title, bState.generatedPage.blocks);
+        iframe.removeAttribute("src");
+        iframe.setAttribute("data-builder-url", marker);
+        iframe.srcdoc = buildBuilderInjectedHtml(html, "", TOKEN);
+      }
+      return;
+    }
+    if (iframe.getAttribute("data-builder-url") === url && iframe.hasAttribute("srcdoc")) {
+      return;
+    }
+    const baseUrl = new URL(url, window.location.origin).href;
+    if (builderHtmlCache.has(url)) {
+      const cached = builderHtmlCache.get(url);
+      bState.originalHtml = cached;
+      bState.sourceUrl = url;
+      iframe.removeAttribute("src");
+      iframe.setAttribute("data-builder-url", url);
+      iframe.srcdoc = buildBuilderInjectedHtml(cached, baseUrl, TOKEN);
+      return;
+    }
+    const seq = ++fetchSeq;
+    fetch(url, { credentials: "same-origin" })
+      .then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.text();
+      })
+      .then(function (rawHtml) {
+        builderHtmlCache.set(url, rawHtml);
+        if (seq !== fetchSeq || !bState.active) return;
+        bState.originalHtml = rawHtml;
+        bState.sourceUrl = url;
+        const curIframe = document.getElementById("previewIframe");
+        if (!curIframe) return;
+        curIframe.removeAttribute("src");
+        curIframe.setAttribute("data-builder-url", url);
+        curIframe.srcdoc = buildBuilderInjectedHtml(rawHtml, baseUrl, TOKEN);
+      })
+      .catch(function () {
+        if (hostApi) hostApi.toast("Не удалось загрузить страницу в конструктор", "error");
+      });
+  }
+
+  function resetAllChanges() {
+    bState.changes = [];
+    bState.selected = null;
+    bState.generatedPage = null;
+    bState.blockHints = [];
+    bState.dismissedHintIds.clear();
+    bState.undoCount = 0;
+    const iframe = document.getElementById("previewIframe");
+    if (iframe) iframe.removeAttribute("data-builder-url");
+    if (bState.sourceUrl) loadIframeForBuilder(bState.sourceUrl);
+    if (hostApi) hostApi.toast("Все изменения сброшены", "info");
+    renderPanel();
+  }
+
+  function renderPanel() {
+    const root = document.getElementById("builderPanelRoot");
+    if (!root) return;
+    if (!bState.active) {
+      root.innerHTML = "";
+      return;
+    }
+
+    const sel = bState.selected;
+    const selColorHex = sel ? rgbToHex(sel.color) : "#0f172a";
+    const selBgHex = sel ? rgbToHex(sel.bgColor) : "#ffffff";
+
+    const hintsHtml = bState.hintsLoading
+      ? '<div class="builder-muted">Проверяю страницу...</div>'
+      : bState.hints.length
+        ? bState.hints.map(function (h) {
+            return (
+              '<div class="builder-hint-row" data-hint-id="' + esc(h.id) + '">' +
+                '<div class="builder-hint-title">' + esc(h.title) + '</div>' +
+                (h.reason ? '<div class="builder-hint-reason">' + esc(h.reason) + '</div>' : '') +
+                '<div class="builder-hint-actions">' +
+                  '<button type="button" class="btn btn-primary btn-xs" data-apply-hint="' + esc(h.id) + '">Применить</button>' +
+                  '<button type="button" class="btn btn-outline btn-xs" data-dismiss-hint="' + esc(h.id) + '">Скрыть</button>' +
+                '</div>' +
+              '</div>'
+            );
+          }).join("")
+        : '<div class="builder-muted">Замечаний нет, страница выглядит аккуратно.</div>';
+
+    let tabBody = "";
+
+    if (bState.tab === "block") {
+      tabBody =
+        '<div class="builder-section">' +
+        (sel
+          ? '<div class="builder-sel-meta">Выбран блок: <code>' + esc(sel.tag) + '</code> · <span title="' + esc(sel.selector) + '">' + esc(sel.selector.slice(0, 40)) + '</span></div>' +
+            '<label class="builder-label" for="bdTextInput">Текст блока</label>' +
+            '<textarea id="bdTextInput" class="builder-textarea" rows="3">' + esc(sel.text) + '</textarea>' +
+            '<div class="builder-row-actions">' +
+              '<button type="button" class="btn btn-primary btn-xs" id="btnBdApplyText">Применить текст</button>' +
+              '<button type="button" class="btn btn-outline btn-xs" id="btnBdMoveUp"' + (sel.canMoveUp ? '' : ' disabled') + '>Выше</button>' +
+              '<button type="button" class="btn btn-outline btn-xs" id="btnBdMoveDown"' + (sel.canMoveDown ? '' : ' disabled') + '>Ниже</button>' +
+              '<button type="button" class="btn btn-outline btn-xs" id="btnBdDuplicate">Дубль</button>' +
+              '<button type="button" class="btn btn-danger-outline btn-xs" id="btnBdDelete">Удалить</button>' +
+            '</div>' +
+            '<div class="builder-colors-row">' +
+              '<label class="builder-color-field"><span>Цвет текста</span><input type="color" id="bdColorInput" value="' + esc(selColorHex) + '" /></label>' +
+              '<label class="builder-color-field"><span>Цвет фона</span><input type="color" id="bdBgInput" value="' + esc(selBgHex) + '" /></label>' +
+            '</div>' +
+            '<div class="builder-label">Размер шрифта</div>' +
+            '<div class="builder-row-actions">' +
+              '<button type="button" class="btn btn-outline btn-xs" data-bd-size="13px">Мелкий</button>' +
+              '<button type="button" class="btn btn-outline btn-xs" data-bd-size="16px">Обычный</button>' +
+              '<button type="button" class="btn btn-outline btn-xs" data-bd-size="20px">Крупный</button>' +
+              '<button type="button" class="btn btn-outline btn-xs" data-bd-size="28px">Заголовок</button>' +
+            '</div>' +
+            '<div class="builder-label" style="margin-top:10px;">Подсказки для этого блока</div>' +
+            '<div class="builder-row-actions">' +
+              '<button type="button" class="btn btn-outline btn-xs" data-bd-block-hint="improve_text">Предложи текст лучше</button>' +
+              '<button type="button" class="btn btn-outline btn-xs" data-bd-block-hint="make_noticeable">Сделай заметнее</button>' +
+              '<button type="button" class="btn btn-outline btn-xs" data-bd-block-hint="fix_errors">Исправь ошибки</button>' +
+            '</div>' +
+            (bState.blockHintsLoading ? '<div class="builder-muted" style="margin-top:6px;">Проверяю блок...</div>' : '') +
+            (bState.blockHintsAiLoading
+              ? '<div class="builder-ai-status"><span class="spinner sm"></span><span>ИИ думает…</span><button type="button" class="btn btn-outline btn-xs" id="btnCancelBlockHints">Отмена</button></div>'
+              : '') +
+            (bState.blockHints.length
+              ? '<div class="builder-block-hints">' +
+                  (bState.blockHintsNote ? '<div class="builder-note">' + esc(bState.blockHintsNote) + '</div>' : '') +
+                  bState.blockHints.map(function (bh) {
+                    return (
+                      '<div class="builder-hint-row">' +
+                        '<div class="builder-hint-title">' + esc(bh.title) + '</div>' +
+                        (bh.reason ? '<div class="builder-hint-reason">' + esc(bh.reason) + '</div>' : '') +
+                        '<div class="builder-hint-actions">' +
+                          '<button type="button" class="btn btn-primary btn-xs" data-apply-bhint="' + esc(bh.id) + '">Применить</button>' +
+                          '<button type="button" class="btn btn-outline btn-xs" data-dismiss-bhint="' + esc(bh.id) + '">Скрыть</button>' +
+                        '</div>' +
+                      '</div>'
+                    );
+                  }).join("") +
+                '</div>'
+              : '')
+          : '<div class="builder-empty-sel">Кликните по любому элементу в превью ' + (window.innerWidth <= 900 ? 'выше' : 'слева') + ', чтобы изменить текст, цвета, размер или порядок блока.</div>') +
+        '</div>' +
+        '<div class="builder-section builder-divider">' +
+          '<div class="builder-label">Добавить блок на страницу</div>' +
+          '<div class="builder-add-list">' +
+            '<button type="button" class="btn btn-outline btn-xs" data-bd-add="heading">+ Заголовок</button>' +
+            '<button type="button" class="btn btn-outline btn-xs" data-bd-add="text">+ Абзац</button>' +
+            '<button type="button" class="btn btn-outline btn-xs" data-bd-add="button">+ Кнопка</button>' +
+            '<button type="button" class="btn btn-outline btn-xs" data-bd-add="image">+ Карточка с фото</button>' +
+            '<button type="button" class="btn btn-outline btn-xs" data-bd-add="form">+ Форма записи</button>' +
+            '<button type="button" class="btn btn-outline btn-xs" data-bd-add="footer">+ Контакты</button>' +
+          '</div>' +
+        '</div>';
+    } else if (bState.tab === "ai") {
+      tabBody =
+        '<div class="builder-section">' +
+          '<label class="builder-label" for="bdAiDesc">Опишите нужный сайт своими словами</label>' +
+          '<textarea id="bdAiDesc" class="builder-textarea" rows="4" placeholder="Например: лендинг курса программирования для школьников, запись, цены, контакты">' + esc(bState.aiDesc) + '</textarea>' +
+          '<div class="builder-row-actions" style="margin-top:8px;">' +
+            '<button type="button" class="btn btn-primary btn-sm" id="btnBdGenerate"' + (bState.aiLoading ? ' disabled' : '') + '>' + (bState.aiLoading ? 'ИИ думает…' : 'Собрать страницу') + '</button>' +
+            (bState.aiLoading ? '<button type="button" class="btn btn-outline btn-sm" id="btnCancelGen">Отмена</button>' : '') +
+          '</div>' +
+          '<div class="builder-examples-row">' +
+            '<span>Примеры:</span>' +
+            '<button type="button" class="builder-link-btn" data-bd-sample="лендинг курса программирования для школьников, запись, цены, контакты">Курс для школьников</button>' +
+            '<button type="button" class="builder-link-btn" data-bd-sample="уютная кофейня у дома, меню, цены, бронь столика, контакты">Кофейня</button>' +
+          '</div>' +
+          (bState.aiNote ? '<div class="builder-note" style="margin-top:8px;">' + esc(bState.aiNote) + '</div>' : '') +
+        '</div>';
+    } else {
+      tabBody =
+        '<div class="builder-section">' +
+          '<div class="builder-chat-log" id="bdChatLog">' +
+            (bState.chatMessages.length === 0
+              ? '<div class="builder-muted">Задайте вопрос о странице. Например: «как добавить форму записи?» или «как сделать кнопку заметнее?»</div>'
+              : bState.chatMessages.map(function (m, idx) {
+                  return (
+                    '<div class="builder-chat-msg ' + (m.role === "user" ? "user" : "bot") + '">' +
+                      '<div class="builder-chat-text">' + esc(m.text) + '</div>' +
+                      (m.note ? '<div class="builder-note">' + esc(m.note) + '</div>' : '') +
+                      (m.proposed_change
+                        ? '<div class="builder-hint-actions" style="margin-top:6px;">' +
+                            '<button type="button" class="btn btn-primary btn-xs" data-apply-chat="' + idx + '"' + (m.applied ? ' disabled' : '') + '>' +
+                              (m.applied ? 'Применено' : 'Применить: ' + esc(m.proposed_change.label)) +
+                            '</button>' +
+                          '</div>'
+                        : '') +
+                    '</div>'
+                  );
+                }).join("")) +
+            (bState.chatLoading
+              ? '<div class="builder-ai-status"><span class="spinner sm"></span><span>ИИ думает…</span><button type="button" class="btn btn-outline btn-xs" id="btnCancelChat">Отмена</button></div>'
+              : '') +
+          '</div>' +
+          '<form class="builder-chat-form" id="bdChatForm">' +
+            '<input type="text" id="bdChatInput" value="' + esc(bState.chatInput) + '" placeholder="Спросите: как добавить форму записи?" />' +
+            (window.NMVoice ? window.NMVoice.renderButtonHtml("btnBdMic", "Голосовой ввод вопроса") : '') +
+            '<button type="submit" class="btn btn-primary btn-xs"' + (bState.chatLoading ? ' disabled' : '') + '>Спросить</button>' +
+          '</form>' +
+        '</div>';
+    }
+
+    const diffHtml = bState.showDiff && bState.changes.length
+      ? '<div class="builder-diff-list">' +
+          bState.changes.map(function (c, i) {
+            return '<div class="builder-diff-row">' + (i + 1) + '. <code>' + esc(c.selector.slice(0, 26)) + '</code>: ' + esc(c.summary) + '</div>';
+          }).join("") +
+        '</div>'
+      : '';
+
+    root.innerHTML =
+      '<div class="builder-head">' +
+        '<div class="builder-title">Конструктор</div>' +
+        '<div class="builder-head-actions">' +
+          '<button type="button" class="btn btn-outline btn-xs" id="btnBdUndo"' + (bState.undoCount > 0 ? '' : ' disabled') + '>Отменить</button>' +
+          '<button type="button" class="btn btn-outline btn-xs" id="btnBdReset"' + (bState.changes.length > 0 || bState.generatedPage ? '' : ' disabled') + '>Сбросить</button>' +
+          '<button type="button" class="btn btn-outline btn-xs" id="btnBdDraft">Черновик</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="builder-hints-box">' +
+        '<div class="builder-hints-head">' +
+          '<div class="builder-hints-title">Что можно улучшить (' + bState.hints.length + ')</div>' +
+          '<button type="button" class="builder-link-btn" id="btnBdRefreshHints">Проверить ещё раз</button>' +
+        '</div>' +
+        (bState.hintsNote ? '<div class="builder-note">' + esc(bState.hintsNote) + '</div>' : '') +
+        (bState.hintsAiLoading
+          ? '<div class="builder-ai-status"><span class="spinner sm"></span><span>ИИ думает…</span><button type="button" class="btn btn-outline btn-xs" id="btnCancelHints">Отмена</button></div>'
+          : '') +
+        '<div class="builder-hints-list">' + hintsHtml + '</div>' +
+      '</div>' +
+      (bState.savedDraft && !bState.draftNoticeDismissed
+        ? '<div class="builder-draft-banner">' +
+          '<div class="builder-draft-info">Найден черновик (' + esc(String(bState.savedDraft.updated_at || "").slice(0, 16)) + ')</div>' +
+          '<div class="builder-draft-actions">' +
+          '<button type="button" class="btn btn-blue btn-xs" id="btnRestoreDraft">Восстановить</button>' +
+          '<button type="button" class="btn btn-ghost btn-xs" id="btnClearDraft">Удалить</button>' +
+          '</div></div>'
+        : '') +
+      '<div class="builder-tabs" role="tablist">' +
+        '<button type="button" class="builder-tab ' + (bState.tab === "block" ? "active" : "") + '" data-bd-tab="block">Блок</button>' +
+        '<button type="button" class="builder-tab ' + (bState.tab === "ai" ? "active" : "") + '" data-bd-tab="ai">Собрать с ИИ</button>' +
+        '<button type="button" class="builder-tab ' + (bState.tab === "ask" ? "active" : "") + '" data-bd-tab="ask">Спросить ИИ</button>' +
+      '</div>' +
+      '<div class="builder-body">' + tabBody + '</div>' +
+      '<div class="builder-foot">' +
+        '<div class="builder-foot-meta">' +
+          '<button type="button" class="builder-link-btn" id="btnBdToggleDiff">Изменений: ' + bState.changes.length + '</button>' +
+        '</div>' +
+        diffHtml +
+        '<button type="button" class="btn btn-green btn-sm builder-send-btn" id="btnBdSendTask"' + (bState.changes.length ? '' : ' disabled') + '>Отправить как задачу</button>' +
+      '</div>';
+
+    bindPanelEvents(root);
+  }
+
+  function bindPanelEvents(root) {
+    const btnUndo = root.querySelector("#btnBdUndo");
+    if (btnUndo) btnUndo.onclick = function () {
+      if (bState.changes.length) bState.changes.pop();
+      postToIframe({ type: "nm-builder:undo" });
+    };
+
+    const btnReset = root.querySelector("#btnBdReset");
+    if (btnReset) btnReset.onclick = function () { resetAllChanges(); };
+
+    const btnDraft = root.querySelector("#btnBdDraft");
+    if (btnDraft) btnDraft.onclick = function () { saveDraft(); };
+    const btnRestore = root.querySelector("#btnRestoreDraft");
+    if (btnRestore) btnRestore.onclick = function () { restoreSavedDraft(); };
+    const btnClear = root.querySelector("#btnClearDraft");
+    if (btnClear) btnClear.onclick = function () { clearSavedDraft(); };
+
+    const btnRefresh = root.querySelector("#btnBdRefreshHints");
+    if (btnRefresh) btnRefresh.onclick = function () {
+      bState.dismissedHintIds.clear();
+      postToIframe({ type: "nm-builder:get-summary" });
+      fetchProactiveHints();
+    };
+
+    root.querySelectorAll("[data-bd-tab]").forEach(function (btn) {
+      btn.onclick = function () {
+        bState.tab = btn.getAttribute("data-bd-tab");
+        renderPanel();
+      };
+    });
+
+    root.querySelectorAll("[data-apply-hint]").forEach(function (btn) {
+      btn.onclick = function () {
+        const id = btn.getAttribute("data-apply-hint");
+        const found = bState.hints.find(function (h) { return h.id === id; });
+        if (found) applySuggestion(found);
+      };
+    });
+
+    root.querySelectorAll("[data-dismiss-hint]").forEach(function (btn) {
+      btn.onclick = function () {
+        const id = btn.getAttribute("data-dismiss-hint");
+        bState.dismissedHintIds.add(id);
+        bState.hints = bState.hints.filter(function (h) { return h.id !== id; });
+        renderPanel();
+      };
+    });
+
+    root.querySelectorAll("[data-apply-bhint]").forEach(function (btn) {
+      btn.onclick = function () {
+        const id = btn.getAttribute("data-apply-bhint");
+        const found = bState.blockHints.find(function (h) { return h.id === id; });
+        if (found) applySuggestion(found);
+      };
+    });
+
+    root.querySelectorAll("[data-dismiss-bhint]").forEach(function (btn) {
+      btn.onclick = function () {
+        const id = btn.getAttribute("data-dismiss-bhint");
+        bState.blockHints = bState.blockHints.filter(function (h) { return h.id !== id; });
+        renderPanel();
+      };
+    });
+
+    const txt = root.querySelector("#bdTextInput");
+    const btnApplyText = root.querySelector("#btnBdApplyText");
+    if (btnApplyText && txt && bState.selected) {
+      btnApplyText.onclick = function () {
+        const newVal = txt.value;
+        recordChange(bState.selected.selector, "text", "Изменён текст", bState.selected.text, newVal);
+        postToIframe({ type: "nm-builder:set-text", selector: bState.selected.selector, text: newVal });
+      };
+    }
+
+    const colInp = root.querySelector("#bdColorInput");
+    if (colInp && bState.selected) {
+      colInp.onchange = function () {
+        recordChange(bState.selected.selector, "style", "Цвет текста -> " + colInp.value, bState.selected.color, colInp.value);
+        postToIframe({ type: "nm-builder:set-style", selector: bState.selected.selector, style: { color: colInp.value } });
+      };
+    }
+
+    const bgInp = root.querySelector("#bdBgInput");
+    if (bgInp && bState.selected) {
+      bgInp.onchange = function () {
+        recordChange(bState.selected.selector, "style", "Цвет фона -> " + bgInp.value, bState.selected.bgColor, bgInp.value);
+        postToIframe({ type: "nm-builder:set-style", selector: bState.selected.selector, style: { backgroundColor: bgInp.value } });
+      };
+    }
+
+    root.querySelectorAll("[data-bd-size]").forEach(function (btn) {
+      btn.onclick = function () {
+        if (!bState.selected) return;
+        const fs = btn.getAttribute("data-bd-size");
+        recordChange(bState.selected.selector, "style", "Размер шрифта -> " + fs, bState.selected.fontSize, fs);
+        postToIframe({ type: "nm-builder:set-style", selector: bState.selected.selector, style: { fontSize: fs } });
+      };
+    });
+
+    const btnUp = root.querySelector("#btnBdMoveUp");
+    if (btnUp && bState.selected) {
+      btnUp.onclick = function () {
+        recordChange(bState.selected.selector, "move", "Блок перемещён выше", "", "");
+        postToIframe({ type: "nm-builder:move", selector: bState.selected.selector, dir: "up" });
+      };
+    }
+
+    const btnDown = root.querySelector("#btnBdMoveDown");
+    if (btnDown && bState.selected) {
+      btnDown.onclick = function () {
+        recordChange(bState.selected.selector, "move", "Блок перемещён ниже", "", "");
+        postToIframe({ type: "nm-builder:move", selector: bState.selected.selector, dir: "down" });
+      };
+    }
+
+    const btnDup = root.querySelector("#btnBdDuplicate");
+    if (btnDup && bState.selected) {
+      btnDup.onclick = function () {
+        recordChange(bState.selected.selector, "duplicate", "Блок продублирован", "", "");
+        postToIframe({ type: "nm-builder:duplicate", selector: bState.selected.selector });
+      };
+    }
+
+    const btnDel = root.querySelector("#btnBdDelete");
+    if (btnDel && bState.selected) {
+      btnDel.onclick = function () {
+        recordChange(bState.selected.selector, "delete", "Блок удалён", bState.selected.text, "");
+        postToIframe({ type: "nm-builder:delete", selector: bState.selected.selector });
+      };
+    }
+
+    root.querySelectorAll("[data-bd-block-hint]").forEach(function (btn) {
+      btn.onclick = function () { fetchBlockHints(btn.getAttribute("data-bd-block-hint")); };
+    });
+
+    const addTemplates = {
+      heading: { type: "heading", text: "Новый заголовок раздела", color: "#0f172a", bg_color: "#ffffff" },
+      text: { type: "text", text: "Короткий абзац с описанием. Кликните, чтобы отредактировать.", color: "#334155", bg_color: "#ffffff" },
+      button: { type: "button", text: "Оставить заявку", color: "#ffffff", bg_color: "#0b67f5" },
+      image: { type: "image", caption: "Фотография или схема", alt: "Иллюстрация раздела", color: "#334155", bg_color: "#f8fafc" },
+      form: { type: "form", title: "Запись на занятие", fields: ["Ваше имя", "Телефон или Telegram"], button_text: "Записаться", color: "#0f172a", bg_color: "#f8fafc" },
+      footer: { type: "footer", text: "Контакты: +7 (3822) 55-12-34 · info@example.ru · 2026", color: "#475569", bg_color: "#f1f5f9" },
+    };
+
+    root.querySelectorAll("[data-bd-add]").forEach(function (btn) {
+      btn.onclick = function () {
+        const t = btn.getAttribute("data-bd-add");
+        const tpl = addTemplates[t];
+        if (!tpl) return;
+        recordChange("body", "add", "Добавлен блок: " + t, "", tpl.text || tpl.title || tpl.caption || t);
+        postToIframe({ type: "nm-builder:add-block", block: tpl });
+      };
+    });
+
+    const aiDesc = root.querySelector("#bdAiDesc");
+    if (aiDesc) aiDesc.oninput = function () { bState.aiDesc = aiDesc.value; };
+    const btnGen = root.querySelector("#btnBdGenerate");
+    if (btnGen) btnGen.onclick = function () { handleGeneratePage(); };
+    root.querySelectorAll("[data-bd-sample]").forEach(function (btn) {
+      btn.onclick = function () {
+        bState.aiDesc = btn.getAttribute("data-bd-sample") || "";
+        renderPanel();
+      };
+    });
+
+    const chatInp = root.querySelector("#bdChatInput");
+    if (chatInp) chatInp.oninput = function () { bState.chatInput = chatInp.value; };
+    const chatForm = root.querySelector("#bdChatForm");
+    if (chatForm) {
+      chatForm.onsubmit = function (e) {
+        e.preventDefault();
+        handleAskAi();
+      };
+    }
+    root.querySelectorAll("[data-apply-chat]").forEach(function (btn) {
+      btn.onclick = function () {
+        const idx = parseInt(btn.getAttribute("data-apply-chat"), 10);
+        const msg = bState.chatMessages[idx];
+        if (!msg || !msg.proposed_change || msg.applied) return;
+        const pc = msg.proposed_change;
+        applySuggestion({
+          id: "chat-" + idx,
+          title: pc.label,
+          selector: pc.selector,
+          action: pc.action,
+          value: pc.value,
+        });
+        msg.applied = true;
+        renderPanel();
+      };
+    });
+
+    const btnDiff = root.querySelector("#btnBdToggleDiff");
+    if (btnDiff) btnDiff.onclick = function () {
+      bState.showDiff = !bState.showDiff;
+      renderPanel();
+    };
+
+    const btnCancelHints = root.querySelector("#btnCancelHints");
+    if (btnCancelHints) btnCancelHints.onclick = function () { hintsAbort = abortIf(hintsAbort); };
+    const btnCancelBlockHints = root.querySelector("#btnCancelBlockHints");
+    if (btnCancelBlockHints) btnCancelBlockHints.onclick = function () { blockHintsAbort = abortIf(blockHintsAbort); };
+    const btnCancelGen = root.querySelector("#btnCancelGen");
+    if (btnCancelGen) btnCancelGen.onclick = function () { genAbort = abortIf(genAbort); };
+    const btnCancelChat = root.querySelector("#btnCancelChat");
+    if (btnCancelChat) btnCancelChat.onclick = function () { chatAbort = abortIf(chatAbort); };
+
+    const btnBdMic = root.querySelector("#btnBdMic");
+    if (btnBdMic && chatInp && window.NMVoice) {
+      window.NMVoice.attach(btnBdMic, chatInp, function (val) { bState.chatInput = val; });
+    }
+
+    const btnSend = root.querySelector("#btnBdSendTask");
+    if (btnSend) btnSend.onclick = function () { handleSendAsTask(); };
+  }
+
+  window.addEventListener("message", function (e) {
+    const iframe = document.getElementById("previewIframe");
+    if (!iframe || e.source !== iframe.contentWindow) return;
+    const data = e.data;
+    if (!data || data.token !== TOKEN) return;
+
+    if (data.type === "nm-builder:ready") {
+      bState.blocksSummary = data.blocks || [];
+      bState.undoCount = data.undoCount || 0;
+      renderPanel();
+      scheduleProactiveHints();
+    } else if (data.type === "nm-builder:summary") {
+      bState.blocksSummary = data.blocks || [];
+      bState.undoCount = data.undoCount || 0;
+      renderPanel();
+    } else if (data.type === "nm-builder:select") {
+      bState.selected = data.element || null;
+      bState.blockHints = [];
+      bState.tab = "block";
+      renderPanel();
+    } else if (data.type === "nm-builder:mutated") {
+      bState.selected = data.element || null;
+      bState.blocksSummary = data.blocks || [];
+      bState.undoCount = data.undoCount || 0;
+      renderPanel();
+      scheduleProactiveHints();
+    } else if (data.type === "nm-builder:escape") {
+      if (hostApi && typeof hostApi.onExit === "function") {
+        hostApi.onExit();
+      }
+    }
+  });
+
+  window.NMBuilder = {
+    init: function (apiObj) {
+      hostApi = apiObj;
+    },
+    sync: function (opts) {
+      const wasActive = bState.active;
+      bState.active = !!(opts && opts.active);
+      bState.siteId = (opts && opts.siteId) || 1;
+      bState.pageFile = (opts && opts.pageFile) || "index.html";
+      if (!bState.active) {
+        if (wasActive) {
+          const iframe = document.getElementById("previewIframe");
+          if (iframe) iframe.removeAttribute("data-builder-url");
+        }
+        renderPanel();
+        return;
+      }
+      const pageChanged = !wasActive;
+      renderPanel();
+      if (pageChanged) {
+        bState.savedDraft = null;
+        bState.draftNoticeDismissed = false;
+        loadSavedDraft();
+      }
+      if (opts && opts.iframeUrl) {
+        loadIframeForBuilder(opts.iframeUrl);
+      }
+    },
+    isActive: function () {
+      return bState.active;
+    },
+  };
+})();
