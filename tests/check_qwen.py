@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from backend.ollama_agent import AgentError, apply_edits, edit_site, plan  # noqa: E402
+from backend.site_reference import ReferenceText, public_address  # noqa: E402
 
 
 def checked(condition, detail):
@@ -40,6 +41,15 @@ def contract_checks(workspace):
         except AgentError:
             continue
         raise AssertionError("Invalid edit was accepted")
+    for address in ("127.0.0.1", "192.168.10.1", "169.254.169.254", "224.0.0.1"):
+        try:
+            public_address(address)
+        except ValueError:
+            continue
+        raise AssertionError("Non-public reference accepted")
+    page = ReferenceText()
+    page.feed("<h1>Title</h1><template><h2>Hidden</h2></template><h2>Section</h2>")
+    checked(page.fragments == ["h1: Title", "h2: Section"], "Reference must retain only visible headings")
 
 
 def timed(function, label):
