@@ -1,9 +1,11 @@
+import html
 import os
+import re
 import shutil
 import stat
 import subprocess
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .sandbox import (
     ALLOWED_FILES,
@@ -17,6 +19,71 @@ from .sandbox import (
     validate_filename,
 )
 
+# Строгие правила для имён веток и хэшей коммитов (защита от инъекции флагов git)
+_BRANCH_RE = re.compile(r"^[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,99}$")
+_COMMIT_HASH_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
+
+# Таблица транслитерации кириллицы для читаемых имён веток
+_CYR_TO_LAT = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+    "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "h", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sch", "ъ": "",
+    "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+}
+
+
+class GitOpError(RuntimeError):
+    """Базовая ошибка git-операций с HTTP-статусом и понятным русским текстом."""
+    def __init__(self, message: str, status: int = 400, conflicts: Optional[List[str]] = None):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+        self.conflicts = conflicts or []
+
+
+def transliterate_cyrillic(text: str) -> str:
+    out = []
+    for ch in str(text or ""):
+        low = ch.lower()
+        if low in _CYR_TO_LAT:
+            out.append(_CYR_TO_LAT[low])
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def validate_branch_name(branch_name: str) -> str:
+    cleaned = str(branch_name or "").strip()
+    if not cleaned:
+        raise GitOpError("Укажите название ветки.", status=400)
+    if (
+        cleaned.startswith("-")
+        or cleaned.startswith("/")
+        or cleaned.endswith("/")
+        or cleaned.endswith(".lock")
+        or ".." in cleaned
+        or "//" in cleaned
+        or "@{" in cleaned
+        or not _BRANCH_RE.match(cleaned)
+    ):
+        raise GitOpError(
+            "Недопустимое название ветки. Используйте латинские буквы, цифры, дефис, подчёркивание или «/».",
+            status=400,
+        )
+    return cleaned
+
+
+def validate_commit_hash(commit_hash: str, allow_head: bool = False) -> str:
+    cleaned = str(commit_hash or "").strip()
+    if not cleaned:
+        raise GitOpError("Укажите хэш версии (коммита).", status=400)
+    if allow_head and cleaned == "HEAD":
+        return "HEAD"
+    if cleaned.startswith("-") or not _COMMIT_HASH_RE.match(cleaned):
+        raise GitOpError("Некорректный хэш версии. Ожидается короткий или полный hex-хэш коммита.", status=400)
+    return cleaned
+
 
 def _on_rm_error(func, path, exc_info):
     os.chmod(path, stat.S_IWRITE)
@@ -24,14 +91,39 @@ def _on_rm_error(func, path, exc_info):
 
 
 def _run_git(args: List[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(cwd),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    try:
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except FileNotFoundError:
+        raise GitOpError(
+            "Git не установлен на сервере. Операции с версиями временно недоступны.",
+            status=503,
+        )
+
+
+def _branch_exists(ws: Path, branch_name: str) -> bool:
+    res = _run_git(["show-ref", "--verify", "--quiet", f"refs/heads/{branch_name}"], ws)
+    return res.returncode == 0
+
+
+def _commit_exists(ws: Path, commit_hash: str) -> bool:
+    res = _run_git(["cat-file", "-e", f"{commit_hash}^{{commit}}"], ws)
+    return res.returncode == 0
+
+
+def _ensure_clean_worktree(ws: Path) -> None:
+    st = _run_git(["status", "--porcelain"], ws)
+    if st.returncode == 0 and (st.stdout or "").strip():
+        raise GitOpError(
+            "В рабочей папке сайта есть несохранённые изменения. Сначала сохраните или отмените их.",
+            status=409,
+        )
 
 
 def ensure_workspace_initialized(site_slug: str = PRIMARY_SITE_SLUG) -> None:
@@ -54,8 +146,8 @@ def ensure_workspace_initialized(site_slug: str = PRIMARY_SITE_SLUG) -> None:
         _run_git(["init", "-b", "main"], ws)
         _run_git(["config", "user.name", "Notamedia AI Guard"], ws)
         _run_git(["config", "user.email", "agent@open-city.local"], ws)
-        _run_git(["add", "."], ws)
-        _run_git(["commit", "-m", f"Initial site ({site_slug})"], ws)
+        _run_git(["add", "--", "."], ws)
+        _run_git(["commit", "-m", f"Исходная версия сайта ({site_slug})"], ws)
 
 
 def create_starter_site_files(site_slug: str, name: str, domain: str) -> None:
@@ -64,17 +156,20 @@ def create_starter_site_files(site_slug: str, name: str, domain: str) -> None:
     orig.mkdir(parents=True, exist_ok=True)
     ws.mkdir(parents=True, exist_ok=True)
 
+    safe_name = html.escape(str(name or "").strip(), quote=True)
+    safe_domain = html.escape(str(domain or "").strip(), quote=True)
+
     index_html = f"""<!doctype html>
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{name}</title>
+  <title>{safe_name}</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <header>
-    <div class="logo">{name}</div>
+    <div class="logo">{safe_name}</div>
     <nav>
       <a href="#services">Услуги</a>
       <a href="#about">О проекте</a>
@@ -83,8 +178,8 @@ def create_starter_site_files(site_slug: str, name: str, domain: str) -> None:
   </header>
   <main>
     <section class="hero">
-      <h1>Добро пожаловать на сайт «{name}»</h1>
-      <p>Подключённый проект ({domain}). Любые правки вносятся через песочницу под контролем человека.</p>
+      <h1>Добро пожаловать на сайт «{safe_name}»</h1>
+      <p>Подключённый проект ({safe_domain}). Любые правки вносятся через песочницу под контролем человека.</p>
       <a class="button" href="#contacts">Оставить заявку</a>
     </section>
     <section id="services" class="cards">
@@ -98,7 +193,7 @@ def create_starter_site_files(site_slug: str, name: str, domain: str) -> None:
       </div>
     </section>
   </main>
-  <footer>© 2026 {name} · {domain}</footer>
+  <footer>© 2026 {safe_name} · {safe_domain}</footer>
 </body>
 </html>
 """
@@ -177,11 +272,11 @@ def commit_accepted_change(
         fpath.write_text(content, encoding="utf-8")
         written.append(fname)
 
-    _run_git(["add", *written], ws)
+    _run_git(["add", "--", *written], ws)
     msg = f"[Task #{task_id}] {title}".strip()
     res = _run_git(["commit", "-m", msg], ws)
     if res.returncode != 0 and "nothing to commit" not in (res.stdout + res.stderr).lower():
-        raise RuntimeError(f"Ошибка git commit: {res.stderr or res.stdout}")
+        raise GitOpError("Не удалось сохранить коммит в git.", status=500)
 
     rev = _run_git(["rev-parse", "--short", "HEAD"], ws)
     commit_hash = rev.stdout.strip() or "HEAD"
@@ -197,20 +292,35 @@ def rollback_task_change(
 ) -> str:
     ensure_workspace_initialized(site_slug)
     ws = get_site_workspace_dir(site_slug)
+    _ensure_clean_worktree(ws)
+
     if commit_hash:
-        rev_res = _run_git(["revert", "--no-edit", commit_hash], ws)
+        clean_hash = validate_commit_hash(commit_hash)
+        if not _commit_exists(ws, clean_hash):
+            raise GitOpError(f"Коммит {clean_hash} не найден в истории версий.", status=404)
+        rev_res = _run_git(["revert", "--no-edit", clean_hash], ws)
         if rev_res.returncode == 0:
             rev = _run_git(["rev-parse", "--short", "HEAD"], ws)
             return rev.stdout.strip()
+        # Откат конфликтует с более новыми правками: отменяем revert и НЕ затираем историю
+        diff_u = _run_git(["diff", "--name-only", "--diff-filter=U"], ws)
+        conflicts = [line.strip() for line in (diff_u.stdout or "").splitlines() if line.strip()]
         _run_git(["revert", "--abort"], ws)
+        raise GitOpError(
+            "Невозможно безопасно откатить правку: поверх неё есть более новые изменения в тех же местах. "
+            "Откройте «Версии» и явно выберите нужную версию.",
+            status=409,
+            conflicts=conflicts,
+        )
 
+    # Фолбэк только если коммита вообще не было
     written: List[str] = []
     for raw_name, content in (before_snapshot or {}).items():
         fname = validate_filename(raw_name, site_slug)
         (ws / fname).write_text(content, encoding="utf-8")
         written.append(fname)
     if written:
-        _run_git(["add", *written], ws)
+        _run_git(["add", "--", *written], ws)
         _run_git(["commit", "-m", f"[Rollback Task #{task_id}] {title}"], ws)
     rev = _run_git(["rev-parse", "--short", "HEAD"], ws)
     return rev.stdout.strip()
@@ -309,14 +419,19 @@ def get_version_tree(site_slug: str = PRIMARY_SITE_SLUG, limit: int = 30) -> dic
 
 def create_fork_branch(
     site_slug: str, fork_name: str, base_ref: str = "HEAD"
-) -> dict:
-    """Создаёт новую ветку-форк от основной версии или указанного коммита."""
+) -> Tuple[dict, str]:
+    """Создаёт новую ветку-форк от основной версии или указанного коммита. Возвращает (tree, created_branch)."""
     ensure_workspace_initialized(site_slug)
     ws = get_site_workspace_dir(site_slug)
-    import re as _re
+    _ensure_clean_worktree(ws)
 
-    safe = _re.sub(r"[^a-zA-Z0-9_\-]+", "-", fork_name.strip()).strip("-") or "experiment"
+    raw_name = str(fork_name or "").strip()
+    translit = transliterate_cyrillic(raw_name)
+    safe = re.sub(r"[^a-zA-Z0-9_\-]+", "-", translit).strip("-_") or "experiment"
+    safe = safe[:60]
     branch = safe if safe.startswith("fork/") else f"fork/{safe}"
+    branch = validate_branch_name(branch)
+
     # Уникализируем, если ветка уже существует
     existing = {b["name"] for b in get_version_tree(site_slug)["branches"]}
     candidate = branch
@@ -324,38 +439,58 @@ def create_fork_branch(
     while candidate in existing:
         candidate = f"{branch}-{n}"
         n += 1
-    ref = base_ref.strip() or "HEAD"
+
+    ref = validate_commit_hash(base_ref or "HEAD", allow_head=True)
+    if ref != "HEAD" and not _commit_exists(ws, ref):
+        raise GitOpError(f"Базовая версия {ref} не найдена.", status=404)
+
     res = _run_git(["checkout", "-b", candidate, ref], ws)
     if res.returncode != 0:
-        raise RuntimeError(f"Не удалось создать форк: {res.stderr or res.stdout}")
-    return get_version_tree(site_slug)
+        raise GitOpError("Не удалось создать ветку-форк. Проверьте базовую версию.", status=400)
+    return get_version_tree(site_slug), candidate
 
 
 def switch_branch(site_slug: str, branch_name: str) -> dict:
     ensure_workspace_initialized(site_slug)
     ws = get_site_workspace_dir(site_slug)
-    res = _run_git(["checkout", branch_name.strip()], ws)
+    clean_branch = validate_branch_name(branch_name)
+    if not _branch_exists(ws, clean_branch):
+        raise GitOpError(f"Ветка «{clean_branch}» не найдена.", status=404)
+    _ensure_clean_worktree(ws)
+
+    res = _run_git(["checkout", clean_branch], ws)
     if res.returncode != 0:
-        raise RuntimeError(f"Не удалось переключиться на ветку {branch_name}: {res.stderr or res.stdout}")
+        raise GitOpError(f"Не удалось переключиться на ветку «{clean_branch}».", status=409)
     return get_version_tree(site_slug)
 
 
 def merge_fork_to_main(site_slug: str, fork_branch: str) -> dict:
-    """Вливает форк в основную ветку main."""
+    """Вливает форк в основную ветку main. При конфликте отменяет merge и возвращает 409 со списком файлов."""
     ensure_workspace_initialized(site_slug)
     ws = get_site_workspace_dir(site_slug)
-    if fork_branch == "main":
+    clean_branch = validate_branch_name(fork_branch)
+    if clean_branch == "main":
         return get_version_tree(site_slug)
+    if not _branch_exists(ws, clean_branch):
+        raise GitOpError(f"Ветка «{clean_branch}» не найдена.", status=404)
+    _ensure_clean_worktree(ws)
+
     sw = _run_git(["checkout", "main"], ws)
     if sw.returncode != 0:
-        raise RuntimeError(f"Не удалось перейти на main: {sw.stderr}")
-    mg = _run_git(["merge", "--no-ff", fork_branch, "-m", f"Слияние форка {fork_branch} в main"], ws)
+        raise GitOpError("Не удалось переключиться на ветку main.", status=409)
+
+    mg = _run_git(["merge", "--no-ff", clean_branch, "-m", f"Слияние форка {clean_branch} в main"], ws)
     if mg.returncode != 0:
-        # При конфликте аккуратно берём версию форка (theirs)
+        diff_u = _run_git(["diff", "--name-only", "--diff-filter=U"], ws)
+        conflicts = [line.strip() for line in (diff_u.stdout or "").splitlines() if line.strip()]
         _run_git(["merge", "--abort"], ws)
-        _run_git(["checkout", fork_branch, "--", "."], ws)
-        _run_git(["add", "."], ws)
-        _run_git(["commit", "-m", f"Применена версия из форка {fork_branch}"], ws)
+        files_part = f": {', '.join(conflicts)}" if conflicts else ""
+        raise GitOpError(
+            f"Конфликт при слиянии ветки «{clean_branch}» в main{files_part}. "
+            "Слияние отменено, чтобы не потерять правки в main.",
+            status=409,
+            conflicts=conflicts,
+        )
     return get_version_tree(site_slug)
 
 
@@ -363,10 +498,16 @@ def restore_commit_version(site_slug: str, commit_hash: str) -> dict:
     """Безопасно восстанавливает файлы сайта к состоянию любого коммита в дереве (новым коммитом)."""
     ensure_workspace_initialized(site_slug)
     ws = get_site_workspace_dir(site_slug)
-    clean_hash = commit_hash.strip()
+    clean_hash = validate_commit_hash(commit_hash)
+    if not _commit_exists(ws, clean_hash):
+        raise GitOpError(f"Версия {clean_hash} не найдена в истории.", status=404)
+    _ensure_clean_worktree(ws)
+
     chk = _run_git(["checkout", clean_hash, "--", "."], ws)
     if chk.returncode != 0:
-        raise RuntimeError(f"Не удалось восстановить версию {clean_hash}: {chk.stderr or chk.stdout}")
-    _run_git(["add", "."], ws)
-    _run_git(["commit", "-m", f"Восстановлена версия {clean_hash}"], ws)
+        raise GitOpError(f"Не удалось восстановить версию {clean_hash}.", status=400)
+    _run_git(["add", "--", "."], ws)
+    res = _run_git(["commit", "-m", f"Восстановлена версия {clean_hash}"], ws)
+    if res.returncode != 0 and "nothing to commit" not in (res.stdout + res.stderr).lower():
+        raise GitOpError("Не удалось зафиксировать восстановленную версию.", status=500)
     return get_version_tree(site_slug)
