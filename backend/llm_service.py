@@ -37,6 +37,9 @@ def load_env_config() -> Dict[str, str]:
 
 
 def _extract_json_block(text: str) -> dict:
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
+    if "</think>" in text:
+        text = text.rsplit("</think>", 1)[1]
     text = text.strip()
     candidates: List[str] = []
 
@@ -186,7 +189,7 @@ def _call_gemini_native(
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=90) as resp:
+            with urllib.request.urlopen(req, timeout=120) as resp:
                 raw = json.loads(resp.read().decode("utf-8"))
             parts = raw["candidates"][0]["content"]["parts"]
             text = "".join(p.get("text", "") for p in parts)
@@ -314,6 +317,44 @@ def _call_openai_compat(
         res = _call_gemini_native(system_prompt, user_prompt, api_key, base_url, model)
         return json.dumps(res, ensure_ascii=False) if raw_text else res
 
+    # Для локального Ollama используем /api/chat с think=False (чтобы qwen3 не тратил десятки секунд на размышления)
+    if "localhost:11434" in base_url or "127.0.0.1:11434" in base_url:
+        ollama_url = base_url.split("/v1")[0].rstrip("/") + "/api/chat"
+        ollama_body: Dict[str, Any] = {
+            "model": model,
+            "stream": False,
+            "think": False,
+            "options": {"temperature": 0.1, "num_predict": 900},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        if not raw_text:
+            ollama_body["format"] = "json"
+        req = urllib.request.Request(
+            ollama_url,
+            data=json.dumps(ollama_body, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=85) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+        except TimeoutError:
+            raise RuntimeError("ИИ (Ollama) не успел ответить за 85 сек. Нажмите «Повторить» или упростите запрос.")
+        except urllib.error.URLError as e:
+            reason_s = str(getattr(e, "reason", e)).lower()
+            if "timed out" in reason_s or "timeout" in reason_s:
+                raise RuntimeError("ИИ (Ollama) не успел ответить за 85 сек. Нажмите «Повторить» или упростите запрос.")
+            raise RuntimeError(f"Не удалось связаться с локальным Ollama: {e}")
+        except Exception as e:
+            if "timed out" in str(e).lower():
+                raise RuntimeError("ИИ (Ollama) не успел ответить за 85 сек. Нажмите «Повторить» или упростите запрос.")
+            raise RuntimeError(f"Ошибка локального Ollama: {e}")
+        content = (raw.get("message") or {}).get("content") or ""
+        return content if raw_text else _extract_json_block(content)
+
     url = base_url.rstrip("/") + "/chat/completions"
     body = {
         "model": model,
@@ -323,6 +364,8 @@ def _call_openai_compat(
             {"role": "user", "content": user_prompt},
         ],
     }
+    if ("localhost" in base_url or "127.0.0.1" in base_url) and "qwen3" in model.lower():
+        body["max_tokens"] = 1400
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode("utf-8"),
@@ -333,7 +376,7 @@ def _call_openai_compat(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=90) as resp:
+        with urllib.request.urlopen(req, timeout=120) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         err_text = e.read().decode("utf-8", errors="replace")
@@ -637,6 +680,288 @@ def build_editor_prompt(
     return system_prompt, user_prompt
 
 
+
+# =====================================================================
+# 2.5. БЫСТРЫЙ ПУТЬ ПО ПРАВИЛАМ И КОМПАКТНЫЕ JSON-ПРАВКИ ДЛЯ ЛОКАЛЬНОЙ LLM
+# =====================================================================
+
+_COLOR_MAP = {
+    "красн": ("#dc2626", "#ffffff"),
+    "алый": ("#dc2626", "#ffffff"),
+    "бордов": ("#991b1b", "#ffffff"),
+    "син": ("#2563eb", "#ffffff"),
+    "голуб": ("#0284c7", "#ffffff"),
+    "зелен": ("#16a34a", "#ffffff"),
+    "зелён": ("#16a34a", "#ffffff"),
+    "желт": ("#eab308", "#111827"),
+    "жёлт": ("#eab308", "#111827"),
+    "оранжев": ("#ea580c", "#ffffff"),
+    "черн": ("#111827", "#ffffff"),
+    "чёрн": ("#111827", "#ffffff"),
+    "бел": ("#ffffff", "#111827"),
+    "сер": ("#64748b", "#ffffff"),
+    "розов": ("#db2777", "#ffffff"),
+    "бирюзов": ("#0d9488", "#ffffff"),
+    "фиолетов": ("#7c3aed", "#ffffff"),
+}
+
+_PICKED_SELECTOR_RE = re.compile(
+    r'Элемент:\s*([^\n,]+?)\s+на странице\s+([a-zA-Z0-9_.-]+\.html)(?:,\s*текст:?\s*["«]([^"»]+)["»])?',
+    flags=re.I,
+)
+
+
+def _extract_picked_selector(task: Dict[str, Any]) -> Tuple[str, str, str]:
+    """Извлекает (selector, page_file, picked_text) из сообщения или описания задачи."""
+    combined = f"{task.get('source_message', '')}\n{task.get('change', '')}"
+    m = _PICKED_SELECTOR_RE.search(combined)
+    if not m:
+        return "", "", ""
+    selector = m.group(1).strip()
+    page_file = m.group(2).strip()
+    picked_text = (m.group(3) or "").strip()
+    # Базовая защита от невалидного CSS-селектора
+    if not selector or len(selector) > 200 or "{" in selector or "}" in selector or ";" in selector:
+        return "", "", ""
+    return selector, page_file, picked_text
+
+
+def _detect_color(text_low: str) -> Tuple[str, str]:
+    m_hex = re.search(r"#([0-9a-f]{3}|[0-9a-f]{6})\b", text_low)
+    if m_hex:
+        hx = "#" + m_hex.group(1)
+        return hx, "#ffffff"
+    for stem, pair in _COLOR_MAP.items():
+        if stem in text_low:
+            return pair
+    return "", ""
+
+
+def _try_fast_selector_edit(
+    task: Dict[str, Any],
+    workspace_files: Dict[str, str],
+    rejection_comment: str = "",
+) -> Optional[Dict[str, Any]]:
+    """
+    Быстрый детерминированный путь без LLM для простых стилевых/текстовых правок
+    выбранного мышкой элемента (цвет, скругление углов, размер шрифта, жирность, выравнивание, замена текста).
+    """
+    if rejection_comment:
+        # Если человек отклонил предыдущую попытку с комментарием, отдаём задачу LLM
+        return None
+    selector, page_file, picked_text = _extract_picked_selector(task)
+    if not selector:
+        return None
+
+    raw_req = f"{task.get('source_message', '')} {task.get('change', '')}"
+    # Убираем префикс «Элемент: ...» перед анализом намерения
+    clean_req = _PICKED_SELECTOR_RE.sub("", raw_req).strip()
+    low = clean_req.lower()
+
+    # Если запрос содержит сложную логику (JS, фильтр, форма, удаление, перенос), передаём LLM
+    complex_words = ["фильтр", "скрипт", "javascript", "форму", "добавь блок", "добавить блок", "удали", "таблиц", "анимац", "модал"]
+    if any(w in low for w in complex_words):
+        return None
+
+    css_props: List[str] = []
+    desc_parts: List[str] = []
+
+    # 1. Цвет (фона/кнопки или текста)
+    bg_hex, fg_hex = _detect_color(low)
+    if bg_hex:
+        is_text_only = ("цвет текст" in low or "цвет шрифт" in low) and "фон" not in low and "кнопк" not in low
+        if is_text_only:
+            css_props.append(f"  color: {bg_hex};")
+            desc_parts.append(f"цвет текста {bg_hex}")
+        else:
+            css_props.append(f"  background-color: {bg_hex};")
+            css_props.append(f"  border-color: {bg_hex};")
+            css_props.append(f"  color: {fg_hex};")
+            desc_parts.append(f"цвет {bg_hex}")
+
+    # 2. Закругление углов (border-radius)
+    if any(w in low for w in ["закругл", "скругл", "угл", "border-radius", "кругл"]):
+        m_rad = re.search(r"(\d{1,3})\s*(?:px|пкс)", low)
+        if m_rad:
+            rad = f"{m_rad.group(1)}px"
+        elif "полностью" in low or "овальн" in low or "пилюл" in low:
+            rad = "999px"
+        else:
+            rad = "16px"
+        css_props.append(f"  border-radius: {rad};")
+        desc_parts.append(f"скругление углов ({rad})")
+
+    # 3. Размер шрифта
+    if any(w in low for w in ["шрифт", "размер текста", "побольше", "поменьше", "крупнее", "мельче", "font-size"]):
+        m_fs = re.search(r"(\d{2})\s*(?:px|пкс)", low)
+        if m_fs:
+            fs = f"{m_fs.group(1)}px"
+        elif any(w in low for w in ["поменьше", "мельче", "уменьш"]):
+            fs = "13px"
+        else:
+            fs = "18px"
+        css_props.append(f"  font-size: {fs};")
+        desc_parts.append(f"размер шрифта {fs}")
+
+    # 4. Жирность / выравнивание
+    if "жирн" in low:
+        css_props.append("  font-weight: 700;")
+        desc_parts.append("жирное начертание")
+    if "по центру" in low or "выровняй по центру" in low:
+        css_props.append("  text-align: center;")
+        desc_parts.append("выравнивание по центру")
+
+    # 5. Простая замена текста выбранного элемента
+    proposed: Dict[str, str] = {}
+    m_txt = re.search(r'(?:замени|поменяй|измени)\s+текст(?:\s+[^«"]+)?\s+на\s+[«"]([^»"]+)[»"]', clean_req, flags=re.I)
+    if m_txt and picked_text and page_file in workspace_files:
+        new_text = m_txt.group(1).strip()
+        page_content = workspace_files[page_file]
+        if new_text and picked_text in page_content:
+            proposed[page_file] = page_content.replace(picked_text, new_text, 1)
+            desc_parts.append(f"текст «{picked_text}» -> «{new_text}»")
+
+    if css_props and "styles.css" in workspace_files:
+        task_num = task.get("id", "")
+        rule = (
+            f"\n/* Правка по задаче #{task_num} (правила) */\n"
+            f"{selector} {{\n"
+            + "\n".join(css_props)
+            + "\n}\n"
+        )
+        proposed["styles.css"] = workspace_files["styles.css"].rstrip() + "\n" + rule
+
+    if not proposed:
+        return None
+
+    return {
+        "model_name": "Правила (быстрая правка)",
+        "summary": f"Выполнено по правилам для элемента {selector}: {', '.join(desc_parts)}.",
+        "files": proposed,
+    }
+
+
+def _extract_relevant_snippet(filename: str, content: str, task: Dict[str, Any], max_chars: int = 2400) -> str:
+    """Возвращает компактный фрагмент файла для локальной LLM, чтобы не перегружать контекст."""
+    if len(content) <= max_chars:
+        return content
+    lines = content.splitlines()
+    keywords = set()
+    raw = f"{task.get('source_message', '')} {task.get('change', '')} {task.get('title', '')}"
+    for tok in re.findall(r"[a-zA-Z0-9_.-]{3,}|[а-яА-ЯёЁ]{4,}", raw):
+        keywords.add(tok.lower())
+    hit_indices = set()
+    for idx, line in enumerate(lines):
+        ll = line.lower()
+        if any(k in ll for k in keywords):
+            for j in range(max(0, idx - 8), min(len(lines), idx + 9)):
+                hit_indices.add(j)
+    if not hit_indices:
+        return content[:max_chars] + "\n/* ... файл сокращён ... */"
+    out_lines = []
+    prev = -2
+    for idx in sorted(hit_indices):
+        if idx > prev + 1 and out_lines:
+            out_lines.append("/* ... */")
+        out_lines.append(lines[idx])
+        prev = idx
+    joined = "\n".join(out_lines)
+    return joined[:max_chars]
+
+
+def build_compact_json_editor_prompt(
+    task: Dict[str, Any],
+    workspace_files: Dict[str, str],
+    rejection_comment: str = "",
+) -> Tuple[str, str]:
+    """Компактный промпт для локального Ollama (qwen3:4b): только нужные файлы/фрагменты и точечные JSON-правки."""
+    target_names = [f for f in (task.get("files") or []) if f in workspace_files]
+    if not target_names:
+        target_names = list(workspace_files.keys())[:2]
+    # Ограничиваем до 3 файлов максимум для скорости
+    target_names = target_names[:3]
+    allowed_str = ", ".join(target_names)
+
+    system_prompt = (
+        "Ты агент-редактор сайта в песочнице. Возвращай СТРОГО валидный JSON без пояснений.\n"
+        f"Разрешённые файлы: {allowed_str}.\n"
+        "Формат ответа:\n"
+        '{"summary": "Кратко по-русски, что изменено", "edits": ['
+        '{"file": "styles.css", "search": "точный фрагмент из файла", "replace": "новый фрагмент"}'
+        "]}\n"
+        "Правила:\n"
+        "1. Для добавления нового CSS-правила в конец styles.css можно использовать "
+        '{"file": "styles.css", "append": "селектор { ... }"}.\n'
+        "2. Строка search ДОЛЖНА точно совпадать с фрагментом из файла.\n"
+        "3. Делай только минимальную правку по задаче, не переписывай весь файл."
+    )
+
+    files_block = []
+    for name in target_names:
+        snippet = _extract_relevant_snippet(name, workspace_files[name], task, max_chars=2400)
+        files_block.append(f"=== {name} ===\n{snippet}")
+
+    user_prompt = (
+        f"Задача: {task.get('title')}\n"
+        f"Что изменить: {task.get('change') or task.get('source_message')}\n"
+        f"Ожидаемый результат: {task.get('expected_result')}\n"
+    )
+    if rejection_comment:
+        user_prompt += f"Комментарий к прошлой попытке (обязательно исправь): {rejection_comment}\n"
+    user_prompt += "\nФРАГМЕНТЫ ФАЙЛОВ:\n" + "\n\n".join(files_block)
+    return system_prompt, user_prompt
+
+
+def _apply_json_edits(
+    obj: Dict[str, Any],
+    workspace_files: Dict[str, str],
+) -> Dict[str, Any]:
+    """Применяет массив точечных правок {file, search, replace} / {file, append} с проверкой наличия search."""
+    edits = obj.get("edits")
+    if not isinstance(edits, list) or not edits:
+        if isinstance(obj.get("files"), dict) and obj["files"]:
+            return {
+                "summary": str(obj.get("summary") or "Правка подготовлена языковой моделью."),
+                "files": obj["files"],
+            }
+        raise ValueError("Модель не вернула список правок (edits).")
+
+    updated_files: Dict[str, str] = {}
+    for idx, ed in enumerate(edits, 1):
+        if not isinstance(ed, dict):
+            continue
+        fname = str(ed.get("file") or "").strip()
+        if fname not in workspace_files:
+            raise ValueError(f"Правка #{idx}: файл «{fname}» не найден в песочнице.")
+        cur = updated_files.get(fname, workspace_files[fname])
+        if "append" in ed and ed.get("append"):
+            add_txt = str(ed["append"])
+            updated_files[fname] = cur.rstrip() + "\n\n" + add_txt.strip() + "\n"
+            continue
+        search = str(ed.get("search") or "")
+        replace = str(ed.get("replace") or "")
+        if not search:
+            raise ValueError(f"Правка #{idx} для {fname}: пустая строка search.")
+        if search in cur:
+            updated_files[fname] = cur.replace(search, replace, 1)
+        else:
+            # Пробуем аккуратный поиск без учёта хвостовых пробелов по строкам
+            norm_search = "\n".join(l.rstrip() for l in search.splitlines()).strip()
+            norm_cur = "\n".join(l.rstrip() for l in cur.splitlines())
+            if norm_search and norm_search in norm_cur:
+                updated_files[fname] = norm_cur.replace(norm_search, replace, 1) + "\n"
+            else:
+                raise ValueError(
+                    f"Правка #{idx}: модель указала фрагмент, которого нет в файле {fname}. Нажмите «Повторить»."
+                )
+
+    if not updated_files:
+        raise ValueError("Модель не внесла ни одного изменения в файлы.")
+    return {
+        "summary": str(obj.get("summary") or f"Обновлены файлы: {', '.join(updated_files.keys())}"),
+        "files": updated_files,
+    }
+
 # =====================================================================
 # 3. АГЕНТ-РЕДАКТОР (Editor)
 # =====================================================================
@@ -651,11 +976,32 @@ def run_editor_agent(
     api_override: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     if mode == "api":
+        # 1. Быстрый путь по правилам для простых стилевых/текстовых правок выбранного элемента
+        if not simulate_error:
+            fast_res = _try_fast_selector_edit(task, workspace_files, rejection_comment=rejection_comment)
+            if fast_res:
+                return fast_res
+
         cfg = load_env_config()
         if api_override:
             cfg.update({k: v for k, v in api_override.items() if v})
         if not cfg.get("LLM_API_KEY"):
             raise RuntimeError("Не указан LLM_API_KEY. Укажите ключ в Настройках API или переключитесь на Демо-агент / Ручной режим.")
+
+        is_local_ollama = "localhost:11434" in cfg["LLM_BASE_URL"] or "127.0.0.1:11434" in cfg["LLM_BASE_URL"]
+        if is_local_ollama:
+            # Для локального qwen3:4b отправляем только релевантные фрагменты и просим точечные JSON-правки
+            sys_p, usr_p = build_compact_json_editor_prompt(task, workspace_files, rejection_comment)
+            obj = _call_openai_compat(
+                sys_p, usr_p, cfg["LLM_API_KEY"], cfg["LLM_BASE_URL"], cfg["LLM_MODEL"], raw_text=False
+            )
+            res = _apply_json_edits(obj, workspace_files)
+            return {
+                "model_name": cfg["LLM_MODEL"],
+                "summary": res.get("summary", "Правка подготовлена языковой моделью"),
+                "files": res.get("files", {}),
+            }
+
         sys_p, usr_p = build_editor_prompt(task, workspace_files, rejection_comment)
         raw_out = _call_openai_compat(
             sys_p, usr_p, cfg["LLM_API_KEY"], cfg["LLM_BASE_URL"], cfg["LLM_MODEL"], raw_text=True
@@ -869,6 +1215,10 @@ def run_editor_agent(
         )
         summary = "Сделал таблицу расписания .schedule-table адаптивной (width: 100%) в styles.css для корректного отображения на 375 px."
 
+    # --- Быстрая правка выбранного мышкой элемента (цвет, скругление, шрифт, текст) ---
+    elif _try_fast_selector_edit(task, workspace_files, rejection_comment=rejection_comment):
+        return _try_fast_selector_edit(task, workspace_files, rejection_comment=rejection_comment)
+
     # --- Универсальный фолбэк для любых пользовательских задач ---
     else:
         chosen = target_files[0] if target_files and target_files[0] in workspace_files else "index.html"
@@ -913,7 +1263,8 @@ def run_reviewer_agent(
         cfg = load_env_config()
         if api_override:
             cfg.update({k: v for k, v in api_override.items() if v})
-        if cfg.get("LLM_API_KEY") and diff_text.strip():
+        is_local_ollama = "localhost:11434" in cfg.get("LLM_BASE_URL", "") or "127.0.0.1:11434" in cfg.get("LLM_BASE_URL", "")
+        if cfg.get("LLM_API_KEY") and diff_text.strip() and not is_local_ollama:
             system = (
                 "Ты независимый агент-проверяющий (code reviewer). Сравни diff с карточкой задачи. "
                 "Отметь лишние изменения (то, о чём не просили) или нарушения критериев приёмки. "
