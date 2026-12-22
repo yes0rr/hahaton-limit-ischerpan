@@ -1,0 +1,8 @@
+.env
+__pycache__/
+*.pyc
+data/app.db
+site_workspace/
+site_staging/
+site_projects/
+.DS_Store
