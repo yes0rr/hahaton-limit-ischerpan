@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Интерактивное гостевое демо Notamedia AI Guard">
+  <title>Гостевое демо · Notamedia AI Guard</title>
+  <link rel="stylesheet" href="./guest.css">
+  <script type="module" src="./guest.mjs"></script>
+</head>
+<body>
+  <header class="top">
+    <div><strong>Notamedia <span>AI Guard</span></strong><p>Гостевое демо · Центр «Открытый город»</p></div>
+    <a href="./site/" target="_blank" rel="noopener">Исходный сайт ↗</a>
+  </header>
+  <main>
+    <div class="intro">
+      <h1>Проверьте правку сайта</h1>
+      <p>Выберите запрос, подтвердите задачу и посмотрите, что меняется на странице. Учебный агент работает по сценариям. Каждая вкладка использует собственную копию сайта.</p>
+    </div>
+    <div class="layout">
+      <section class="card controls" aria-labelledby="task-title">
+        <h2 id="task-title">Задача</h2>
+        <label for="scenario">Запрос заказчика</label>
+        <select id="scenario"></select>
+        <blockquote id="message"></blockquote>
+        <div id="clarification" hidden>
+          <label for="answer">Уточните, какую кнопку выделить</label>
+          <select id="answer">
+            <option value="">Выберите ответ заказчика</option>
+            <option value="outline">Кнопки каталога: добавить цветную рамку</option>
+            <option value="fill">Кнопки каталога: сделать фон тёмно-синим</option>
+          </select>
+        </div>
+        <p id="criterion"></p>
+        <label class="check" id="confirm-label"><input id="confirm" type="checkbox"> Подтверждаю задачу и критерий приёмки</label>
+        <label class="check" id="simulate-label"><input id="simulate" type="checkbox"> Показать ошибку агента в первой попытке</label>
+        <button id="generate" type="button" disabled>Предложить правку</button>
+        <p id="status" class="status" aria-live="polite"></p>
+        <div id="review" hidden>
+          <div class="actions">
+            <button id="accept" type="button">Принять</button>
+            <button id="reject" type="button" class="secondary">Отклонить и доработать</button>
+          </div>
+          <label for="comment">Комментарий для доработки</label>
+          <textarea id="comment" rows="2" maxlength="400" placeholder="Например: сохраните прежний адрес ссылки"></textarea>
+        </div>
+        <button id="rollback" type="button" class="secondary" hidden>Откатить последнюю правку</button>
+        <details open><summary>Журнал</summary><ol id="journal"></ol></details>
+      </section>
+      <section class="card results" aria-labelledby="result-title">
+        <h2 id="result-title">Что изменилось</h2>
+        <div id="diff" aria-live="polite"></div>
+        <div class="preview-toolbar">
+          <h3>Предпросмотр</h3>
+          <div class="actions">
+            <button id="before" class="secondary" type="button">До</button>
+            <button id="after" class="secondary" type="button" aria-pressed="true">После</button>
+            <button id="mobile" class="secondary" type="button" aria-pressed="false">375 px</button>
+          </div>
+        </div>
+        <div class="viewport"><iframe id="preview" title="Предпросмотр учебного сайта" sandbox="allow-scripts"></iframe></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

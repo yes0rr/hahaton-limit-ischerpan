@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Каталог занятий — центр «Открытый город»</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="notice">Вымышленный учебный сайт для хакатона. Недочёты оставлены намеренно. Персональные данные не вводить.</div>
+  <header>
+    <nav>
+      <a href="index.html">Каталог</a>
+      <a href="signup.html">Запись</a>
+      <a href="about.html">О центре</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Каталог занятий</h1>
+    <div class="catalog" id="catalog"></div>
+  </main>
+  <footer>© 2019 Центр «Открытый город». Учебный пример.</footer>
+
+  <script src="catalog.js"></script>
+  <script>
+    const container = document.getElementById("catalog");
+    LESSONS.forEach(function (lesson) {
+      const card = document.createElement("div");
+      card.className = "card";
+      card.innerHTML =
+        "<h2>" + lesson.title + "</h2>" +
+        "<div class='meta'>" + lesson.date + " · " + lesson.room + "</div>" +
+        "<div class='price'>" + formatPrice(lesson.price) + "</div>" +
+        "<a class='button' href='lesson.html?id=" + lesson.id + "'>Далее</a>";
+      container.appendChild(card);
+    });
+  </script>
+</body>
+</html>

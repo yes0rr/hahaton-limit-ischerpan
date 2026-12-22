@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Запись на занятие — центр «Открытый город»</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="notice">Вымышленный учебный сайт для хакатона. Недочёты оставлены намеренно. Персональные данные не вводить.</div>
+  <header>
+    <nav>
+      <a href="index.html">Каталог</a>
+      <a href="signup.html">Запись</a>
+      <a href="about.html">О центре</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Запись на занятие</h1>
+    <p>Учебная форма: данные никуда не отправляются. Вместо имени и контактов используется учебный код.</p>
+    <form id="signup" onsubmit="return false">
+      <label for="code">Учебный код *</label>
+      <input id="code" type="text" placeholder="Например, TEST-01">
+
+      <label for="lessonSelect">Занятие *</label>
+      <select id="lessonSelect"></select>
+
+      <label for="level">Уровень подготовки *</label>
+      <select id="level">
+        <option>Никогда не занимался</option>
+        <option>Немного знаком</option>
+        <option>Уверенно владею</option>
+      </select>
+
+      <label for="source">Откуда вы узнали о центре *</label>
+      <select id="source">
+        <option>От друзей</option>
+        <option>Из соцсетей</option>
+        <option>Проходил мимо</option>
+        <option>Другое</option>
+      </select>
+
+      <label for="sourceOther">Если «Другое», уточните *</label>
+      <input id="sourceOther" type="text">
+
+      <label for="goal">Зачем вы идёте на занятие *</label>
+      <textarea id="goal" rows="3"></textarea>
+
+      <label for="remind">Удобное время для напоминания *</label>
+      <select id="remind">
+        <option>За день</option>
+        <option>За три часа</option>
+        <option>Не напоминать</option>
+      </select>
+
+      <label for="help">Нужна ли помощь в навигации по зданию *</label>
+      <select id="help">
+        <option>Нет</option>
+        <option>Да</option>
+      </select>
+
+      <label for="comment">Комментарий *</label>
+      <textarea id="comment" rows="3"></textarea>
+
+      <label><input type="checkbox" id="rules"> Я прочитал правила центра *</label>
+
+      <p><button class="button" type="button" id="send">Записаться</button></p>
+      <p id="result"></p>
+    </form>
+  </main>
+  <footer>© 2019 Центр «Открытый город». Учебный пример.</footer>
+
+  <script src="catalog.js"></script>
+  <script>
+    const select = document.getElementById("lessonSelect");
+    const preselected = Number(new URLSearchParams(location.search).get("lesson"));
+    LESSONS.forEach(function (l) {
+      const option = document.createElement("option");
+      option.value = l.id;
+      option.textContent = l.title;
+      if (l.id === preselected) option.selected = true;
+      select.appendChild(option);
+    });
+    document.getElementById("send").addEventListener("click", function () {
+      const required = ["code", "sourceOther", "goal", "comment"];
+      const empty = required.filter(function (id) {
+        return document.getElementById(id).value.trim() === "";
+      });
+      const result = document.getElementById("result");
+      if (empty.length > 0 || !document.getElementById("rules").checked) {
+        result.textContent = "Ошибка.";
+      } else {
+        result.textContent = "Учебная запись оформлена. Данные никуда не отправлялись.";
+      }
+    });
+  </script>
+</body>
+</html>
