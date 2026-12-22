@@ -3,6 +3,7 @@
 
   // ===== CONSTANTS =====
   const STORAGE_LEGACY_PROFILE = "nm_demo_profile_v1";
+  const STORAGE_PREVIEW_COL_WIDTH = "nm_preview_col_width_v1";
   const STORAGE_AVATAR = "nm_avatar_pref_v1";
   const STORAGE_SETTINGS = "nm_settings_v1";
   const STORAGE_ONBOARDED = "nm_onboarded_v1";
@@ -110,7 +111,61 @@
 
   function loadApiConfig() {
     const saved = loadJson(sessionStorage, SESSION_API_CFG, null);
-    return saved || { mode: "demo", base_url: "", model: "", api_key: "" };
+    if (saved && saved.mode) return saved;
+    const dbMode = state && state.profile && state.profile.settings && state.profile.settings.ai_mode;
+    if (dbMode === "api" || dbMode === "demo") {
+      return { mode: dbMode, base_url: "", model: "", api_key: "" };
+    }
+    if (state && (state.defaultMode === "api" || state.hasEnvApiKey)) {
+      return { mode: "api", base_url: "", model: "", api_key: "" };
+    }
+    return { mode: "demo", base_url: "", model: "", api_key: "" };
+  }
+
+  async function copyTextReliable(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {}
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = String(text || "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return Boolean(ok);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function syncUserSettingsToDb(partialSettings) {
+    if (!state.profile) return;
+    try {
+      const res = await api("/api/me", {
+        method: "PATCH",
+        body: JSON.stringify({ settings: partialSettings }),
+        skipAuthRedirect: true,
+      });
+      if (res && res.user) {
+        setProfileFromUser(res.user);
+      }
+    } catch (_) {}
+  }
+
+  function getModeBadgeText() {
+    const cfg = loadApiConfig();
+    if (cfg.mode === "api") {
+      const m = cfg.model || state.defaultModel || "API";
+      return "ИИ (" + m + ")";
+    }
+    return "Демо";
   }
 
   function saveApiConfig(cfg) {
@@ -158,12 +213,26 @@
       state.profile = null;
       return;
     }
+    const dbSettings = (user.settings && typeof user.settings === "object") ? user.settings : {};
     state.profile = {
       id: user.id,
       name: user.name || "",
       email: user.email || "",
-      avatar: loadAvatarPref(user.id),
+      avatar: user.avatar_data || loadAvatarPref(user.id) || "",
+      settings: dbSettings,
     };
+    if (Object.keys(dbSettings).length) {
+      state.settings = Object.assign(defaultSettings(), state.settings, dbSettings);
+      if (typeof dbSettings.onboarded === "boolean") {
+        state.onboarded = dbSettings.onboarded;
+      }
+      if (dbSettings.theme === "light" || dbSettings.theme === "dark") {
+        applyTheme(dbSettings.theme);
+      }
+      if (dbSettings.previewTab === "before" || dbSettings.previewTab === "after") {
+        state.previewTab = dbSettings.previewTab;
+      }
+    }
   }
 
   // ===== GLOBAL STATE =====
@@ -196,6 +265,8 @@
     versionTree: null,
     allowedFiles: ["index.html", "lesson.html", "signup.html", "about.html", "styles.css", "catalog.js"],
     hasEnvApiKey: false,
+    defaultMode: "demo",
+    mobileMenuOpen: false,
     defaultModel: "openai/gpt-4o-mini",
     defaultBaseUrl: "https://openrouter.ai/api/v1",
 
@@ -205,7 +276,11 @@
     previewNonce: Date.now(),
 
     pickerActive: false,
-    pickedElement: null, // { page, selector, tag, text, outerHtml, autoPrefix }
+    pickedElement: null,
+    builderActive: false,
+    previewColWidth: Number(localStorage.getItem(STORAGE_PREVIEW_COL_WIDTH)) || null,
+    questionDrafts: {},
+    lastFocusedQuestion: null, // { page, selector, tag, text, outerHtml, autoPrefix }
 
     composerText: "",
     simulateError: false,
@@ -313,6 +388,7 @@
       ? data.allowed_files
       : ["index.html"];
     state.hasEnvApiKey = Boolean(data.has_env_api_key);
+    state.defaultMode = data.default_mode || (state.hasEnvApiKey ? "api" : "demo");
     if (data.default_model) state.defaultModel = data.default_model;
     if (data.default_base_url) state.defaultBaseUrl = data.default_base_url;
 
@@ -345,6 +421,155 @@
   function statusLabel(status) {
     return STATUS_LABELS[status] || status || "черновик";
   }
+
+  // ===== ГОЛОСОВОЙ ВВОД (Web Speech API) =====
+  (function initVoiceHelper() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+    const isLocalHost = location.hostname === "localhost" || location.hostname === "127.0.0.1" || location.hostname === "[::1]";
+    const isSecure = Boolean(window.isSecureContext || isLocalHost);
+    let activeRec = null;
+    let activeBtn = null;
+
+    function stopActive() {
+      if (activeRec) {
+        try { activeRec.stop(); } catch (_) {}
+        activeRec = null;
+      }
+      if (activeBtn) {
+        activeBtn.classList.remove("is-listening");
+        activeBtn.setAttribute("aria-pressed", "false");
+        const lbl = activeBtn.querySelector(".mic-status-lbl");
+        if (lbl) lbl.textContent = "";
+        activeBtn = null;
+      }
+    }
+
+    function micSvg() {
+      return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>';
+    }
+
+    function renderButtonHtml(idOrAttr, titleText, extraClass) {
+      const supported = Boolean(SR);
+      const disabledAttr = !supported ? " disabled" : "";
+      const tip = !supported
+        ? "Голосовой ввод работает в Chrome и Edge"
+        : (!isSecure ? "Голосовой ввод работает только по HTTPS или на localhost" : (titleText || "Голосовой ввод"));
+      const attrStr = idOrAttr.includes("=") ? idOrAttr : ('id="' + esc(idOrAttr) + '"');
+      return (
+        '<button type="button" class="mic-btn ' + (extraClass || "") + (!supported ? " is-unsupported" : "") + '" ' +
+        attrStr + disabledAttr + ' aria-pressed="false" aria-label="' + esc(tip) + '" title="' + esc(tip) + '">' +
+        '<span class="mic-dot"></span>' +
+        micSvg() +
+        '<span class="mic-status-lbl"></span>' +
+        '</button>'
+      );
+    }
+
+    function mapVoiceError(code) {
+      if (code === "not-allowed" || code === "service-not-allowed") {
+        return "Разрешите доступ к микрофону в браузере";
+      }
+      if (code === "no-speech") {
+        return "Речь не распознана, попробуйте ещё раз";
+      }
+      if (code === "network") {
+        return "Распознавание недоступно, нужен интернет";
+      }
+      if (code === "audio-capture") {
+        return "Микрофон не найден";
+      }
+      if (code === "aborted") {
+        return "";
+      }
+      return "Ошибка голосового ввода: " + (code || "неизвестная");
+    }
+
+    function attach(btn, inputEl, onTextChange) {
+      if (!btn || !inputEl) return;
+      btn.onclick = function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!SR) {
+          toast("Голосовой ввод работает в Chrome и Edge", "info");
+          return;
+        }
+        if (!isSecure) {
+          toast("Голосовой ввод работает только по HTTPS или на localhost", "error");
+          return;
+        }
+        if (activeBtn === btn && activeRec) {
+          stopActive();
+          return;
+        }
+        stopActive();
+
+        let rec;
+        try {
+          rec = new SR();
+        } catch (err) {
+          toast("Не удалось запустить голосовой ввод", "error");
+          return;
+        }
+        rec.lang = "ru-RU";
+        rec.interimResults = true;
+        rec.continuous = true;
+
+        const baseVal = (inputEl.value || "").trim();
+        let finalText = "";
+        activeRec = rec;
+        activeBtn = btn;
+        btn.classList.remove("is-error");
+        btn.classList.add("is-listening");
+        btn.setAttribute("aria-pressed", "true");
+        const lbl = btn.querySelector(".mic-status-lbl");
+        if (lbl) lbl.textContent = "Слушаю…";
+
+        rec.onresult = function (ev) {
+          let interim = "";
+          for (let i = ev.resultIndex; i < ev.results.length; i++) {
+            const chunk = (ev.results[i][0] && ev.results[i][0].transcript) || "";
+            if (ev.results[i].isFinal) {
+              finalText += (finalText ? " " : "") + chunk.trim();
+            } else {
+              interim += chunk;
+            }
+          }
+          const combined = [baseVal, finalText, interim.trim()].filter(Boolean).join(" ");
+          inputEl.value = combined;
+          if (typeof onTextChange === "function") onTextChange(combined);
+          try {
+            inputEl.focus();
+            inputEl.setSelectionRange(combined.length, combined.length);
+          } catch (_) {}
+        };
+
+        rec.onerror = function (ev) {
+          const msg = mapVoiceError(ev && ev.error);
+          if (msg) {
+            btn.classList.add("is-error");
+            setTimeout(function () { btn.classList.remove("is-error"); }, 2200);
+            toast(msg, "error");
+          }
+          stopActive();
+        };
+
+        rec.onend = function () {
+          if (activeRec === rec) {
+            stopActive();
+          }
+        };
+
+        try {
+          rec.start();
+        } catch (err) {
+          stopActive();
+          toast("Не удалось включить микрофон: " + (err && err.message ? err.message : "ошибка"), "error");
+        }
+      };
+    }
+
+    window.NMVoice = { renderButtonHtml, attach, stopActive, isSupported: Boolean(SR), isSecure };
+  })();
 
   // ===== MODALS =====
   function closeModal() {
@@ -429,7 +654,7 @@
               body: JSON.stringify({ name, domain }),
             });
             state.onboarded = true;
-            localStorage.setItem(STORAGE_ONBOARDED, "1");
+            localStorage.setItem(STORAGE_ONBOARDED, "1"); syncUserSettingsToDb({ onboarded: true });
             await loadServerState(site.id);
             state.route = "workspace";
             toast("Сайт подключён в песочницу", "success");
@@ -512,6 +737,17 @@
     });
   }
 
+  async function refreshSingleTask(taskId) {
+    const fresh = await api("/api/tasks/" + encodeURIComponent(taskId));
+    const idx = state.tasks.findIndex((t) => t.id === fresh.id);
+    if (idx >= 0) {
+      state.tasks[idx] = fresh;
+    } else {
+      state.tasks.push(fresh);
+    }
+    return fresh;
+  }
+
   async function openReportModal() {
     const site = getActiveSite();
     const sid = site ? site.id : 1;
@@ -522,7 +758,8 @@
       toast(e.message, "error");
       return;
     }
-    const s = state.stats || {};
+    if (rep.stats) state.stats = rep.stats;
+    const s = rep.stats || state.stats || {};
     openModal({
       title: "Отчёт и статистика сайта",
       wide: true,
@@ -544,40 +781,112 @@
       `,
       onMount: () => {
         document.getElementById("closeReportBtn").onclick = closeModal;
-        document.getElementById("copyReportBtn").onclick = () => {
+        document.getElementById("copyReportBtn").onclick = async () => {
           const txt = document.getElementById("reportMarkdown").value;
-          if (navigator.clipboard) navigator.clipboard.writeText(txt).catch(() => {});
-          toast("Отчёт скопирован", "success");
+          const ok = await copyTextReliable(txt);
+          if (ok) toast("Отчёт скопирован", "success");
+          else toast("Не удалось скопировать текст. Скопируйте вручную из поля выше.", "error");
         };
       },
     });
   }
 
-  function openAuditModal(task) {
-    if (!task) {
-      toast("Сначала выберите правку", "info");
+  const AUDIT_EVENT_LABELS = {
+    message_received: "Получено сообщение",
+    task_created: "Создана задача",
+    task_declined: "Задача отклонена",
+    task_confirmed: "Карточка подтверждена",
+    card_updated: "Карточка обновлена",
+    clarified: "Агент задал вопросы",
+    agent_started: "Запущен агент",
+    attempt_ready: "Попытка готова",
+    attempt_accepted: "Правка принята",
+    attempt_rejected: "Правка отклонена",
+    task_rolled_back: "Правка откачена",
+    constructor_generate: "Конструктор: собрана страница",
+    constructor_hint_applied: "Конструктор: применена подсказка",
+    constructor_ask: "Конструктор: вопрос ИИ",
+    constructor_task_sent: "Конструктор: отправлено как задачу",
+    version_fork: "Версии: создан форк",
+    version_checkout: "Версии: переключение ветки",
+    version_merge: "Версии: слияние форка в main",
+    version_restore: "Версии: восстановлена версия",
+    demo_reset: "Сброс демо-данных",
+    site_created: "Подключён новый сайт",
+    agent_error: "Ошибка агента",
+  };
+
+  function auditEventLabel(code) {
+    return AUDIT_EVENT_LABELS[code] || code || "Событие";
+  }
+
+  function formatAuditTime(isoStr) {
+    if (!isoStr) return "";
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return String(isoStr);
+    const dd = String(d.getDate()).padStart(2, "0");
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mi = String(d.getMinutes()).padStart(2, "0");
+    return dd + "." + mm + " " + hh + ":" + mi;
+  }
+
+  function renderAuditRows(logs, showTaskTitle) {
+    if (!logs || !logs.length) {
+      return '<div style="color:var(--text-muted)">Пока нет записей в журнале.</div>';
+    }
+    return logs.map((l) => `
+      <div class="audit-item">
+        <div class="audit-top">
+          <span>
+            <b>${esc(auditEventLabel(l.event_type))}</b>
+            · ${esc(l.actor || "Система")}
+            ${showTaskTitle && l.task_title ? `<span class="audit-task-tag">${esc(l.task_title)}</span>` : ""}
+          </span>
+          <span style="color:var(--text-muted)">${esc(formatAuditTime(l.created_at))}</span>
+        </div>
+        <div class="audit-msg">${esc(l.message || "")}</div>
+      </div>
+    `).join("");
+  }
+
+  async function openAuditModal(task, forceSiteWide = false) {
+    const site = getActiveSite();
+    const showWholeSite = forceSiteWide || !task;
+
+    if (showWholeSite) {
+      const sid = site ? site.id : 1;
+      openModal({
+        title: "Журнал событий сайта" + (site ? ": " + site.name : ""),
+        wide: true,
+        bodyHtml: '<div style="color:var(--text-muted)">Загружаю журнал...</div>',
+        footHtml: '<button type="button" class="btn btn-blue btn-sm" id="closeAuditBtn">Закрыть</button>',
+        onMount: () => {
+          document.getElementById("closeAuditBtn").onclick = closeModal;
+        },
+      });
+      try {
+        const res = await api("/api/audit?site_id=" + encodeURIComponent(sid));
+        const items = Array.isArray(res.items) ? res.items : [];
+        const body = document.querySelector("#modalRoot .modal-body");
+        if (body) body.innerHTML = renderAuditRows(items, true);
+      } catch (e) {
+        const body = document.querySelector("#modalRoot .modal-body");
+        if (body) body.innerHTML = '<div class="alert-box danger">Не удалось загрузить журнал: ' + esc(e.message) + '</div>';
+      }
       return;
     }
-    const logs = Array.isArray(task.audit_log) ? task.audit_log : [];
-    const itemsHtml = logs.length
-      ? logs.map((l) => `
-          <div class="audit-item">
-            <div class="audit-top">
-              <span>${esc(l.actor || "Система")} · ${esc(l.event_type || "")}</span>
-              <span style="color:var(--text-muted)">${esc(l.created_at || "")}</span>
-            </div>
-            <div class="audit-msg">${esc(l.message || "")}</div>
-          </div>
-        `).join("")
-      : '<div style="color:var(--text-muted)">Пока нет записей в журнале по этой задаче.</div>';
 
+    const logs = Array.isArray(task.audit_log) ? task.audit_log.slice().reverse() : [];
     openModal({
       title: "Журнал событий: " + (task.title || task.source_message_id || ("Задача #" + task.id)),
       wide: true,
-      bodyHtml: itemsHtml,
-      footHtml: '<button type="button" class="btn btn-blue btn-sm" id="closeAuditBtn">Закрыть</button>',
+      bodyHtml: renderAuditRows(logs, false),
+      footHtml: '<button type="button" class="btn btn-outline btn-sm" id="btnAllSiteAudit">Весь журнал сайта</button><button type="button" class="btn btn-blue btn-sm" id="closeAuditBtn">Закрыть</button>',
       onMount: () => {
         document.getElementById("closeAuditBtn").onclick = closeModal;
+        const allBtn = document.getElementById("btnAllSiteAudit");
+        if (allBtn) allBtn.onclick = () => openAuditModal(null, true);
       },
     });
   }
@@ -741,17 +1050,29 @@
   async function handleResetDemo() {
     openModal({
       title: "Сбросить демо-состояние?",
-      bodyHtml: '<p style="margin:0;color:var(--text-secondary)">Все сайты, ветки и история правок вернутся к исходному учебному состоянию.</p>',
+      bodyHtml: `
+        <p style="margin:0 0 10px;color:var(--text-secondary)">Все сайты, ветки и история правок вернутся к исходному учебному состоянию. Действие запишется в журнал.</p>
+        <div class="field" style="margin:0">
+          <label for="resetConfirmInput">Введите слово <b>СБРОСИТЬ</b> для подтверждения</label>
+          <input id="resetConfirmInput" class="input" placeholder="СБРОСИТЬ" autocomplete="off" />
+        </div>
+      `,
       footHtml: `
         <button type="button" class="btn btn-outline btn-sm" id="cancelResetBtn">Отмена</button>
-        <button type="button" class="btn btn-danger-outline btn-sm" id="confirmResetBtn">Сбросить</button>
+        <button type="button" class="btn btn-danger-outline btn-sm" id="confirmResetBtn" disabled>Сбросить</button>
       `,
       onMount: () => {
+        const inp = document.getElementById("resetConfirmInput");
+        const btn = document.getElementById("confirmResetBtn");
         document.getElementById("cancelResetBtn").onclick = closeModal;
-        document.getElementById("confirmResetBtn").onclick = async () => {
+        inp.oninput = () => {
+          btn.disabled = inp.value.trim().toUpperCase() !== "СБРОСИТЬ";
+        };
+        btn.onclick = async () => {
+          if (inp.value.trim().toUpperCase() !== "СБРОСИТЬ") return;
           closeModal();
           await withBusy("Сбрасываю демо...", async () => {
-            await api("/api/demo/reset", { method: "POST", body: "{}" });
+            await api("/api/demo/reset", { method: "POST", body: JSON.stringify({ confirm: "СБРОСИТЬ" }) });
             state.activeTaskId = null;
             await loadServerState(null, null);
             toast("Демо сброшено", "success");
@@ -767,8 +1088,8 @@
     ? window.crypto.randomUUID()
     : ("pk-" + Math.random().toString(36).slice(2) + Date.now().toString(36));
   let pickerMenuState = null;
-  let pickerSrcdocCache = { url: "", html: "" };
-  let pickerFetchSeq = 0;
+  const previewHtmlCache = new Map();
+  let previewFetchSeq = 0;
 
   function formatElementReferenceLine(el) {
     if (!el) return "";
@@ -1021,47 +1342,126 @@
     }, "*");
   }
 
-  async function ensurePickerIframeLoaded(iframeSrc) {
-    const iframe = document.getElementById("previewIframe");
-    if (!iframe) return;
-    if (!needsPickerSrcdoc()) {
-      if (iframe.hasAttribute("srcdoc")) {
-        iframe.removeAttribute("srcdoc");
-        iframe.setAttribute("src", iframeSrc);
-      }
-      return;
+  function injectBaseHref(rawHtml, baseUrl) {
+    const safeBase = baseUrl.replace(/"/g, "&quot;");
+    const baseTag = '<base href="' + safeBase + '">';
+    if (/<head\b[^>]*>/i.test(rawHtml)) {
+      return rawHtml.replace(/<head\b[^>]*>/i, (m) => m + "\n  " + baseTag);
     }
-    if (pickerSrcdocCache.url === iframeSrc && pickerSrcdocCache.html) {
-      if (iframe.getAttribute("data-srcdoc-url") !== iframeSrc) {
+    return "<!doctype html><html><head>" + baseTag + "</head><body>" + rawHtml + "</body></html>";
+  }
+
+  function setPreviewOverlay(kind, message) {
+    const loadEl = document.getElementById("previewLoadingOverlay");
+    const errEl = document.getElementById("previewErrorOverlay");
+    const errMsg = document.getElementById("previewErrorMsg");
+    if (loadEl) loadEl.classList.toggle("hidden", kind !== "loading");
+    if (errEl) errEl.classList.toggle("hidden", kind !== "error");
+    if (errMsg && kind === "error") errMsg.textContent = message || "Не удалось загрузить страницу предпросмотра.";
+  }
+
+  function getPreviewUrls() {
+    const site = getActiveSite();
+    if (!site) return { liveUrl: "", stagingUrl: "", activeUrl: "" };
+    const task = getActiveTask();
+    const lastAtt = task && task.attempts && task.attempts.length
+      ? task.attempts[task.attempts.length - 1]
+      : null;
+    const liveUrl = "/site/s/" + encodeURIComponent(site.slug) + "/live/" + encodeURIComponent(state.previewFile) + "?v=" + state.previewNonce;
+    const stagingUrl = lastAtt
+      ? lastAtt.staging_url_prefix + "/" + encodeURIComponent(state.previewFile) + "?v=" + state.previewNonce
+      : liveUrl;
+    const activeUrl = state.previewTab === "before"
+      ? liveUrl
+      : (task && task.status === "accepted" ? liveUrl : stagingUrl);
+    return { liveUrl, stagingUrl, activeUrl };
+  }
+
+  function preloadPreviewUrl(url) {
+    if (!url || previewHtmlCache.has(url)) return;
+    fetch(url, { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.text() : null))
+      .then((txt) => {
+        if (typeof txt === "string" && txt.length) previewHtmlCache.set(url, txt);
+      })
+      .catch(() => {});
+  }
+
+  async function loadPreviewIntoIframe(iframeSrc, opts = {}) {
+    const iframe = document.getElementById("previewIframe");
+    if (!iframe || !iframeSrc) return;
+    const forPicker = Boolean(opts.forPicker);
+    const modeKey = (forPicker ? "picker:" : "view:") + iframeSrc;
+
+    if (previewHtmlCache.has(iframeSrc)) {
+      setPreviewOverlay("none");
+      if (iframe.getAttribute("data-loaded-key") !== modeKey) {
+        const rawHtml = previewHtmlCache.get(iframeSrc);
+        const baseUrl = new URL(iframeSrc, window.location.origin).href;
+        const docHtml = forPicker
+          ? buildPickerInjectedHtml(rawHtml, baseUrl, PICKER_TOKEN, state.previewFile)
+          : injectBaseHref(rawHtml, baseUrl);
         iframe.removeAttribute("src");
-        iframe.setAttribute("data-srcdoc-url", iframeSrc);
-        iframe.srcdoc = pickerSrcdocCache.html;
-      } else {
+        iframe.setAttribute("data-loaded-key", modeKey);
+        iframe.setAttribute("data-preview-url", iframeSrc);
+        iframe.srcdoc = docHtml;
+      } else if (forPicker) {
         syncPickerToIframe();
       }
       return;
     }
-    const seq = ++pickerFetchSeq;
+
+    const seq = ++previewFetchSeq;
+    setPreviewOverlay("loading");
     try {
-      const resp = await fetch(iframeSrc, { cache: "no-store" });
-      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const resp = await fetch(iframeSrc, { credentials: "same-origin" });
+      if (!resp.ok) throw new Error("Сервер вернул код " + resp.status);
       const rawHtml = await resp.text();
-      if (seq !== pickerFetchSeq) return;
-      const baseUrl = new URL(iframeSrc, window.location.origin).href;
-      const injected = buildPickerInjectedHtml(rawHtml, baseUrl, PICKER_TOKEN, state.previewFile);
-      pickerSrcdocCache = { url: iframeSrc, html: injected };
+      previewHtmlCache.set(iframeSrc, rawHtml);
+      if (seq !== previewFetchSeq) return;
       const curIframe = document.getElementById("previewIframe");
-      if (!curIframe || !needsPickerSrcdoc()) return;
+      if (!curIframe || state.builderActive) return;
+      const baseUrl = new URL(iframeSrc, window.location.origin).href;
+      const docHtml = forPicker
+        ? buildPickerInjectedHtml(rawHtml, baseUrl, PICKER_TOKEN, state.previewFile)
+        : injectBaseHref(rawHtml, baseUrl);
       curIframe.removeAttribute("src");
-      curIframe.setAttribute("data-srcdoc-url", iframeSrc);
-      curIframe.srcdoc = injected;
+      curIframe.setAttribute("data-loaded-key", modeKey);
+      curIframe.setAttribute("data-preview-url", iframeSrc);
+      curIframe.srcdoc = docHtml;
+      setPreviewOverlay("none");
     } catch (err) {
-      if (seq !== pickerFetchSeq) return;
-      state.pickerActive = false;
-      closePickerMenu();
-      toast("Не удалось включить выбор элемента: " + err.message, "error");
-      render();
+      if (seq !== previewFetchSeq) return;
+      setPreviewOverlay("error", "Не удалось загрузить страницу: " + (err && err.message ? err.message : "ошибка сети"));
+      if (forPicker) {
+        state.pickerActive = false;
+        closePickerMenu();
+      }
     }
+  }
+
+  function switchPreviewTab(tab) {
+    closePickerMenu();
+    state.previewTab = tab === "before" ? "before" : "after";
+    const tBefore = document.getElementById("tabPreviewBefore");
+    const tAfter = document.getElementById("tabPreviewAfter");
+    if (tBefore) tBefore.classList.toggle("active", state.previewTab === "before");
+    if (tAfter) tAfter.classList.toggle("active", state.previewTab === "after");
+    const urls = getPreviewUrls();
+    const iframe = document.getElementById("previewIframe");
+    if (iframe) iframe.setAttribute("data-preview-url", urls.activeUrl);
+    if (state.builderActive && window.NMBuilder) {
+      window.NMBuilder.sync({
+        active: true,
+        siteId: state.activeSiteId,
+        pageFile: state.previewFile,
+        iframeUrl: urls.activeUrl,
+      });
+    } else {
+      loadPreviewIntoIframe(urls.activeUrl, { forPicker: needsPickerSrcdoc() });
+    }
+    const opposite = state.previewTab === "before" ? urls.stagingUrl : urls.liveUrl;
+    if (opposite && opposite !== urls.activeUrl) preloadPreviewUrl(opposite);
   }
 
   function closePickerMenu() {
@@ -1098,6 +1498,49 @@
     const refLine = formatElementReferenceLine(el);
     const autoPrefix = refLine + ". ";
     const prevAuto = state.pickedElement ? state.pickedElement.autoPrefix : "";
+    const activeTask = getActiveTask();
+
+    // 1. Если открыта карточка задачи с вопросами агента — вставляем ссылку туда, а не в нижний чат
+    const qInputs = Array.from(document.querySelectorAll(".gate-card input[data-q-input]"));
+    if (activeTask && qInputs.length > 0) {
+      let targetInp = null;
+      if (state.lastFocusedQuestion && state.lastFocusedQuestion.taskId === activeTask.id) {
+        targetInp = qInputs.find((i) => Number(i.getAttribute("data-q-input")) === state.lastFocusedQuestion.idx) || null;
+      }
+      if (!targetInp) {
+        targetInp = qInputs.find((i) => !i.value.trim()) || qInputs[0];
+      }
+      if (targetInp) {
+        const qIdx = Number(targetInp.getAttribute("data-q-input"));
+        const cur = targetInp.value.trim();
+        const nextVal = cur ? (cur + " " + refLine) : refLine;
+        targetInp.value = nextVal;
+        state.questionDrafts[activeTask.id + ":" + qIdx] = nextVal;
+        state.pickedElement = Object.assign({}, el, { autoPrefix });
+        targetInp.focus();
+        try { targetInp.setSelectionRange(nextVal.length, nextVal.length); } catch (_) {}
+        try { targetInp.scrollIntoView({ behavior: "smooth", block: "center" }); } catch (_) {}
+        toast("Элемент вставлен в ответ на вопрос агента", "success");
+        syncPickerToIframe();
+        return;
+      }
+    }
+
+    // 2. Если открыт редактор карточки задачи — вставляем в поле «Что изменить»
+    const cardChangeInp = document.querySelector('#cardEditForm textarea[name="change"]');
+    if (activeTask && cardChangeInp) {
+      const cur = cardChangeInp.value.trim();
+      const nextVal = cur ? (cur + "\n" + refLine) : refLine;
+      cardChangeInp.value = nextVal;
+      state.pickedElement = Object.assign({}, el, { autoPrefix });
+      cardChangeInp.focus();
+      try { cardChangeInp.setSelectionRange(nextVal.length, nextVal.length); } catch (_) {}
+      toast("Элемент добавлен в карточку задачи", "success");
+      syncPickerToIframe();
+      return;
+    }
+
+    // 3. Иначе вставляем в нижний чат
     state.pickedElement = Object.assign({}, el, { autoPrefix });
     if (!state.composerText.trim() || state.composerText === prevAuto) {
       state.composerText = autoPrefix;
@@ -1194,8 +1637,49 @@
     }
   });
 
+  function exitBuilderMode() {
+    if (!state.builderActive) return;
+    state.builderActive = false;
+    if (window.NMBuilder) window.NMBuilder.sync({ active: false });
+    render();
+  }
+
+  async function handleBuilderSendTask(text) {
+    const site = getActiveSite();
+    if (!site || !text) return;
+    state.builderActive = false;
+    if (window.NMBuilder) window.NMBuilder.sync({ active: false });
+    await withBusy("Отправляю правки конструктора как задачу...", async () => {
+      const created = await api("/api/tasks", {
+        method: "POST",
+        body: JSON.stringify({ source_message: text, site_id: site.id, from_constructor: true }),
+      });
+      await api(`/api/tasks/${created.id}/clarify`, {
+        method: "POST",
+        body: JSON.stringify(buildApiPayload()),
+      });
+      await loadServerState(site.id, created.id);
+    });
+    toast("Задача из конструктора отправлена на проверку", "success");
+  }
+
+  if (window.NMBuilder) {
+    window.NMBuilder.init({
+      api,
+      toast,
+      getApiConfig: () => buildApiPayload().api_config,
+      onExit: exitBuilderMode,
+      onSendTask: handleBuilderSendTask,
+    });
+  }
+
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      if (state.builderActive) {
+        e.preventDefault();
+        exitBuilderMode();
+        return;
+      }
       if (pickerMenuState || state.pickerActive) {
         e.preventDefault();
         exitPickerMode();
@@ -1276,22 +1760,38 @@
           body: JSON.stringify({ human_confirmed: true }),
         });
       }
-      await api(`/api/tasks/${task.id}/run-agent`, {
+      const startRes = await api(`/api/tasks/${task.id}/run-agent`, {
         method: "POST",
         body: JSON.stringify({
           ...buildApiPayload(),
           simulate_error: Boolean(simulateError),
+          async: true,
         }),
       });
-      await loadServerState(state.activeSiteId, task.id);
-      state.previewTab = "after";
-      const updated = getActiveTask();
-      if (updated && updated.files && updated.files.length) {
-        const htmlF = updated.files.find((f) => f.endsWith(".html"));
-        if (htmlF) state.previewFile = htmlF;
+      let latest = startRes;
+      const t0 = Date.now();
+      while (latest && latest.status === "in_progress") {
+        const sec = Math.max(1, Math.round((Date.now() - t0) / 1000));
+        const stage = (latest.agent_job && latest.agent_job.stage) || "Агент готовит правку в песочнице...";
+        state.busyText = stage + " (" + sec + " сек)";
+        render();
+        await new Promise((r2) => setTimeout(r2, 750));
+        latest = await refreshSingleTask(task.id);
+        if (sec >= 100) break;
       }
-      if (state.settings.notifyAgentReady) {
-        toast("Агент подготовил предложение, проверьте предпросмотр", "success");
+      await loadServerState(state.activeSiteId, task.id);
+      const updated = getActiveTask();
+      if (updated && updated.status === "review") {
+        state.previewTab = "after";
+        if (updated.files && updated.files.length) {
+          const htmlF = updated.files.find((f) => f.endsWith(".html"));
+          if (htmlF) state.previewFile = htmlF;
+        }
+        if (state.settings.notifyAgentReady) {
+          toast("Агент подготовил предложение, проверьте предпросмотр", "success");
+        }
+      } else if (updated && updated.agent_job && updated.agent_job.status === "error") {
+        toast(updated.agent_job.error || "Ошибка запуска агента. Нажмите «Повторить».", "error");
       }
     });
   }
@@ -1532,7 +2032,7 @@
   }
 
   function renderAvatar(sizeClass = "") {
-    const p = state.profile || { name: "Анна Смирнова" };
+    const p = state.profile || { name: "Пользователь" };
     if (p.avatar) {
       return `<div class="avatar ${sizeClass}"><img src="${esc(p.avatar)}" alt="" /></div>`;
     }
@@ -1541,7 +2041,7 @@
 
   // ===== STANDARD SIDEBAR (for My Sites, Settings, Empty Workspace) =====
   function renderStandardSidebar(mode = "nav") {
-    const p = state.profile || { name: "Анна Смирнова" };
+    const p = state.profile || { name: "Пользователь" };
     return `
       <aside class="sidebar">
         <div class="brand">
@@ -1588,7 +2088,7 @@
 
   // ===== RENDER: EMPTY WORKSPACE (Mockup 3) =====
   function renderEmptyWorkspace() {
-    const firstName = String((state.profile && state.profile.name) || "Анна").split(/\s+/)[0];
+    const firstName = String((state.profile && state.profile.name) || "Пользователь").split(/\s+/)[0];
     return `
       <div class="shell">
         ${renderStandardSidebar("empty")}
@@ -1762,7 +2262,7 @@
       `;
     }
 
-    const p = state.profile || { name: "Анна Смирнова" };
+    const p = state.profile || { name: "Пользователь" };
     const gate = task.gate || { can_handover: false, reasons: [] };
     const unresolved = Array.isArray(task.unresolved_critical_questions) ? task.unresolved_critical_questions : [];
     const attempts = Array.isArray(task.attempts) ? task.attempts : [];
@@ -1799,17 +2299,21 @@
         </div>
       `;
     } else if (attempts.length === 0 || task.status === "draft" || task.status === "confirmed") {
-      const questionsHtml = unresolved.map((q, idx) => `
+      const questionsHtml = unresolved.map((q, idx) => {
+        const draftVal = state.questionDrafts[task.id + ":" + idx] || "";
+        return `
         <div class="question-item">
           <div style="flex:1">
             <div style="font-weight:600;margin-bottom:6px">${idx + 1}. ${esc(q)}</div>
-            <div style="display:flex;gap:6px">
-              <input class="input" style="height:32px;font-size:12.5px" data-q-input="${idx}" placeholder="Ответ заказчика..." />
+            <div style="display:flex;gap:6px;align-items:center">
+              <input class="input" style="height:32px;font-size:12.5px;flex:1" data-q-input="${idx}" value="${esc(draftVal)}" placeholder="Ответ заказчика..." />
+              ${window.NMVoice ? window.NMVoice.renderButtonHtml('data-q-mic="' + idx + '"', "Голосовой ввод ответа", "sm") : ""}
               <button type="button" class="btn btn-blue btn-xs" data-q-resolve="${idx}" ${state.busy ? "disabled" : ""}>Ответить</button>
             </div>
           </div>
         </div>
-      `).join("");
+      `;
+      }).join("");
 
       const cardEditorHtml = editOpen ? `
         <form id="cardEditForm" style="display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--border);padding-top:10px">
@@ -1975,7 +2479,7 @@
     ` : "";
 
     return `
-      <div class="shell">
+      <div class="shell ${state.builderActive ? "builder-open" : ""}">
         <nav class="site-rail" aria-label="Сайты и навигация">
           <div class="brand-mark sm">N</div>
           <div class="profile-trigger">
@@ -2032,6 +2536,7 @@
         <section class="chat-col">
           <div class="col-head">
             <div class="col-head-left">
+              <button type="button" class="btn btn-outline btn-xs mobile-menu-btn" id="btnMobileMenu" aria-label="Открыть меню">☰ Меню</button>
               <span style="color:var(--blue)">${ICONS.globe}</span>
               <div style="min-width:0">
                 <div class="col-head-title">${esc(site.name)}</div>
@@ -2064,17 +2569,19 @@
             ` : ""}
             <div class="composer-tools">
               <button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры T1–T8 ${state.examplesOpen ? "▴" : "▾"}</button>
-              <span style="font-size:11.5px;color:var(--text-muted)">Режим: ${loadApiConfig().mode === "api" ? "API" : "Демо"}</span>
+              <span style="font-size:11.5px;color:var(--text-muted)" id="modeBadgeText">Режим: ${esc(getModeBadgeText())}</span>
             </div>
             <form class="composer-bar" id="composerForm">
               <span style="color:var(--text-muted)">${ICONS.clip}</span>
               <input id="composerInput" value="${esc(state.composerText)}" placeholder="Напишите, что изменить на сайте..." ${state.busy ? "disabled" : ""} />
+              ${window.NMVoice ? window.NMVoice.renderButtonHtml("btnComposerMic", "Голосовой ввод в чат") : ""}
               <button type="submit" class="send-btn" ${state.busy ? "disabled" : ""} aria-label="Отправить">${ICONS.send}</button>
             </form>
           </div>
         </section>
 
-        <section class="preview-col">
+        <div class="preview-resizer" id="previewResizer" title="Потяните, чтобы изменить ширину предпросмотра" role="separator" aria-orientation="vertical"></div>
+        <section class="preview-col" id="previewCol" ${(!state.builderActive && state.previewColWidth) ? `style="width:${state.previewColWidth}px"` : ""}>
           <div class="col-head">
             <div class="col-head-left">
               ${ICONS.monitor}
@@ -2097,22 +2604,38 @@
           </div>
 
           <div class="preview-picker-bar">
-            <button type="button" class="btn btn-outline btn-xs picker-toggle-btn ${state.pickerActive ? "active" : ""}" id="btnTogglePicker" aria-pressed="${state.pickerActive ? "true" : "false"}">
-              ${ICONS.crosshair}<span>Выбрать элемент</span>
-            </button>
-            <span class="picker-hint">${state.pickerActive ? "Клик или ПКМ · Esc выход" : "Укажите элемент для правки"}</span>
+            <div class="preview-mode-btns">
+              <button type="button" class="btn btn-outline btn-xs picker-toggle-btn ${state.pickerActive ? "active" : ""}" id="btnTogglePicker" aria-pressed="${state.pickerActive ? "true" : "false"}">
+                ${ICONS.crosshair}<span>Выбрать элемент</span>
+              </button>
+              <button type="button" class="btn btn-outline btn-xs picker-toggle-btn ${state.builderActive ? "active" : ""}" id="btnToggleBuilder" aria-pressed="${state.builderActive ? "true" : "false"}">
+                ${ICONS.edit}<span>Конструктор</span>
+              </button>
+            </div>
+            <span class="picker-hint" title="Укажите элемент на сайте или откройте конструктор">${state.builderActive ? "Клик по блоку · Esc выход" : (state.pickerActive ? "Клик или ПКМ · Esc выход" : "Выбор блока / конструктор")}</span>
           </div>
 
-          <div class="preview-stage ${state.pickerActive ? "picker-on" : ""}">
-            <iframe
-              id="previewIframe"
-              class="preview-iframe"
-              style="width:${state.previewWidth === "375" ? "375px" : "100%"}"
-              ${needsPickerSrcdoc() ? "" : `src="${esc(iframeSrc)}"`}
-              data-preview-url="${esc(iframeSrc)}"
-              title="Предпросмотр сайта"
-            ></iframe>
+          <div class="preview-builder-row ${state.builderActive ? "is-open" : ""}">
+            <div class="preview-stage ${state.pickerActive || state.builderActive ? "picker-on" : ""}">
+              <iframe
+                id="previewIframe"
+                class="preview-iframe"
+                style="width:${state.builderActive ? "100%" : (state.previewWidth === "375" ? "375px" : "100%")}"
+                data-preview-url="${esc(iframeSrc)}"
+                title="Предпросмотр сайта"
+              ></iframe>
+              <div id="previewLoadingOverlay" class="preview-loading-overlay hidden">
+                <span class="spinner"></span>
+                <span>Загрузка предпросмотра...</span>
+              </div>
+              <div id="previewErrorOverlay" class="preview-error-overlay hidden">
+                <div id="previewErrorMsg" class="preview-error-msg">Не удалось загрузить страницу предпросмотра.</div>
+                <button type="button" class="btn btn-blue btn-xs" id="btnRetryPreview">Повторить</button>
+              </div>
+            </div>
+            <aside id="builderPanelRoot" class="builder-panel ${state.builderActive ? "" : "hidden"}"></aside>
           </div>
+          ${!state.builderActive ? '<div class="preview-corner-handle" id="previewCornerHandle" title="Потяните за уголок, чтобы расширить предпросмотр" aria-label="Изменить ширину предпросмотра"></div>' : ""}
 
           <div class="preview-foot">
             ${ICONS.info}
@@ -2152,7 +2675,7 @@
         <main class="page-main">
           <div class="page-head">
             <div>
-              <h1>Мои сайты</h1>
+              <div style="display:flex;align-items:center;gap:8px"><button type="button" class="btn btn-outline btn-xs mobile-menu-btn" id="btnMobileMenu" aria-label="Открыть меню">☰ Меню</button><h1>Мои сайты</h1></div>
               <p>Управляйте подключёнными сайтами и их версиями</p>
             </div>
             <button type="button" class="btn btn-green" id="btnConnectSitePage">+ Подключить сайт</button>
@@ -2176,8 +2699,8 @@
     if (!state.settingsDraft) {
       state.settingsDraft = {
         ...state.settings,
-        name: (state.profile && state.profile.name) || "Анна Смирнова",
-        email: (state.profile && state.profile.email) || "anna@example.com",
+        name: (state.profile && state.profile.name) || "",
+        email: (state.profile && state.profile.email) || "",
         avatar: (state.profile && state.profile.avatar) || "",
       };
     }
@@ -2188,7 +2711,7 @@
         <main class="page-main">
           <div class="page-head">
             <div>
-              <h1>Настройки</h1>
+              <div style="display:flex;align-items:center;gap:8px"><button type="button" class="btn btn-outline btn-xs mobile-menu-btn" id="btnMobileMenu" aria-label="Открыть меню">☰ Меню</button><h1>Настройки</h1></div>
               <p>Управляйте профилем, рабочим пространством и параметрами ИИ-агента</p>
             </div>
           </div>
@@ -2199,7 +2722,7 @@
                 <div class="settings-card-ico">${ICONS.user}</div>
                 <div>
                   <h3>Профиль и вход</h3>
-                  <p>Данные аккаунта загружаются с сервера; аватар и тема сохраняются в браузере.</p>
+                  <p>Имя, аватар и настройки сохраняются в базе данных на сервере.</p>
                 </div>
               </div>
               <div class="profile-grid">
@@ -2213,21 +2736,19 @@
                 <div style="display:flex;flex-direction:column;gap:10px">
                   <div class="field" style="margin:0">
                     <label for="setName">Имя</label>
-                    <input id="setName" class="input" value="${esc(d.name)}" readonly />
+                    <input id="setName" class="input" value="${esc(d.name)}" placeholder="Ваше имя" />
                   </div>
-                  <div class="setting-row-inline">
-                    <div class="field" style="margin:0">
-                      <label for="setEmail">Электронная почта</label>
-                      <input id="setEmail" type="email" class="input" value="${esc(d.email)}" readonly />
-                    </div>
-                    <button type="button" class="btn btn-outline btn-sm" id="btnDemoChangeEmail">Изменить почту</button>
+                  <div class="field" style="margin:0">
+                    <label for="setEmail">Электронная почта</label>
+                    <input id="setEmail" type="email" class="input" value="${esc(d.email)}" readonly />
                   </div>
-                  <div class="setting-row-inline">
-                    <div class="field" style="margin:0">
-                      <label>Пароль</label>
-                      <input class="input" type="password" value="••••••••••••" readonly />
+                  <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
+                    <div style="font-size:12.5px;font-weight:700">Смена пароля</div>
+                    <div class="setting-row-inline">
+                      <input id="setCurPass" type="password" class="input" placeholder="Текущий пароль" autocomplete="current-password" />
+                      <input id="setNewPass" type="password" class="input" placeholder="Новый пароль (от 8 символов)" autocomplete="new-password" />
+                      <button type="button" class="btn btn-outline btn-sm" id="btnChangePassword">Обновить пароль</button>
                     </div>
-                    <button type="button" class="btn btn-outline btn-sm" id="btnDemoChangePass">Изменить пароль</button>
                   </div>
                 </div>
               </div>
@@ -2324,6 +2845,53 @@
   }
 
   // ===== MAIN RENDER & EVENT BINDING =====
+  function renderMobileDrawer() {
+    if (!state.mobileMenuOpen || !state.profile) return "";
+    const site = getActiveSite();
+    const chatTasks = state.tasks.filter((t) => t.in_chat);
+    const sitesHtml = state.sites.map((s2) => `
+      <button type="button" class="mobile-drawer-item ${site && s2.id === site.id ? "active" : ""}" data-mob-site="${s2.id}">
+        <span>${esc(s2.name)}</span>
+      </button>
+    `).join("");
+    const tasksHtml = chatTasks.length
+      ? chatTasks.map((t) => `
+          <button type="button" class="mobile-drawer-item ${t.id === state.activeTaskId ? "active" : ""}" data-mob-task="${t.id}">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.title || t.source_message)}</span>
+            <span class="badge ${esc(t.status)}">${esc(STATUS_LABELS[t.status] || t.status)}</span>
+          </button>
+        `).join("")
+      : '<div style="font-size:12.5px;color:var(--text-muted)">Пока нет задач в работе</div>';
+
+    return `
+      <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop">
+        <div class="mobile-drawer" role="dialog" aria-label="Меню навигации">
+          <div class="mobile-drawer-head">
+            <strong>${esc((state.profile && state.profile.name) || "Меню")}</strong>
+            <button type="button" class="btn btn-ghost btn-xs" id="btnCloseMobileDrawer">✕</button>
+          </div>
+          <div class="mobile-drawer-section">
+            <div class="mobile-drawer-label">Сайты</div>
+            ${sitesHtml}
+            <button type="button" class="btn btn-outline btn-xs" id="mobAddSiteBtn">+ Подключить сайт</button>
+          </div>
+          <div class="mobile-drawer-section">
+            <div class="mobile-drawer-label">Задачи</div>
+            ${tasksHtml}
+          </div>
+          <div class="mobile-drawer-actions">
+            <button type="button" class="btn btn-outline btn-sm" id="mobOpenReport">Отчёт</button>
+            <button type="button" class="btn btn-outline btn-sm" id="mobOpenAudit">Журнал</button>
+            <button type="button" class="btn btn-outline btn-sm" id="mobOpenTree">Версии</button>
+            <button type="button" class="btn btn-outline btn-sm" id="mobOpenSettings">Настройки</button>
+            <button type="button" class="btn btn-outline btn-sm" id="mobOpenApi">API</button>
+            <button type="button" class="btn btn-danger-outline btn-sm" id="mobLogoutBtn">Выйти</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   function render() {
     const app = document.getElementById("app");
     if (!state.authChecked) {
@@ -2337,11 +2905,11 @@
     }
 
     if (state.route === "sites") {
-      app.innerHTML = renderMySites();
+      app.innerHTML = renderMySites() + renderMobileDrawer();
     } else if (state.route === "settings") {
-      app.innerHTML = renderSettings();
+      app.innerHTML = renderSettings() + renderMobileDrawer();
     } else {
-      app.innerHTML = renderWorkspace();
+      app.innerHTML = renderWorkspace() + renderMobileDrawer();
     }
     bindAppEvents();
     const feed = document.getElementById("chatFeed");
@@ -2504,6 +3072,46 @@
   }
 
   function bindAppEvents() {
+    const btnMob = document.getElementById("btnMobileMenu");
+    if (btnMob) btnMob.onclick = () => { state.mobileMenuOpen = true; render(); };
+    const mobBack = document.getElementById("mobileDrawerBackdrop");
+    if (mobBack) {
+      mobBack.onclick = (e) => {
+        if (e.target === mobBack) { state.mobileMenuOpen = false; render(); }
+      };
+    }
+    const btnMobClose = document.getElementById("btnCloseMobileDrawer");
+    if (btnMobClose) btnMobClose.onclick = () => { state.mobileMenuOpen = false; render(); };
+    document.querySelectorAll("[data-mob-site]").forEach((el) => {
+      el.onclick = async () => {
+        const sid = Number(el.getAttribute("data-mob-site"));
+        state.mobileMenuOpen = false;
+        state.route = "workspace";
+        await loadServerState(sid, null);
+      };
+    });
+    document.querySelectorAll("[data-mob-task]").forEach((el) => {
+      el.onclick = () => {
+        state.activeTaskId = Number(el.getAttribute("data-mob-task"));
+        state.mobileMenuOpen = false;
+        state.route = "workspace";
+        render();
+      };
+    });
+    const mobAddSite = document.getElementById("mobAddSiteBtn");
+    if (mobAddSite) mobAddSite.onclick = () => { state.mobileMenuOpen = false; render(); openConnectSiteModal(); };
+    const mobRep = document.getElementById("mobOpenReport");
+    if (mobRep) mobRep.onclick = () => { state.mobileMenuOpen = false; render(); openReportModal(); };
+    const mobAud = document.getElementById("mobOpenAudit");
+    if (mobAud) mobAud.onclick = () => { state.mobileMenuOpen = false; render(); openAuditModal(getActiveTask()); };
+    const mobTree = document.getElementById("mobOpenTree");
+    if (mobTree) mobTree.onclick = () => { state.mobileMenuOpen = false; render(); openVersionTreeModal(); };
+    const mobSet = document.getElementById("mobOpenSettings");
+    if (mobSet) mobSet.onclick = () => { state.mobileMenuOpen = false; state.route = "settings"; render(); };
+    const mobApi = document.getElementById("mobOpenApi");
+    if (mobApi) mobApi.onclick = () => { state.mobileMenuOpen = false; render(); openApiModal(); };
+    const mobOut = document.getElementById("mobLogoutBtn");
+    if (mobOut) mobOut.onclick = () => { state.mobileMenuOpen = false; handleLogout(); };
     // Profile menu toggle
     const pBtn = document.getElementById("profileTriggerBtn");
     if (pBtn) {
@@ -2543,7 +3151,7 @@
     if (btnDemoSite) {
       btnDemoSite.onclick = async () => {
         state.onboarded = true;
-        localStorage.setItem(STORAGE_ONBOARDED, "1");
+        localStorage.setItem(STORAGE_ONBOARDED, "1"); syncUserSettingsToDb({ onboarded: true });
         if (!state.sites.length) {
           await loadServerState();
         }
@@ -2578,7 +3186,7 @@
         if (e.target.closest("button")) return;
         const sid = Number(el.getAttribute("data-open-site"));
         state.onboarded = true;
-        localStorage.setItem(STORAGE_ONBOARDED, "1");
+        localStorage.setItem(STORAGE_ONBOARDED, "1"); syncUserSettingsToDb({ onboarded: true });
         state.route = "workspace";
         await withBusy("Открываю сайт...", () => loadServerState(sid));
       };
@@ -2623,6 +3231,11 @@
     const compInput = document.getElementById("composerInput");
     if (compInput) {
       compInput.oninput = (e) => { state.composerText = e.target.value; };
+    }
+    const btnComposerMic = document.getElementById("btnComposerMic");
+    const compInpForMic = document.getElementById("composerInput");
+    if (btnComposerMic && compInpForMic && window.NMVoice) {
+      window.NMVoice.attach(btnComposerMic, compInpForMic, (val) => { state.composerText = val; });
     }
     const compForm = document.getElementById("composerForm");
     if (compForm) {
@@ -2669,11 +3282,24 @@
         };
       }
 
+      document.querySelectorAll("[data-q-input]").forEach((inp) => {
+        const idx = Number(inp.getAttribute("data-q-input"));
+        inp.onfocus = () => { state.lastFocusedQuestion = { taskId: task.id, idx }; };
+        inp.oninput = (e) => { state.questionDrafts[task.id + ":" + idx] = e.target.value; };
+      });
+      document.querySelectorAll("[data-q-mic]").forEach((mBtn) => {
+        const idx = Number(mBtn.getAttribute("data-q-mic"));
+        const inp = document.querySelector(`[data-q-input="${idx}"]`);
+        if (inp && window.NMVoice) {
+          window.NMVoice.attach(mBtn, inp, (val) => { state.questionDrafts[task.id + ":" + idx] = val; });
+        }
+      });
       document.querySelectorAll("[data-q-resolve]").forEach((btn) => {
         btn.onclick = () => {
           const idx = Number(btn.getAttribute("data-q-resolve"));
           const inp = document.querySelector(`[data-q-input="${idx}"]`);
           const ans = inp ? inp.value.trim() : "";
+          delete state.questionDrafts[task.id + ":" + idx];
           handleResolveQuestion(task, idx, ans);
         };
       });
@@ -2712,15 +3338,84 @@
     const wSel = document.getElementById("previewWidthSel");
     if (wSel) wSel.onchange = (e) => { closePickerMenu(); state.previewWidth = e.target.value; render(); };
     const tBefore = document.getElementById("tabPreviewBefore");
-    if (tBefore) tBefore.onclick = () => { closePickerMenu(); state.previewTab = "before"; render(); };
+    if (tBefore) tBefore.onclick = () => switchPreviewTab("before");
     const tAfter = document.getElementById("tabPreviewAfter");
-    if (tAfter) tAfter.onclick = () => { closePickerMenu(); state.previewTab = "after"; render(); };
+    if (tAfter) tAfter.onclick = () => switchPreviewTab("after");
+
+    const btnRetryPrev = document.getElementById("btnRetryPreview");
+    if (btnRetryPrev) {
+      btnRetryPrev.onclick = () => {
+        const urls = getPreviewUrls();
+        previewHtmlCache.delete(urls.activeUrl);
+        loadPreviewIntoIframe(urls.activeUrl, { forPicker: needsPickerSrcdoc() });
+      };
+    }
+
+    // Перетаскивание границы и уголка для изменения ширины предпросмотра
+    function bindPreviewResize(handleEl) {
+      if (!handleEl) return;
+      handleEl.onmousedown = (ev) => {
+        if (state.builderActive) return;
+        ev.preventDefault();
+        const col = document.getElementById("previewCol");
+        if (!col) return;
+        const startX = ev.clientX;
+        const startW = col.getBoundingClientRect().width;
+        const minW = 320;
+        const maxW = Math.max(420, Math.min(window.innerWidth - 360, Math.round(window.innerWidth * 0.72)));
+
+        const shield = document.createElement("div");
+        shield.className = "resize-iframe-shield";
+        document.body.appendChild(shield);
+        document.body.classList.add("is-resizing-preview");
+
+        function onMove(moveEv) {
+          const dx = startX - moveEv.clientX;
+          const nextW = Math.max(minW, Math.min(maxW, Math.round(startW + dx)));
+          col.style.width = nextW + "px";
+          state.previewColWidth = nextW;
+          if (nextW > 460 && state.previewWidth === "375") {
+            state.previewWidth = "full";
+            const wSelEl = document.getElementById("previewWidthSel");
+            if (wSelEl) wSelEl.value = "full";
+            const ifr = document.getElementById("previewIframe");
+            if (ifr) ifr.style.width = "100%";
+          }
+        }
+
+        function onUp() {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          shield.remove();
+          document.body.classList.remove("is-resizing-preview");
+          if (state.previewColWidth) {
+            try { localStorage.setItem(STORAGE_PREVIEW_COL_WIDTH, String(state.previewColWidth)); } catch (_) {}
+          }
+        }
+
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      };
+    }
+    bindPreviewResize(document.getElementById("previewResizer"));
+    bindPreviewResize(document.getElementById("previewCornerHandle"));
 
     const btnTogglePicker = document.getElementById("btnTogglePicker");
     if (btnTogglePicker) {
       btnTogglePicker.onclick = () => {
         closePickerMenu();
         state.pickerActive = !state.pickerActive;
+        if (state.pickerActive) state.builderActive = false;
+        render();
+      };
+    }
+
+    const btnToggleBuilder = document.getElementById("btnToggleBuilder");
+    if (btnToggleBuilder) {
+      btnToggleBuilder.onclick = () => {
+        closePickerMenu();
+        state.builderActive = !state.builderActive;
+        if (state.builderActive) state.pickerActive = false;
         render();
       };
     }
@@ -2731,9 +3426,20 @@
     }
 
     const previewIframe = document.getElementById("previewIframe");
-    if (previewIframe && needsPickerSrcdoc()) {
-      const targetUrl = previewIframe.getAttribute("data-preview-url") || "";
-      if (targetUrl) ensurePickerIframeLoaded(targetUrl);
+    const targetPreviewUrl = previewIframe ? (previewIframe.getAttribute("data-preview-url") || "") : "";
+    if (window.NMBuilder) {
+      window.NMBuilder.sync({
+        active: state.builderActive && state.route === "workspace",
+        siteId: state.activeSiteId,
+        pageFile: state.previewFile,
+        iframeUrl: targetPreviewUrl,
+      });
+    }
+    if (previewIframe && !state.builderActive && targetPreviewUrl) {
+      loadPreviewIntoIframe(targetPreviewUrl, { forPicker: needsPickerSrcdoc() });
+      const urls = getPreviewUrls();
+      const opposite = state.previewTab === "before" ? urls.stagingUrl : urls.liveUrl;
+      if (opposite && opposite !== targetPreviewUrl) preloadPreviewUrl(opposite);
     }
 
     // Settings page events
@@ -2753,10 +3459,30 @@
           reader.readAsDataURL(file);
         };
       }
-      const btnEmail = document.getElementById("btnDemoChangeEmail");
-      if (btnEmail) btnEmail.onclick = () => toast("Смена почты пока не поддерживается в этой версии", "info");
-      const btnPass = document.getElementById("btnDemoChangePass");
-      if (btnPass) btnPass.onclick = () => toast("Смена пароля пока не поддерживается в этой версии", "info");
+      const btnPass = document.getElementById("btnChangePassword");
+      if (btnPass) {
+        btnPass.onclick = async () => {
+          const curEl = document.getElementById("setCurPass");
+          const newEl = document.getElementById("setNewPass");
+          const curPw = curEl ? curEl.value : "";
+          const newPw = newEl ? newEl.value : "";
+          if (!curPw || !newPw) {
+            toast("Введите текущий и новый пароль", "error");
+            return;
+          }
+          try {
+            await api("/api/me", {
+              method: "PATCH",
+              body: JSON.stringify({ current_password: curPw, new_password: newPw }),
+            });
+            if (curEl) curEl.value = "";
+            if (newEl) newEl.value = "";
+            toast("Пароль обновлён", "success");
+          } catch (e) {
+            toast(e.message || "Не удалось обновить пароль", "error");
+          }
+        };
+      }
 
       document.querySelectorAll("[data-theme-pick]").forEach((btn) => {
         btn.onclick = () => {
@@ -2786,26 +3512,42 @@
       }
       const btnSave = document.getElementById("btnSaveSettings");
       if (btnSave) {
-        btnSave.onclick = () => {
-          if (state.profile) {
-            state.profile.avatar = d.avatar || "";
-            saveAvatarPref(state.profile.id, state.profile.avatar);
-          }
-          state.settings = {
+        btnSave.onclick = async () => {
+          const nextSettings = {
             language: "ru",
             theme: d.theme,
             previewWidth: d.previewWidth,
             previewTab: d.previewTab,
             notifyAgentReady: Boolean(d.notifyAgentReady),
             notifyPendingTasks: Boolean(d.notifyPendingTasks),
+            onboarded: Boolean(state.onboarded),
           };
-          state.previewWidth = state.settings.previewWidth;
-          state.previewTab = state.settings.previewTab;
-          saveJson(localStorage, STORAGE_SETTINGS, state.settings);
-          applyTheme(state.settings.theme);
-          state.settingsDraft = null;
-          toast("Настройки сохранены", "success");
-          render();
+          try {
+            const res = await api("/api/me", {
+              method: "PATCH",
+              body: JSON.stringify({
+                name: String(d.name || "").trim(),
+                avatar_data: d.avatar || "",
+                settings: nextSettings,
+              }),
+            });
+            if (res && res.user) {
+              setProfileFromUser(res.user);
+            }
+            if (state.profile) {
+              saveAvatarPref(state.profile.id, state.profile.avatar || "");
+            }
+            state.settings = nextSettings;
+            state.previewWidth = state.settings.previewWidth;
+            state.previewTab = state.settings.previewTab;
+            saveJson(localStorage, STORAGE_SETTINGS, state.settings);
+            applyTheme(state.settings.theme);
+            state.settingsDraft = null;
+            toast("Настройки сохранены в базе данных", "success");
+            render();
+          } catch (e) {
+            toast(e.message || "Не удалось сохранить настройки", "error");
+          }
         };
       }
     }
@@ -2832,10 +3574,15 @@
     }
     render();
     try {
-      const me = await api("/api/me", { skipAuthRedirect: true });
-      setProfileFromUser(me.user);
-      state.authChecked = true;
-      await loadServerState();
+      const me = await api("/api/me?optional=1", { skipAuthRedirect: true });
+      if (me && me.user) {
+        setProfileFromUser(me.user);
+        state.authChecked = true;
+        await loadServerState();
+      } else {
+        state.profile = null;
+        state.authChecked = true;
+      }
     } catch (e) {
       state.profile = null;
       state.authChecked = true;
