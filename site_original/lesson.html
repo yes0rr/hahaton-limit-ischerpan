@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Занятие — центр «Открытый город»</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="notice">Вымышленный учебный сайт для хакатона. Недочёты оставлены намеренно. Персональные данные не вводить.</div>
+  <header>
+    <nav>
+      <a href="index.html">Каталог</a>
+      <a href="signup.html">Запись</a>
+      <a href="about.html">О центре</a>
+    </nav>
+  </header>
+  <main>
+    <div class="lesson" id="lesson"></div>
+  </main>
+  <footer>© 2019 Центр «Открытый город». Учебный пример.</footer>
+
+  <script src="catalog.js"></script>
+  <script>
+    const id = Number(new URLSearchParams(location.search).get("id"));
+    const lesson = LESSONS.find(function (l) { return l.id === id; });
+    const box = document.getElementById("lesson");
+    if (!lesson) {
+      box.innerHTML = "<h1>Занятие не найдено</h1><a href='index.html'>Вернуться в каталог</a>";
+    } else {
+      document.title = lesson.title + " — центр «Открытый город»";
+      box.innerHTML =
+        "<h1>" + lesson.title + "</h1>" +
+        "<p>" + lesson.description + "</p>" +
+        "<p><b>Когда:</b> " + lesson.date + "<br><b>Где:</b> " + lesson.room +
+        "<br><b>Стоимость:</b> " + formatPrice(lesson.price) + "</p>" +
+        "<a class='button button-secondary' href='signup.html?lesson=" + lesson.id + "'>Записаться</a> " +
+        "<a class='button' href='index.html'>Вернуться в каталог</a>";
+    }
+  </script>
+</body>
+</html>

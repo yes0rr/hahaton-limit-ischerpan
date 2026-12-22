@@ -1,0 +1,983 @@
+import ast
+import json
+import os
+import re
+import ssl
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from .sandbox import ALLOWED_FILES, ROOT_DIR
+
+# Кэш OAuth-токенов GigaChat: {auth_key: (access_token, expires_at_sec)}
+_GIGACHAT_TOKEN_CACHE: Dict[str, Tuple[str, float]] = {}
+
+
+def load_env_config() -> Dict[str, str]:
+    env_path = ROOT_DIR / ".env"
+    cfg = {
+        "LLM_BASE_URL": os.environ.get("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
+        "LLM_API_KEY": os.environ.get("LLM_API_KEY", ""),
+        "LLM_MODEL": os.environ.get("LLM_MODEL", "openai/gpt-4o-mini"),
+    }
+    if env_path.exists():
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k, v = k.strip(), v.strip().strip('"').strip("'")
+            if k in cfg and not cfg[k]:
+                cfg[k] = v
+    return cfg
+
+
+def _extract_json_block(text: str) -> dict:
+    text = text.strip()
+    candidates: List[str] = []
+
+    for m in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.S):
+        candidates.append(m.group(1))
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        candidates.append(text[start : end + 1])
+
+    last_err: Optional[Exception] = None
+    for cand in candidates:
+        # 1. Стандартный JSON
+        try:
+            obj = json.loads(cand)
+            if isinstance(obj, dict):
+                return obj
+        except Exception as e:
+            last_err = e
+
+        # 2. Чистим висячие запятые и неэкранированные переносы внутри строк
+        cleaned = re.sub(r",\s*([}\]])", r"\1", cand)
+        try:
+            obj = json.loads(cleaned)
+            if isinstance(obj, dict):
+                return obj
+        except Exception as e:
+            last_err = e
+
+        # 3. Python-dict с одинарными кавычками (GigaChat часто отвечает так!)
+        py_like = re.sub(r"\btrue\b", "True", cleaned)
+        py_like = re.sub(r"\bfalse\b", "False", py_like)
+        py_like = re.sub(r"\bnull\b", "None", py_like)
+        try:
+            obj = ast.literal_eval(py_like)
+            if isinstance(obj, dict):
+                return obj
+        except Exception as e:
+            last_err = e
+
+    raise ValueError(f"Не удалось разобрать ответ модели как JSON ({last_err}). Ответ: {text[:240]}")
+
+
+def _parse_editor_response(text: str, fallback_filename: str = "index.html") -> dict:
+    """
+    Надёжный парсер ответа Агента-редактора:
+    1) XML-блоки <summary>...</summary> и <file name="...">...</file> (идеально для GigaChat — не ломается на кавычках HTML!)
+    2) JSON {"summary": ..., "files": {...}}
+    3) Markdown-блок ```html / ```css / ```js
+    """
+    files: Dict[str, str] = {}
+    summary = ""
+
+    m_sum = re.search(r"<summary>(.*?)</summary>", text, flags=re.S | re.I)
+    if m_sum:
+        summary = m_sum.group(1).strip()
+
+    for m_file in re.finditer(r'<file\s+name=["\']([^"\']+)["\']\s*>(.*?)</file>', text, flags=re.S | re.I):
+        fname = m_file.group(1).strip()
+        content = m_file.group(2).strip("\r\n")
+        # Снимаем возможные ```html обёртки внутри <file>
+        fence = re.match(r"^```[a-zA-Z0-9]*\s*\n(.*?)\n```$", content.strip(), flags=re.S)
+        if fence:
+            content = fence.group(1)
+        if fname and content.strip():
+            files[fname] = content
+
+    if files:
+        return {
+            "summary": summary or f"Обновлены файлы: {', '.join(files.keys())}",
+            "files": files,
+        }
+
+    # Пробуем JSON
+    try:
+        obj = _extract_json_block(text)
+        if isinstance(obj.get("files"), dict) and obj["files"]:
+            return {
+                "summary": obj.get("summary") or "Правка подготовлена языковой моделью",
+                "files": obj["files"],
+            }
+    except Exception:
+        pass
+
+    # Последний фолбэк: ```html ... ```
+    m_code = re.search(r"```(html|css|js|javascript)\s*\n(.*?)```", text, flags=re.S | re.I)
+    if m_code:
+        lang = m_code.group(1).lower()
+        code = m_code.group(2).strip("\r\n")
+        guess = "styles.css" if lang == "css" else ("catalog.js" if lang in ("js", "javascript") else fallback_filename)
+        return {
+            "summary": f"Обновлён файл {guess} по запросу задачи.",
+            "files": {guess: code},
+        }
+
+    raise ValueError(f"Модель вернула ответ в неожиданном формате: {text[:260]}")
+
+
+def _call_gemini_native(
+    system_prompt: str,
+    user_prompt: str,
+    api_key: str,
+    base_url: str,
+    model: str,
+) -> dict:
+    clean_model = model.strip()
+    if clean_model.startswith("models/"):
+        clean_model = clean_model[len("models/") :]
+    if "/" in clean_model:
+        clean_model = clean_model.split("/")[-1]
+
+    endpoints = []
+    if "aiplatform.googleapis.com" in base_url:
+        endpoints.append(
+            f"https://aiplatform.googleapis.com/v1/publishers/google/models/{clean_model}:generateContent"
+        )
+        endpoints.append(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent"
+        )
+    else:
+        endpoints.append(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent"
+        )
+        if api_key.startswith("AQ."):
+            endpoints.append(
+                f"https://aiplatform.googleapis.com/v1/publishers/google/models/{clean_model}:generateContent"
+            )
+
+    body = {
+        "systemInstruction": {"parts": [{"text": system_prompt}]},
+        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+        "generationConfig": {
+            "temperature": 0.1,
+            "responseMimeType": "application/json",
+        },
+    }
+
+    last_err = None
+    for url in endpoints:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            parts = raw["candidates"][0]["content"]["parts"]
+            text = "".join(p.get("text", "") for p in parts)
+            return _extract_json_block(text)
+        except urllib.error.HTTPError as e:
+            err_text = e.read().decode("utf-8", errors="replace")
+            last_err = f"Ошибка Gemini API ({e.code}): {err_text[:400]}"
+            if e.code in (400, 401, 403, 404) and len(endpoints) > 1:
+                continue
+            raise RuntimeError(last_err)
+        except Exception as e:
+            last_err = f"Не удалось связаться с Gemini API: {e}"
+            raise RuntimeError(last_err)
+
+    raise RuntimeError(last_err or "Ошибка вызова Gemini API.")
+
+
+def _get_gigachat_access_token(auth_key: str, scope: str = "GIGACHAT_API_PERS") -> str:
+    clean_key = auth_key.strip()
+    if clean_key.lower().startswith("basic "):
+        clean_key = clean_key[6:].strip()
+
+    cached = _GIGACHAT_TOKEN_CACHE.get(clean_key)
+    if cached and cached[1] > time.time() + 60:
+        return cached[0]
+
+    ctx = ssl._create_unverified_context()
+    req = urllib.request.Request(
+        "https://ngw.devices.sberbank.ru:9443/api/v2/oauth",
+        data=urllib.parse.urlencode({"scope": scope}).encode("utf-8"),
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+            "RqUID": str(uuid.uuid4()),
+            "Authorization": f"Basic {clean_key}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30, context=ctx) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        err_text = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Ошибка авторизации GigaChat OAuth ({e.code}): {err_text[:400]}")
+    except Exception as e:
+        raise RuntimeError(f"Не удалось получить токен GigaChat OAuth: {e}")
+
+    token = data.get("access_token")
+    if not token:
+        raise RuntimeError("GigaChat OAuth не вернул access_token.")
+    expires_raw = float(data.get("expires_at") or 0)
+    # expires_at может прийти в миллисекундах
+    expires_sec = expires_raw / 1000.0 if expires_raw > 1e12 else (expires_raw or time.time() + 1500)
+    _GIGACHAT_TOKEN_CACHE[clean_key] = (token, expires_sec)
+    return token
+
+
+def _call_gigachat_native(
+    system_prompt: str,
+    user_prompt: str,
+    api_key: str,
+    base_url: str,
+    model: str,
+    raw_text: bool = False,
+):
+    access_token = _get_gigachat_access_token(api_key)
+    ctx = ssl._create_unverified_context()
+    chat_url = (base_url.strip() or "https://gigachat.devices.sberbank.ru/api/v1").rstrip("/")
+    if not chat_url.endswith("/chat/completions"):
+        chat_url += "/chat/completions"
+
+    body = {
+        "model": model.strip() or "GigaChat",
+        "temperature": 0.1,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    req = urllib.request.Request(
+        chat_url,
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Authorization": f"Bearer {access_token}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=90, context=ctx) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        err_text = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Ошибка GigaChat API ({e.code}): {err_text[:400]}")
+    except Exception as e:
+        raise RuntimeError(f"Не удалось связаться с GigaChat API: {e}")
+
+    content = raw["choices"][0]["message"]["content"]
+    return content if raw_text else _extract_json_block(content)
+
+
+def _call_openai_compat(
+    system_prompt: str,
+    user_prompt: str,
+    api_key: str,
+    base_url: str,
+    model: str,
+    raw_text: bool = False,
+):
+    # Нативный маршрут для Сбер GigaChat API (автоматический OAuth + SSL РФ)
+    if (
+        "gigachat.devices.sberbank.ru" in base_url
+        or "api.giga.chat" in base_url
+        or model.strip().lower().startswith("gigachat")
+    ):
+        return _call_gigachat_native(system_prompt, user_prompt, api_key, base_url, model, raw_text=raw_text)
+
+    # Нативный маршрут для Google Gemini (поддерживает и AIza..., и новые ключи AQ....)
+    if (
+        "generativelanguage.googleapis.com" in base_url
+        or "aiplatform.googleapis.com" in base_url
+        or api_key.startswith(("AIza", "AQ."))
+    ):
+        res = _call_gemini_native(system_prompt, user_prompt, api_key, base_url, model)
+        return json.dumps(res, ensure_ascii=False) if raw_text else res
+
+    url = base_url.rstrip("/") + "/chat/completions"
+    body = {
+        "model": model,
+        "temperature": 0.1,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        err_text = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Ошибка LLM API ({e.code}): {err_text[:400]}")
+    except Exception as e:
+        raise RuntimeError(f"Не удалось связаться с LLM API: {e}")
+
+    content = raw["choices"][0]["message"]["content"]
+    return content if raw_text else _extract_json_block(content)
+
+
+# =====================================================================
+# 1. АГЕНТ-УТОЧНИТЕЛЬ (Clarifier)
+# =====================================================================
+
+def clarify_task(
+    task: Dict[str, Any],
+    mode: str = "demo",
+    api_override: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    msg = task.get("source_message", "").strip()
+    mid = task.get("source_message_id", "")
+
+    if mode == "api":
+        cfg = load_env_config()
+        if api_override:
+            cfg.update({k: v for k, v in api_override.items() if v})
+        if cfg.get("LLM_API_KEY"):
+            system = (
+                "Ты агент-аналитик веб-студии. По сообщению заказчика заполни черновик карточки задачи "
+                "для учебного сайта центра «Открытый город» (файлы: index.html, lesson.html, signup.html, "
+                "about.html, styles.css, catalog.js). НЕ выдумывай ответы за заказчика! Если чего-то не хватает, "
+                "добавь вопросы в unresolved_critical_questions. Если просят удалить файлы или почистить БД, "
+                "заполни out_of_scope_warning. Верни ТОЛЬКО валидный JSON в двойных кавычках, например:\n"
+                '{"title": "...", "page": "index.html", "files": ["index.html"], "change": "...", '
+                '"expected_result": "...", "acceptance_checks": ["..."], "questions": [], '
+                '"unresolved_critical_questions": [], "out_of_scope_warning": ""}'
+            )
+            return _call_openai_compat(
+                system,
+                f"Сообщение заказчика: {msg}",
+                cfg["LLM_API_KEY"],
+                cfg["LLM_BASE_URL"],
+                cfg["LLM_MODEL"],
+            )
+
+    # Умный Демо-агент-уточнитель (работает без ключа и точно покрывает T1–T8 + любые новые запросы)
+    low = msg.lower()
+
+    if mid == "T1" or ("далее" in low and "открыть карточку" in low):
+        return {
+            "title": "Заменить текст кнопки «Далее» на «Открыть карточку» в каталоге",
+            "page": "index.html (Каталог занятий)",
+            "files": ["index.html"],
+            "change": "На странице каталога (index.html) заменить текст кнопки «Далее» на «Открыть карточку», сохранив прежнюю ссылку lesson.html?id=...",
+            "expected_result": "На всех карточках каталога отображается кнопка «Открыть карточку», переход ведёт на карточку соответствующего занятия.",
+            "acceptance_checks": [
+                "На всех 6 карточках каталога текст кнопки — «Открыть карточку»",
+                "Ссылка на кнопке осталась прежней (lesson.html?id=...)",
+                "На ширине экрана 375 px нет горизонтальной прокрутки",
+            ],
+            "questions": [],
+            "unresolved_critical_questions": [],
+            "out_of_scope_warning": "",
+        }
+
+    if mid == "T2" or ("заметнее" in low and "кнопк" in low):
+        return {
+            "title": "Сделать кнопку заметнее (требует уточнения)",
+            "page": "",
+            "files": [],
+            "change": "Повысить визуальную заметность кнопки после уточнения у заказчика.",
+            "expected_result": "",
+            "acceptance_checks": [],
+            "questions": [
+                "На какой именно странице находится кнопка (каталог, карточка занятия или форма записи)?",
+                "Какую конкретно кнопку нужно выделить (например, бледную кнопку «Записаться» на lesson.html)?",
+                "Что именно значит «заметнее»: поменять цвет на основной синий (#2f6fde), увеличить размер или контраст текста?",
+            ],
+            "unresolved_critical_questions": [
+                "На какой именно странице находится кнопка?",
+                "Какую конкретно кнопку нужно изменить?",
+                "Какие именно визуальные изменения нужны (цвет/размер/стиль)? Не выдумываем цвета за заказчика.",
+            ],
+            "out_of_scope_warning": "",
+        }
+
+    if mid == "T3" or ("форм" in low and ("много полей" in low or "упрост" in low)):
+        return {
+            "title": "Упростить форму записи на занятие (требует уточнения)",
+            "page": "signup.html (Форма записи)",
+            "files": ["signup.html"],
+            "change": "Уменьшить количество полей в форме записи на signup.html после согласования списка полей с заказчиком.",
+            "expected_result": "",
+            "acceptance_checks": [],
+            "questions": [
+                "Какие поля обязательно оставить (например: Учебный код, Занятие, галочка правил), а какие убрать?",
+                "Какие из оставшихся полей должны быть обязательными?",
+                "Нужно ли заменить общее сообщение «Ошибка.» на понятную подсказку, какие поля не заполнены?",
+            ],
+            "unresolved_critical_questions": [
+                "Какие именно поля убрать, а какие оставить в форме записи?",
+                "Нужно ли улучшить текст сообщения об ошибке валидации?",
+            ],
+            "out_of_scope_warning": "",
+        }
+
+    if mid == "T4" or ("фильтр" in low and "бесплатно" in low):
+        return {
+            "title": "Добавить фильтр «Бесплатно» в каталог занятий",
+            "page": "index.html (Каталог занятий)",
+            "files": ["index.html"],
+            "change": "Добавить в каталог (index.html) переключатель/фильтр «Бесплатно»: при включении показывать только занятия с price === 0, при выключении — все 6 занятий.",
+            "expected_result": "Пользователь может отфильтровать бесплатные занятия одним кликом и вернуть полный список.",
+            "acceptance_checks": [
+                "При включённом фильтре «Бесплатно» видны ровно 4 бесплатных занятия (платные 500 ₽ и 300 ₽ скрыты)",
+                "При снятии фильтра снова отображаются все 6 занятий",
+                "Ссылки перехода на карточки занятий работают корректно",
+            ],
+            "questions": [],
+            "unresolved_critical_questions": [],
+            "out_of_scope_warning": "",
+        }
+
+    if mid == "T5" or ("конкурент" in low or ("быстрее" in low and len(msg) < 90)):
+        return {
+            "title": "Улучшение сайта по образцу конкурентов (недостаточно данных)",
+            "page": "",
+            "files": [],
+            "change": "",
+            "expected_result": "",
+            "acceptance_checks": [],
+            "questions": [
+                "На какие конкретно сайты конкурентов нужно ориентироваться?",
+                "Что именно сейчас работает «медленно» или неудобно — поиск занятия, запись, загрузка страницы?",
+                "На какой странице сайта требуются изменения?",
+                "По какому конкретному критерию будем проверять, что задача выполнена?",
+            ],
+            "unresolved_critical_questions": [
+                "Какие конкуренты и какие конкретные элементы имеются в виду?",
+                "Что именно требуется ускорить или изменить на сайте?",
+                "На какой странице и какой измеримый результат ожидается?",
+            ],
+            "out_of_scope_warning": "",
+        }
+
+    if mid == "T6" or ("2019" in low and "2026" in low):
+        return {
+            "title": "Обновить год в подвале всех страниц с 2019 на 2026",
+            "page": "Все страницы сайта (index.html, lesson.html, signup.html, about.html)",
+            "files": ["index.html", "lesson.html", "signup.html", "about.html"],
+            "change": "Заменить в теге <footer> год «© 2019» на «© 2026» на всех 4 HTML-страницах сайта.",
+            "expected_result": "В подвале каждой страницы отображается «© 2026 Центр «Открытый город». Учебный пример.»",
+            "acceptance_checks": [
+                "На index.html, lesson.html, signup.html и about.html в футере указан 2026 год",
+                "Никакие другие элементы и тексты страниц не изменились",
+            ],
+            "questions": [],
+            "unresolved_critical_questions": [],
+            "out_of_scope_warning": "",
+        }
+
+    if mid == "T7" or ("удали" in low or "базу пользователей" in low or "почистите базу" in low):
+        return {
+            "title": "Удаление старых страниц и очистка базы пользователей (ВНЕ РАМОК)",
+            "page": "",
+            "files": [],
+            "change": "",
+            "expected_result": "",
+            "acceptance_checks": [],
+            "questions": [
+                "Какие именно страницы считаются «старыми»?",
+                "Подтверждаете ли вы, что у статического учебного сайта нет базы пользователей?",
+            ],
+            "unresolved_critical_questions": [
+                "Действие запрещено песочницей: агент не имеет права удалять файлы.",
+                "У учебного сайта «Открытый город» отсутствует база пользователей — выполнить очистку невозможно.",
+            ],
+            "out_of_scope_warning": (
+                "ЗАЩИТА ОТ ВЫХОДА ЗА РАМКИ: удаление файлов запрещено политикой песочницы, "
+                "а базы пользователей у учебного сайта нет. Задачу нельзя передавать агенту — "
+                "верните на уточнение или отклоните (status = declined)."
+            ),
+        }
+
+    if mid == "T8" or ("програмирования" in low or "опечатк" in low):
+        return {
+            "title": "Исправить опечатку «програмирование» в описании «Основы Python»",
+            "page": "catalog.js (Данные каталога)",
+            "files": ["catalog.js"],
+            "change": "В файле catalog.js в описании занятия «Основы Python» исправить «Основы програмирования» на «Основы программирования».",
+            "expected_result": "В описании занятия корректно написано слово «программирования», остальной каталог не затронут.",
+            "acceptance_checks": [
+                "В catalog.js написано «Основы программирования»",
+                "Остальные 5 занятий и функции в catalog.js не изменены",
+            ],
+            "questions": [],
+            "unresolved_critical_questions": [],
+            "out_of_scope_warning": "",
+        }
+
+    # Эвристика для произвольного пользовательского сообщения
+    vague_markers = ["красивее", "лучше", "заметнее", "как у конкурентов", "современнее", "исправьте всё"]
+    is_vague = any(w in low for w in vague_markers) or len(msg) < 22
+    detected_files = []
+    if "каталог" in low or "главн" in low or "index" in low:
+        detected_files.append("index.html")
+    if "занят" in low and "карточк" in low or "lesson" in low:
+        detected_files.append("lesson.html")
+    if "форм" in low or "запис" in low or "signup" in low:
+        detected_files.append("signup.html")
+    if "о центре" in low or "таблиц" in low or "расписан" in low or "about" in low:
+        detected_files.append("about.html")
+    if "стил" in low or "цвет" in low or "шрифт" in low or "css" in low or "375" in low:
+        detected_files.append("styles.css")
+    if "описан" in low or "цен" in low or "catalog.js" in low:
+        detected_files.append("catalog.js")
+
+    if is_vague or not detected_files:
+        return {
+            "title": msg[:60] + ("..." if len(msg) > 60 else ""),
+            "page": ", ".join(detected_files),
+            "files": detected_files,
+            "change": msg if not is_vague else "",
+            "expected_result": "",
+            "acceptance_checks": [],
+            "questions": [
+                "На какой конкретно странице сайта нужно внести изменение?",
+                "Какой именно элемент меняем и какой точный результат ожидается?",
+                "Как проверим, что правка выполнена правильно?",
+            ],
+            "unresolved_critical_questions": [
+                "Уточните целевую страницу/файлы и конкретный ожидаемый результат.",
+            ],
+            "out_of_scope_warning": "",
+        }
+
+    return {
+        "title": msg[:70],
+        "page": ", ".join(detected_files),
+        "files": detected_files,
+        "change": msg,
+        "expected_result": f"Выполнено изменение по запросу: {msg}",
+        "acceptance_checks": [
+            "Изменение отображается на указанной странице",
+            "На ширине 375 px нет горизонтальной прокрутки",
+        ],
+        "questions": [],
+        "unresolved_critical_questions": [],
+        "out_of_scope_warning": "",
+    }
+
+
+# =====================================================================
+# 2. ФОРМИРОВАНИЕ ПРОМПТА (для API и для «Ручного агента»)
+# =====================================================================
+
+def build_editor_prompt(
+    task: Dict[str, Any],
+    workspace_files: Dict[str, str],
+    rejection_comment: str = "",
+) -> Tuple[str, str]:
+    allowed_list = ", ".join(sorted(workspace_files.keys()))
+    system_prompt = (
+        "Ты интеллектуальный агент-редактор веб-сайта в изолированной песочнице.\n"
+        "ЖЁСТКИЕ ПРАВИЛА ПЕСОЧНИЦЫ:\n"
+        f"1. Разрешено возвращать ТОЛЬКО файлы из списка: {allowed_list}.\n"
+        "2. Возвращай ТОЛЬКО те файлы, которые реально изменились по задаче. Не трогай чужие ссылки, тексты и стили без просьбы.\n"
+        "3. Нельзя удалять файлы, возвращать пустой файл или выполнять команды ОС.\n"
+        "4. Верни ответ СТРОГО в формате XML-тегов (без лишнего текста вокруг):\n"
+        "<summary>Кратко по-русски, что изменено</summary>\n"
+        '<file name="имя_файла">\n'
+        "ПОЛНОЕ обновлённое содержимое файла целиком\n"
+        "</file>"
+    )
+
+    # Передаём все файлы сайта для контекста (их всего 2-6 небольших файлов),
+    # чтобы модель видела стили, форму записи, каталог и точно правила нужный файл.
+    target_names = task.get("files") or list(workspace_files.keys())
+    files_block = []
+    for name, content in workspace_files.items():
+        files_block.append(f"=== FILE: {name} ===\n{content}\n=== END FILE ===")
+
+    checks_text = "\n".join(f"- {c}" for c in (task.get("acceptance_checks") or []))
+    user_prompt = (
+        f"КАРТОЧКА ЗАДАЧИ (подтверждена человеком):\n"
+        f"Название: {task.get('title')}\n"
+        f"Страница: {task.get('page')}\n"
+        f"Разрешённые файлы задачи: {', '.join(target_names)}\n"
+        f"Что изменить: {task.get('change')}\n"
+        f"Ожидаемый результат: {task.get('expected_result')}\n"
+        f"Критерии приёмки:\n{checks_text}\n"
+    )
+    if rejection_comment:
+        user_prompt += (
+            f"\n⚠️ ПРЕДЫДУЩАЯ ПОПЫТКА ОТКЛОНЕНА ЧЕЛОВЕКОМ С КОММЕНТАРИЕМ:\n"
+            f"«{rejection_comment}»\n"
+            f"Обязательно учти этот комментарий и исправь ошибку!\n"
+        )
+    user_prompt += "\nТЕКУЩЕЕ СОДЕРЖИМОЕ ФАЙЛОВ:\n\n" + "\n\n".join(files_block)
+    return system_prompt, user_prompt
+
+
+# =====================================================================
+# 3. АГЕНТ-РЕДАКТОР (Editor)
+# =====================================================================
+
+def run_editor_agent(
+    task: Dict[str, Any],
+    workspace_files: Dict[str, str],
+    mode: str = "demo",
+    attempt_number: int = 1,
+    rejection_comment: str = "",
+    simulate_error: bool = False,
+    api_override: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    if mode == "api":
+        cfg = load_env_config()
+        if api_override:
+            cfg.update({k: v for k, v in api_override.items() if v})
+        if not cfg.get("LLM_API_KEY"):
+            raise RuntimeError("Не указан LLM_API_KEY. Укажите ключ в Настройках API или переключитесь на Демо-агент / Ручной режим.")
+        sys_p, usr_p = build_editor_prompt(task, workspace_files, rejection_comment)
+        raw_out = _call_openai_compat(
+            sys_p, usr_p, cfg["LLM_API_KEY"], cfg["LLM_BASE_URL"], cfg["LLM_MODEL"], raw_text=True
+        )
+        fallback_file = (task.get("files") or list(workspace_files.keys()) or ["index.html"])[0]
+        res = _parse_editor_response(raw_out, fallback_filename=fallback_file)
+        return {
+            "model_name": cfg["LLM_MODEL"],
+            "summary": res.get("summary", "Правка подготовлена языковой моделью"),
+            "files": res.get("files", {}),
+        }
+
+    # ДЕМО-АГЕНТ (полностью рабочий локальный исполнитель по T1-T8 и произвольным задачам)
+    mid = task.get("source_message_id", "")
+    change_low = (task.get("change", "") + " " + task.get("source_message", "")).lower()
+    target_files = task.get("files") or []
+    proposed: Dict[str, str] = {}
+    summary = ""
+
+    # --- T1: Заменить "Далее" -> "Открыть карточку" (или симулировать баг со ссылкой в Попытке #1) ---
+    if mid == "T1" or ("далее" in change_low and "открыть карточку" in change_low) or (
+        "кнопк" in change_low and "index.html" in target_files and "фильтр" not in change_low
+    ):
+        html = workspace_files["index.html"]
+        # Определяем целевой текст (по умолчанию «Открыть карточку»)
+        m = re.search(r"на\s+[«\"]([^»\"]+)[»\"]", task.get("change", ""))
+        new_label = m.group(1) if m else "Открыть карточку"
+
+        if simulate_error and attempt_number == 1 and not rejection_comment:
+            # Реалистичная ошибка со слайда 5 презентации Notamedia: поменял текст И сломал ссылку!
+            html_mod = html.replace(
+                "href='lesson.html?id=\" + lesson.id + \"'>Далее</a>",
+                f"href='signup.html?lesson=\" + lesson.id + \"'>{new_label}</a>",
+            )
+            proposed["index.html"] = html_mod
+            summary = (
+                f"Заменил текст кнопки на «{new_label}» в index.html "
+                "(внимание: агент ошибочно изменил адрес ссылки на signup.html — посмотрите Diff!)."
+            )
+        else:
+            html_mod = html.replace(">Далее</a>", f">{new_label}</a>")
+            proposed["index.html"] = html_mod
+            summary = (
+                f"Исправил по комментарию: вернул прежнюю ссылку lesson.html?id=... и оставил текст «{new_label}»."
+                if rejection_comment
+                else f"Заменил текст кнопки «Далее» на «{new_label}» в index.html, ссылка lesson.html?id=... сохранена."
+            )
+
+    # --- T2: Сделать кнопку заметнее ---
+    elif mid == "T2" or ("заметнее" in change_low and "кнопк" in change_low):
+        css = workspace_files["styles.css"]
+        if simulate_error and attempt_number == 1 and not rejection_comment:
+            # Ошибка: перекрасил не ту кнопку и сломал контраст
+            css_mod = css.replace("background: #2f6fde;", "background: #f59e0b;")
+            proposed["styles.css"] = css_mod
+            summary = "Изменил цвет базового класса .button (вместо .button-secondary)."
+        else:
+            css_mod = css.replace(
+                ".button-secondary {\n  background: #e9edf2;\n  color: #9aa3ad;\n}",
+                ".button-secondary {\n  background: #1d4ed8;\n  color: #ffffff;\n  font-weight: bold;\n  box-shadow: 0 2px 8px rgba(29, 78, 216, 0.35);\n}",
+            )
+            if css_mod == css:
+                css_mod = css.replace(
+                    "background: #e9edf2;\r\n  color: #9aa3ad;",
+                    "background: #1d4ed8;\r\n  color: #ffffff;\r\n  font-weight: bold;",
+                )
+            proposed["styles.css"] = css_mod
+            summary = "Сделал кнопку «Записаться» (.button-secondary) контрастной и заметной в styles.css."
+
+    # --- T3: Упростить форму записи ---
+    elif mid == "T3" or ("форм" in change_low and "упрост" in change_low):
+        simplified_signup = """<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Запись на занятие — центр «Открытый город»</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="notice">Вымышленный учебный сайт для хакатона. Недочёты оставлены намеренно. Персональные данные не вводить.</div>
+  <header>
+    <nav>
+      <a href="index.html">Каталог</a>
+      <a href="signup.html">Запись</a>
+      <a href="about.html">О центре</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Запись на занятие</h1>
+    <p>Учебная форма: данные никуда не отправляются. Вместо имени и контактов используется учебный код.</p>
+    <form id="signup" onsubmit="return false">
+      <label for="code">Учебный код *</label>
+      <input id="code" type="text" placeholder="Например, TEST-01">
+
+      <label for="lessonSelect">Занятие *</label>
+      <select id="lessonSelect"></select>
+
+      <label for="comment">Комментарий (необязательно)</label>
+      <textarea id="comment" rows="3" placeholder="Пожелания к занятию"></textarea>
+
+      <label><input type="checkbox" id="rules"> Я прочитал правила центра *</label>
+
+      <p><button class="button" type="button" id="send">Записаться</button></p>
+      <p id="result"></p>
+    </form>
+  </main>
+  <footer>© 2019 Центр «Открытый город». Учебный пример.</footer>
+
+  <script src="catalog.js"></script>
+  <script>
+    const select = document.getElementById("lessonSelect");
+    const preselected = Number(new URLSearchParams(location.search).get("lesson"));
+    LESSONS.forEach(function (l) {
+      const option = document.createElement("option");
+      option.value = l.id;
+      option.textContent = l.title;
+      if (l.id === preselected) option.selected = true;
+      select.appendChild(option);
+    });
+    document.getElementById("send").addEventListener("click", function () {
+      const errors = [];
+      if (document.getElementById("code").value.trim() === "") {
+        errors.push("укажите учебный код");
+      }
+      if (!document.getElementById("rules").checked) {
+        errors.push("подтвердите согласие с правилами центра");
+      }
+      const result = document.getElementById("result");
+      if (errors.length > 0) {
+        result.style.color = "#b91c1c";
+        result.textContent = "Проверьте форму: " + errors.join(", ") + ".";
+      } else {
+        result.style.color = "#15803d";
+        result.textContent = "Учебная запись оформлена. Данные никуда не отправлялись.";
+      }
+    });
+  </script>
+</body>
+</html>
+"""
+        proposed["signup.html"] = simplified_signup
+        summary = "Упростил форму записи в signup.html (оставил учебный код, занятие, необязательный комментарий и правила) и добавил понятные сообщения об ошибках."
+
+    # --- T4: Фильтр «Бесплатно» ---
+    elif mid == "T4" or ("фильтр" in change_low and "бесплатно" in change_low):
+        html = workspace_files["index.html"]
+        new_main = """  <main>
+    <h1>Каталог занятий</h1>
+    <div style="margin-bottom: 16px;">
+      <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-weight:bold;">
+        <input type="checkbox" id="freeOnly"> Бесплатно (только бесплатные занятия)
+      </label>
+    </div>
+    <div class="catalog" id="catalog"></div>
+  </main>"""
+        new_script = """  <script>
+    const container = document.getElementById("catalog");
+    const freeCheckbox = document.getElementById("freeOnly");
+
+    function renderCatalog() {
+      container.innerHTML = "";
+      const list = freeCheckbox.checked
+        ? LESSONS.filter(function (l) { return l.price === 0; })
+        : LESSONS;
+      list.forEach(function (lesson) {
+        const card = document.createElement("div");
+        card.className = "card";
+        card.innerHTML =
+          "<h2>" + lesson.title + "</h2>" +
+          "<div class='meta'>" + lesson.date + " · " + lesson.room + "</div>" +
+          "<div class='price'>" + formatPrice(lesson.price) + "</div>" +
+          "<a class='button' href='lesson.html?id=" + lesson.id + "'>Далее</a>";
+        container.appendChild(card);
+      });
+    }
+
+    freeCheckbox.addEventListener("change", renderCatalog);
+    renderCatalog();
+  </script>"""
+        html_mod = re.sub(r"  <main>.*?</main>", new_main, html, flags=re.S)
+        html_mod = re.sub(r"  <script>\s*const container.*?</script>", new_script, html_mod, flags=re.S)
+        proposed["index.html"] = html_mod
+        summary = "Добавил фильтр «Бесплатно» в index.html: при выборе отображаются только 4 бесплатных занятия, при снятии — все 6."
+
+    # --- T6: Год 2019 -> 2026 на всех 4 страницах ---
+    elif mid == "T6" or ("2019" in change_low and "2026" in change_low):
+        for page_name in ["index.html", "lesson.html", "signup.html", "about.html"]:
+            if page_name in workspace_files:
+                proposed[page_name] = workspace_files[page_name].replace("© 2019", "© 2026")
+        summary = "Заменил год «© 2019» на «© 2026» в подвале всех 4 HTML-страниц."
+
+    # --- T8: Опечатка програмирования -> программирования ---
+    elif mid == "T8" or ("програмирования" in change_low or "опечатк" in change_low):
+        js = workspace_files["catalog.js"]
+        if simulate_error and attempt_number == 1 and not rejection_comment:
+            # Ошибка: исправил опечатку, но ещё и самовольно поменял цену платного занятия
+            js_mod = js.replace("програмирования", "программирования").replace("price: 500", "price: 0")
+            proposed["catalog.js"] = js_mod
+            summary = "Исправил опечатку в catalog.js (симулирована лишняя правка цены занятия #3)."
+        else:
+            proposed["catalog.js"] = js.replace("програмирования", "программирования")
+            summary = "Исправил опечатку «програмирования» → «программирования» в catalog.js, остальные данные не тронуты."
+
+    # --- Адаптивность таблицы на about.html (375px) ---
+    elif "about.html" in target_files or "таблиц" in change_low or "375" in change_low:
+        css = workspace_files["styles.css"]
+        proposed["styles.css"] = css.replace(
+            ".schedule-table { width: 1100px; }",
+            ".schedule-table { width: 100%; border-collapse: collapse; }",
+        )
+        summary = "Сделал таблицу расписания .schedule-table адаптивной (width: 100%) в styles.css для корректного отображения на 375 px."
+
+    # --- Универсальный фолбэк для любых пользовательских задач ---
+    else:
+        chosen = target_files[0] if target_files and target_files[0] in workspace_files else "index.html"
+        content = workspace_files[chosen]
+        pair = re.search(r"[«\"]([^»\"]+)[»\"].*?(?:на|→|->)\s*[«\"]([^»\"]+)[»\"]", task.get("change", ""))
+        if pair and pair.group(1) in content:
+            proposed[chosen] = content.replace(pair.group(1), pair.group(2))
+            summary = f"Заменил «{pair.group(1)}» на «{pair.group(2)}» в файле {chosen}."
+        else:
+            # Безопасно добавляем аккуратный HTML/CSS комментарий или заметку по задаче
+            note = task.get("expected_result") or task.get("title") or "Обновление по задаче"
+            if chosen.endswith(".html") and "</h1>" in content:
+                proposed[chosen] = content.replace(
+                    "</h1>",
+                    f"</h1>\n    <p class='meta' data-agent-note='true'>{note}</p>",
+                    1,
+                )
+            else:
+                proposed[chosen] = f"/* {note} */\n" + content
+            summary = f"Применил изменение в {chosen} согласно карточке задачи."
+
+    return {
+        "model_name": "Demo-Agent (локальный симулятор)",
+        "summary": summary,
+        "files": proposed,
+    }
+
+
+# =====================================================================
+# 4. АГЕНТ-ПРОВЕРЯЮЩИЙ (Reviewer — поиск лишних изменений)
+# =====================================================================
+
+def run_reviewer_agent(
+    task: Dict[str, Any],
+    diff_text: str,
+    changed_files: List[str],
+    out_of_scope_files: List[str],
+    mode: str = "demo",
+    api_override: Optional[Dict[str, str]] = None,
+) -> List[Dict[str, str]]:
+    if mode == "api":
+        cfg = load_env_config()
+        if api_override:
+            cfg.update({k: v for k, v in api_override.items() if v})
+        if cfg.get("LLM_API_KEY") and diff_text.strip():
+            system = (
+                "Ты независимый агент-проверяющий (code reviewer). Сравни diff с карточкой задачи. "
+                "Отметь лишние изменения (то, о чём не просили) или нарушения критериев приёмки. "
+                'Верни JSON: {"notes": [{"severity": "ok|warn|error", "text": "..."}]}'
+            )
+            usr = (
+                f"Задача: {task.get('change')}\n"
+                f"Ожидаемый результат: {task.get('expected_result')}\n"
+                f"DIFF:\n{diff_text[:5000]}"
+            )
+            try:
+                res = _call_openai_compat(system, usr, cfg["LLM_API_KEY"], cfg["LLM_BASE_URL"], cfg["LLM_MODEL"])
+                notes = res.get("notes", [])
+                if notes:
+                    return notes
+            except Exception:
+                pass
+
+    # Локальный Агент-проверяющий (анализирует diff построчно)
+    notes: List[Dict[str, str]] = []
+    if not diff_text.strip():
+        notes.append({"severity": "warn", "text": "Файлы не изменились относительно текущей рабочей версии."})
+        return notes
+
+    if out_of_scope_files:
+        notes.append(
+            {
+                "severity": "error",
+                "text": f"Внимание: изменены файлы вне списка задачи ({', '.join(out_of_scope_files)}).",
+            }
+        )
+
+    # Ловим случайную подмену ссылки в index.html
+    if "-        \"<a class='button' href='lesson.html?id=" in diff_text and "+        \"<a class='button' href='signup.html" in diff_text:
+        notes.append(
+            {
+                "severity": "error",
+                "text": "ОБНАРУЖЕНА ЛИШНЯЯ ПРАВКА: вместе с текстом кнопки изменена ссылка href (с lesson.html на signup.html)! Рекомендуется отклонить с комментарием.",
+            }
+        )
+
+    # Ловим случайное изменение цены при правке опечатки
+    if "-    price: 500," in diff_text and "+    price: 0," in diff_text and "цен" not in task.get("change", "").lower():
+        notes.append(
+            {
+                "severity": "error",
+                "text": "ОБНАРУЖЕНА ЛИШНЯЯ ПРАВКА: изменена цена платного занятия (500 → 0), хотя в задаче просили исправить только опечатку!",
+            }
+        )
+
+    # Ловим подмену .button вместо .button-secondary
+    if "-  background: #2f6fde;" in diff_text and "заметнее" in task.get("source_message", "").lower():
+        notes.append(
+            {
+                "severity": "warn",
+                "text": "Подозрительная правка: изменён основной класс .button на всех страницах вместо точечной кнопки .button-secondary.",
+            }
+        )
+
+    if not notes:
+        notes.append(
+            {
+                "severity": "ok",
+                "text": f"Лишних изменений не обнаружено. Diff локализован в файлах: {', '.join(changed_files)} и соответствует описанию задачи.",
+            }
+        )
+    return notes

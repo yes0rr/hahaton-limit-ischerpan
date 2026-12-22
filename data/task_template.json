@@ -1,0 +1,44 @@
+{
+  "source_message_id": "",
+  "source_message": "",
+  "title": "",
+  "page": "",
+  "files": [],
+  "change": "",
+  "expected_result": "",
+  "acceptance_checks": [],
+  "questions": [],
+  "unresolved_critical_questions": [],
+  "status": "draft",
+  "human_confirmed": false,
+  "attempts": [
+    {
+      "number": 1,
+      "created_at": "",
+      "changed_files": [],
+      "diff": "",
+      "decision": "pending",
+      "comment": ""
+    }
+  ],
+  "required_fields": [
+    "source_message",
+    "title",
+    "page",
+    "change",
+    "expected_result",
+    "acceptance_checks"
+  ],
+  "statuses": {
+    "draft": "черновик: заполняется карточка или есть открытые вопросы",
+    "confirmed": "человек подтвердил задачу, её можно передать агенту",
+    "in_progress": "агент готовит правку",
+    "review": "правка готова, человек смотрит изменения",
+    "accepted": "правка принята и применена к рабочей копии сайта",
+    "rejected": "попытка отклонена с комментарием, нужна новая попытка",
+    "rolled_back": "принятая правка отменена",
+    "declined": "задача не будет выполняться (вне рамок или небезопасна)"
+  },
+  "handover_rule": "Передать агенту можно, только если заполнены все обязательные поля, acceptance_checks содержит хотя бы один непустой критерий, unresolved_critical_questions пуст и человек явно подтвердил карточку. Список questions может быть пустым, если уточнять нечего.",
+  "sandbox_rule": "Агент меняет только файлы из папки site/. Он не выполняет команды, не удаляет файлы и ничего не публикует. Принимает правку только человек."
+}

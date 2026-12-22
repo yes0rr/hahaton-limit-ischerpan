@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Notamedia AI — Агент правок сайтов</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Левая колонка: 1 вкладка = 1 сайт -->
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand">
+          <div class="brand-dot">N</div>
+          <div>
+            <div class="brand-name">Notamedia AI</div>
+            <div class="brand-sub">Агент правок сайтов</div>
+          </div>
+        </div>
+        <button class="new-chat-btn" id="btnAddSite">+ Подключить сайт</button>
+      </div>
+
+      <div class="sidebar-section-label">Сайты (проекты)</div>
+      <div id="siteList" class="chat-list"></div>
+
+      <div class="sidebar-footer">
+        <div class="sandbox-pill" title="Каждый сайт изолирован в своей песочнице. Нет команд ОС, удаления и автопубликации.">
+          🔒 Изолированная песочница
+        </div>
+        <div class="footer-actions">
+          <button class="icon-pill" id="btnOpenStats" title="Статистика, Git и отчёт по сайту">📊 Отчёт</button>
+          <button class="icon-pill" id="btnApiSettings" title="Настройки LLM API">⚙ API</button>
+          <button class="icon-pill danger" id="btnResetDemo" title="Сбросить демо в начало">↺ Сброс</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Центр: единый чат с ИИ по выбранному сайту -->
+    <section class="chat-pane">
+      <header class="chat-header">
+        <div class="chat-header-left">
+          <span class="site-globe">🌐</span>
+          <div style="min-width:0;">
+            <div class="chat-title" id="hdrSiteName">Центр «Открытый город»</div>
+            <div class="chat-sub" id="hdrSiteDomain">open-city.local</div>
+          </div>
+        </div>
+        <div class="chat-header-right">
+          <button class="icon-pill accent hidden" id="btnTogglePresets">📥 Кейсы T1–T8</button>
+          <select id="agentMode" class="mini-select" title="Режим работы агента">
+            <option value="demo">⚡ Демо-агент</option>
+            <option value="api">🌐 LLM API</option>
+            <option value="manual">✋ Ручной чат</option>
+          </select>
+          <button class="icon-pill" id="btnToggleAudit" title="Открыть журнал правок сайта">🕒 Журнал</button>
+        </div>
+      </header>
+
+      <!-- Выпадающая полка входящих учебных сообщений (T1-T8) для «Открытого города» -->
+      <div id="presetsDrawer" class="presets-drawer hidden"></div>
+
+      <div class="chat-stream" id="chatStream"></div>
+
+      <!-- Нижнее умное поле ввода -->
+      <div class="composer-wrap">
+        <div class="composer-context" id="composerContext"></div>
+        <div class="composer-hints" id="composerHints"></div>
+        <div class="composer">
+          <textarea
+            id="chatInput"
+            rows="1"
+            placeholder="Напишите, что изменить на этом сайте..."
+          ></textarea>
+          <button class="send-btn" id="btnSend" title="Отправить (Enter)">↑</button>
+        </div>
+        <div class="composer-foot">
+          <label class="tiny-toggle" title="В 1-й попытке агент намеренно сломает ссылку — удобно показать проверку и доработку на защите">
+            <input type="checkbox" id="chkSimError">
+            <span>Симулировать ошибку в 1-й попытке</span>
+          </label>
+          <span class="composer-tip" id="composerTip">Enter — отправить в чат сайта</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Правая колонка: живой предпросмотр выбранного сайта -->
+    <section class="preview-pane">
+      <header class="preview-header">
+        <div class="seg-group">
+          <button class="seg-btn active" id="btnSrcStaging">После (черновик)</button>
+          <button class="seg-btn" id="btnSrcLive">До (живой сайт)</button>
+        </div>
+
+        <div class="preview-tools">
+          <select id="previewPageSelect" class="mini-select"></select>
+          <div class="seg-group">
+            <button class="seg-btn active" id="btnWidthDesk" title="Десктоп">🖥</button>
+            <button class="seg-btn" id="btnWidthMob" title="Телефон 375 px">📱 375px</button>
+          </div>
+          <a class="icon-pill" id="btnOpenLiveTab" href="/site/live/index.html" target="_blank" rel="noopener" title="Открыть рабочий сайт в новой вкладке">↗</a>
+        </div>
+      </header>
+
+      <div class="preview-status-bar">
+        <span id="previewUrlLabel">Рабочий сайт</span>
+        <span id="scrollBadge" class="scroll-badge">Готово</span>
+      </div>
+
+      <div class="preview-stage">
+        <iframe id="previewFrame" class="preview-iframe" src="/site/live/index.html"></iframe>
+      </div>
+    </section>
+  </div>
+
+  <!-- Модалка подключения нового сайта -->
+  <div id="addSiteModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>🌐 Подключить новый сайт</h3>
+        <button class="close-btn" data-close="addSiteModal">✕</button>
+      </div>
+      <p class="muted">Создаст отдельную вкладку-проект со своей изолированной песочницей, Git-историей и собственным чатом правок.</p>
+      <label class="field">
+        <span>Название сайта *</span>
+        <input id="newSiteName" type="text" placeholder="Например: Кофейня «Утро» или Портал ТУСУР">
+      </label>
+      <label class="field">
+        <span>Домен (необязательно)</span>
+        <input id="newSiteDomain" type="text" placeholder="Например: coffee-utro.ru">
+      </label>
+      <div class="modal-foot">
+        <button class="btn btn-primary" id="btnConfirmAddSite">Создать проект</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модалка журнала сайта -->
+  <div id="auditModal" class="modal hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3>🕒 Журнал правок сайта <span id="auditSiteTitle"></span></h3>
+        <button class="close-btn" data-close="auditModal">✕</button>
+      </div>
+      <p class="muted">Полная хронология сообщений, карточек, попыток агента и решений человека с точными датой и временем.</p>
+      <div id="auditBody" class="audit-list"></div>
+    </div>
+  </div>
+
+  <!-- Модалка настроек API -->
+  <div id="apiModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>⚙ Настройки LLM API</h3>
+        <button class="close-btn" data-close="apiModal">✕</button>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+        <button class="quick-chip" id="presetGigaChat">🟢 GigaChat (Сбер)</button>
+        <button class="quick-chip" id="presetOpenRouter">🌐 OpenRouter</button>
+        <button class="quick-chip" id="presetGemini">✨ Gemini</button>
+      </div>
+      <p class="muted" id="apiHint">Для GigaChat вставьте <b>Authorization key</b> из Sber Studio — токен OAuth подтянется автоматически.</p>
+      <label class="field"><span>Base URL</span><input id="apiBaseUrl" type="text" placeholder="https://gigachat.devices.sberbank.ru/api/v1"></label>
+      <label class="field"><span>Модель</span><input id="apiModel" type="text" placeholder="GigaChat"></label>
+      <label class="field"><span>API Key / Authorization key</span><input id="apiKey" type="password" placeholder="Вставьте ключ..."></label>
+      <div class="modal-foot">
+        <button class="btn btn-primary" id="saveApiSettings">Сохранить и включить ИИ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модалка статистики и отчёта -->
+  <div id="statsModal" class="modal hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3>📊 Статистика, Git и отчёт заказчику</h3>
+        <button class="close-btn" data-close="statsModal">✕</button>
+      </div>
+      <div id="statsBody"></div>
+    </div>
+  </div>
+
+  <!-- Модалка ручного агента -->
+  <div id="manualModal" class="modal hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3>✋ Ручной режим (через любой чат с ИИ)</h3>
+        <button class="close-btn" data-close="manualModal">✕</button>
+      </div>
+      <p class="muted">Скопируйте запрос в любой чат (GigaChat / ChatGPT / Claude) и вставьте JSON-ответ ниже.</p>
+      <label class="field"><span>Запрос для модели</span><textarea id="manualPromptText" rows="7" readonly></textarea></label>
+      <div style="margin-bottom:10px;"><button class="btn btn-ghost btn-sm" id="btnCopyPrompt">📋 Скопировать промпт</button></div>
+      <label class="field"><span>Ответ модели (JSON)</span><textarea id="manualResponseText" rows="7" placeholder='{"summary": "...", "files": {"index.html": "..."}}'></textarea></label>
+      <div class="modal-foot">
+        <button class="btn btn-primary" id="btnSubmitManual">Загрузить ответ как попытку</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
