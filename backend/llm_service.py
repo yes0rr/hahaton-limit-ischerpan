@@ -1184,7 +1184,7 @@ def run_reviewer_agent(
         notes.append(
             {
                 "severity": "ok",
-                "text": f"Лишних изменений не обнаружено. Diff локализован в файлах: {', '.join(changed_files)} и соответствует описанию задачи.",
+                "text": f"Лишних изменений не обнаружено. Изменения есть только в файлах: {', '.join(changed_files)} и соответствует описанию задачи.",
             }
         )
     return notes

@@ -3556,7 +3556,7 @@
           <div class="proposal-card">
             <div class="proposal-head">
               <div class="proposal-head-title">${ICONS.code}<span>Предложение агента · ${esc(filesLabel)}</span></div>
-              <button type="button" class="btn btn-ghost btn-xs" data-toggle-diff="${esc(diffKey)}">${showDiff ? "Скрыть diff" : "Показать diff"}</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-toggle-diff="${esc(diffKey)}">${showDiff ? "Скрыть изменения" : "Показать изменения"}</button>
             </div>
             ${checksHtml ? `<ul class="proposal-checks">${checksHtml}</ul>` : ""}
             ${notesHtml}
