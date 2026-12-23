@@ -2750,14 +2750,15 @@
       return;
     }
 
-    // 3. Иначе вставляем в нижний чат
+    // 3. Иначе возвращаем пользователя в чат с прикреплённым элементом
     state.pickedElement = Object.assign({}, el, { autoPrefix });
-    if (state.mobilePreviewOpen) {
-      state.mobilePreviewOpen = false;
-      state.pickerActive = false;
+    state.pickerActive = false;
+    state.mobilePreviewOpen = false;
+    if (state.previewFullscreen) {
+      setPreviewFullscreen(false);
     }
-    if (!state.composerText.trim() || state.composerText === prevAuto) {
-      state.composerText = autoPrefix;
+    if (prevAuto && state.composerText === prevAuto) {
+      state.composerText = "";
     }
     render();
     const inp = document.getElementById("composerInput");
@@ -2897,16 +2898,25 @@
     const site = getActiveSite();
     if (!site || !text) return;
     state.builderActive = false;
+    if (state.previewFullscreen) setPreviewFullscreen(false);
     if (window.NMBuilder) window.NMBuilder.sync({ active: false });
+    state.activeTaskId = null;
+    state.pendingUserMessage = text;
+    state.chatError = "";
     const ok = await withBusy("Отправляю правки конструктора как задачу...", async () => {
       const created = await api("/api/tasks", {
         method: "POST",
         body: JSON.stringify({ source_message: text, site_id: site.id, from_constructor: true }),
       });
-      await api(`/api/tasks/${created.id}/clarify`, {
-        method: "POST",
-        body: JSON.stringify(buildApiPayload()),
-      });
+      try {
+        await api(`/api/tasks/${created.id}/clarify`, {
+          method: "POST",
+          body: JSON.stringify(buildApiPayload()),
+        });
+      } catch (clarifyErr) {
+        await loadServerState(site.id, created.id);
+        throw clarifyErr;
+      }
       await loadServerState(site.id, created.id);
       return true;
     });
@@ -3209,6 +3219,8 @@
           method: "POST",
           body: JSON.stringify({ comment: "" }),
         });
+        previewHtmlCache.clear();
+        state.previewTab = "after";
         await loadServerState(state.activeSiteId, task.id);
         toast(`Правка «${name}» применена к сайту`, "success");
       }),
@@ -3885,6 +3897,66 @@
     return state.tasks.filter((t) => /^T\d+$/i.test(String(t.source_message_id || "").trim()));
   }
 
+  function formatTaskPreviewText(rawText) {
+    const raw = String(rawText || "").trim();
+    if (!raw) return "";
+    if (raw.startsWith("Конструктор сайтов:")) {
+      const firstLine = raw.split("\n")[0].replace(/^Конструктор сайтов:\s*/, "");
+      return "Конструктор: " + firstLine;
+    }
+    const noHtml = raw.replace(/\n?HTML:\s*<[\s\S]*$/i, "").trim();
+    const mInline = noHtml.match(/^Элемент:\s*[^\n]+?на странице\s+([^,\n]+?)(?:,\s*текст:\s*"([^"]*)")?\.\s*([\s\S]*)$/);
+    if (mInline && mInline[3].trim()) return mInline[3].trim();
+    const lines = noHtml.split("\n").filter((l) => !/^Элемент:\s*/.test(l.trim()));
+    return (lines.join(" ").trim() || noHtml);
+  }
+
+  function formatUserMessageHtml(rawText) {
+    const raw = String(rawText || "").trim();
+    if (!raw) return "";
+
+    if (raw.startsWith("Конструктор сайтов:")) {
+      const lines = raw.split("\n").map((l) => l.trim()).filter(Boolean);
+      const header = lines[0].replace(/^Конструктор сайтов:\s*/, "");
+      const items = lines.slice(1)
+        .filter((l) => l !== "Список изменений:")
+        .map((l) => l.replace(/^(\d+\.\s*)\[[^\]]+\]\s*/, "$1"));
+      const listHtml = items.length
+        ? '<ul style="margin:6px 0 0 18px;padding:0;display:flex;flex-direction:column;gap:3px">' +
+          items.map((it) => `<li>${esc(it)}</li>`).join("") +
+          "</ul>"
+        : "";
+      return `<div><strong>Правки из конструктора</strong>: ${esc(header)}</div>${listHtml}`;
+    }
+
+    const noHtml = raw.replace(/\n?HTML:\s*<[\s\S]*$/i, "").trim();
+    let elemPage = "";
+    let elemText = "";
+    let promptText = "";
+
+    const mPrefix = noHtml.match(/^Элемент:\s*[^\n]+?на странице\s+([^,\n]+?)(?:,\s*текст:\s*"([^"]*)")?\.?\s*([\s\S]*)$/);
+    if (mPrefix) {
+      elemPage = (mPrefix[1] || "").trim();
+      elemText = (mPrefix[2] || "").trim();
+      promptText = (mPrefix[3] || "").trim();
+    } else {
+      const mLine = noHtml.match(/(?:^|\n)Элемент:\s*[^\n]+?на странице\s+([^,\n]+?)(?:,\s*текст:\s*"([^"]*)")?\.?\s*$/);
+      if (mLine) {
+        elemPage = (mLine[1] || "").trim();
+        elemText = (mLine[2] || "").trim();
+        promptText = noHtml.slice(0, mLine.index).trim();
+      }
+    }
+
+    if (elemPage) {
+      const shortElem = elemText.length > 72 ? elemText.slice(0, 72) + "…" : elemText;
+      const badge = `<div style="font-size:12px;opacity:.85;margin-top:${promptText ? "6px" : "0"}">Элемент на ${esc(elemPage)}${shortElem ? `: «${esc(shortElem)}»` : ""}</div>`;
+      return (promptText ? `<div>${esc(promptText)}</div>` : "") + badge;
+    }
+
+    return esc(raw).replace(/\n/g, "<br/>");
+  }
+
   function renderInlineChatError() {
     if (!state.chatError) return "";
     return `
@@ -3910,7 +3982,7 @@
                   <span class="msg-author">${esc(p.name)}</span>
                   <span class="msg-time">Новый запрос</span>
                 </div>
-                <div class="bubble user">${esc(state.pendingUserMessage)}</div>
+                <div class="bubble user">${formatUserMessageHtml(state.pendingUserMessage)}</div>
               </div>
             </div>
           `;
@@ -3955,7 +4027,7 @@
             <span class="msg-author">${esc(p.name)}</span>
             <span class="msg-time">${esc(task.source_message_id || "")} · ${esc(shortTime(task.created_at))}</span>
           </div>
-          <div class="bubble user">${esc(task.source_message)}</div>
+          <div class="bubble user">${formatUserMessageHtml(task.source_message)}</div>
         </div>
       </div>
     `;
@@ -4157,7 +4229,7 @@
             <span class="task-row-time">${esc(shortTime(t.updated_at || t.created_at))}</span>
           </span>
           <span class="task-row-sub">
-            <span class="task-row-desc">${esc(t.source_message)}</span>
+            <span class="task-row-desc">${esc(formatTaskPreviewText(t.source_message))}</span>
             <span class="status-badge ${esc(t.status)}">${esc(statusLabel(t.status))}</span>
           </span>
         </span>
