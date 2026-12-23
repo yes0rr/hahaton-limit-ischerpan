@@ -409,9 +409,11 @@ def plan(cfg, task, workspace_files):
     instruction = " ".join(
         [source] + [item.get("answer", "") for item in plan_data["answers"]]
     )
-    if re.search(
-        r"добав|созда|сдела|нуж|хочу", instruction, re.IGNORECASE
-    ) and re.search(r"раздел|нов\w+\s+(?:каталог|список)", instruction, re.IGNORECASE):
+    if (
+        raw.get("content_status") not in ("provided", "generate", "missing")
+        and re.search(r"добав|созда|сдела|нуж|хочу", instruction, re.IGNORECASE)
+        and re.search(r"раздел|нов\w+\s+(?:каталог|список)", instruction, re.IGNORECASE)
+    ):
         content = chat(
             cfg,
             CONTENT_SCHEMA,
