@@ -1,4 +1,5 @@
 import html
+import json
 import os
 import re
 import shutil
@@ -96,7 +97,15 @@ def _run_git(args: List[str], cwd: Path) -> subprocess.CompletedProcess:
         if any((parent / "repository.json").is_file() for parent in (cwd, *cwd.parents)
                if parent.parent == SITE_PROJECTS_DIR):
             env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
-            env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0", GIT_LFS_SKIP_SMUDGE="1")
+            env.update(
+                GIT_CONFIG_NOSYSTEM="1",
+                GIT_CONFIG_GLOBAL=os.devnull,
+                GIT_TERMINAL_PROMPT="0",
+                GIT_LFS_SKIP_SMUDGE="1",
+                GIT_CONFIG_COUNT="1",
+                GIT_CONFIG_KEY_0="core.quotepath",
+                GIT_CONFIG_VALUE_0="false",
+            )
         return subprocess.run(
             ["git", *args],
             cwd=str(cwd),
@@ -407,12 +416,31 @@ def get_git_log(site_slug: str = PRIMARY_SITE_SLUG, limit: int = 20) -> List[dic
     return commits
 
 
+def get_default_branch(site_slug: str = PRIMARY_SITE_SLUG) -> str:
+    meta = SITE_PROJECTS_DIR / site_slug / "repository.json"
+    if meta.is_file():
+        try:
+            br = str(json.loads(meta.read_text(encoding="utf-8")).get("branch", "")).strip()
+            if br:
+                return br
+        except (ValueError, OSError, TypeError):
+            pass
+    ws = get_site_workspace_dir(site_slug)
+    if _branch_exists(ws, "main"):
+        return "main"
+    if _branch_exists(ws, "master"):
+        return "master"
+    cur = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], ws).stdout.strip()
+    return cur if cur and cur != "HEAD" else "main"
+
+
 def get_version_tree(site_slug: str = PRIMARY_SITE_SLUG, limit: int = 30) -> dict:
     """Возвращает реальное дерево версий (ветки, форки, коммиты и связи parent->child)."""
     ensure_workspace_initialized(site_slug)
     ws = get_site_workspace_dir(site_slug)
+    default_branch = get_default_branch(site_slug)
 
-    cur_branch = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], ws).stdout.strip() or "main"
+    cur_branch = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], ws).stdout.strip() or default_branch
     cur_head = _run_git(["rev-parse", "--short", "HEAD"], ws).stdout.strip()
     head_tree = _run_git(["rev-parse", "HEAD^{tree}"], ws).stdout.strip()
 
@@ -429,7 +457,7 @@ def get_version_tree(site_slug: str = PRIMARY_SITE_SLUG, limit: int = 30) -> dic
                     "name": parts[0],
                     "head": parts[1],
                     "is_current": parts[2].strip() == "*",
-                    "is_main": parts[0] == "main",
+                    "is_main": parts[0] == default_branch,
                 }
             )
 
@@ -533,29 +561,30 @@ def switch_branch(site_slug: str, branch_name: str) -> dict:
 
 
 def merge_fork_to_main(site_slug: str, fork_branch: str) -> dict:
-    """Вливает форк в основную ветку main. При конфликте отменяет merge и возвращает 409 со списком файлов."""
+    """Вливает форк в основную ветку сайта. При конфликте отменяет merge и возвращает 409 со списком файлов."""
     ensure_workspace_initialized(site_slug)
     ws = get_site_workspace_dir(site_slug)
+    target_branch = get_default_branch(site_slug)
     clean_branch = validate_branch_name(fork_branch)
-    if clean_branch == "main":
+    if clean_branch == target_branch:
         return get_version_tree(site_slug)
     if not _branch_exists(ws, clean_branch):
         raise GitOpError(f"Ветка «{clean_branch}» не найдена.", status=404)
     _ensure_clean_worktree(ws)
 
-    sw = _run_git(["checkout", "main"], ws)
+    sw = _run_git(["checkout", target_branch], ws)
     if sw.returncode != 0:
-        raise GitOpError("Не удалось переключиться на ветку main.", status=409)
+        raise GitOpError(f"Не удалось переключиться на ветку «{target_branch}».", status=409)
 
-    mg = _run_git(["merge", "--no-ff", clean_branch, "-m", f"Слияние форка {clean_branch} в main"], ws)
+    mg = _run_git(["merge", "--no-ff", clean_branch, "-m", f"Слияние форка {clean_branch} в {target_branch}"], ws)
     if mg.returncode != 0:
         diff_u = _run_git(["diff", "--name-only", "--diff-filter=U"], ws)
         conflicts = [line.strip() for line in (diff_u.stdout or "").splitlines() if line.strip()]
         _run_git(["merge", "--abort"], ws)
         files_part = f": {', '.join(conflicts)}" if conflicts else ""
         raise GitOpError(
-            f"Конфликт при слиянии ветки «{clean_branch}» в main{files_part}. "
-            "Слияние отменено, чтобы не потерять правки в main.",
+            f"Конфликт при слиянии ветки «{clean_branch}» в «{target_branch}»{files_part}. "
+            f"Слияние отменено, чтобы не потерять правки в «{target_branch}».",
             status=409,
             conflicts=conflicts,
         )

@@ -449,6 +449,37 @@
     render();
   }
 
+  function encodeSitePath(filePath) {
+    return String(filePath || "index.html")
+      .replace(/^\/+/, "")
+      .split("/")
+      .filter(Boolean)
+      .map(encodeURIComponent)
+      .join("/");
+  }
+
+  function renderRepoErrorBox(err) {
+    const reason = (err && (err.reason || err.message)) || "Не удалось выполнить операцию с репозиторием.";
+    const hint = (err && err.hint) || "";
+    const paths = (err && Array.isArray(err.detectedPaths)) ? err.detectedPaths : [];
+    const chipsHtml = paths.length
+      ? `<div class="repo-diag-paths">
+          <span class="repo-diag-paths-label">Найдены папки с сайтом (нажмите, чтобы подставить):</span>
+          <div class="repo-diag-chips">
+            ${paths.map((p) => `<button type="button" class="btn btn-outline btn-xs repo-path-chip" data-pick-repo-path="${esc(p)}">${esc(p)}</button>`).join("")}
+          </div>
+        </div>`
+      : "";
+    return `
+      <div class="alert-box danger repo-diag-box">
+        <div class="repo-diag-title">Не удалось подключить репозиторий</div>
+        <div class="repo-diag-reason"><strong>Причина:</strong> ${esc(reason)}</div>
+        ${hint ? `<div class="repo-diag-hint"><strong>Как исправить:</strong> ${esc(hint)}</div>` : ""}
+        ${chipsHtml}
+      </div>
+    `;
+  }
+
   // ===== API HELPER =====
   async function api(url, opts = {}) {
     const { skipAuthRedirect, ...fetchOpts } = opts;
@@ -475,6 +506,10 @@
       const msg = data.detail || data.error || ("Сервер вернул ошибку " + res.status + ". Повторите действие.");
       const err = new Error(msg);
       err.status = res.status;
+      err.code = data.code || "";
+      err.reason = data.reason || msg;
+      err.hint = data.hint || "";
+      err.detectedPaths = Array.isArray(data.detected_paths) ? data.detected_paths : [];
       throw err;
     }
     return data;
@@ -516,9 +551,10 @@
     if (data.default_model) state.defaultModel = data.default_model;
     if (data.default_base_url) state.defaultBaseUrl = data.default_base_url;
 
-    const htmlFiles = state.allowedFiles.filter((f) => f.endsWith(".html"));
+    const htmlFiles = state.allowedFiles.filter((f) => /\.(?:html|htm)$/i.test(f));
     if (!state.allowedFiles.includes(state.previewFile)) {
-      state.previewFile = htmlFiles[0] || state.allowedFiles[0] || "index.html";
+      const indexFile = htmlFiles.find((f) => /^index\.html?$/i.test(f));
+      state.previewFile = indexFile || htmlFiles[0] || state.allowedFiles[0] || "index.html";
     }
 
     const chatTasks = state.tasks.filter((t) => t.in_chat);
@@ -1111,68 +1147,138 @@
   function openConnectSiteModal(sourceLabel = "") {
     const hint = sourceLabel
       ? `Выбран источник: ${sourceLabel}. Вставьте HTTPS-ссылку на репозиторий готового статического сайта.`
-      : "Можно подключить готовый статический сайт из GitHub или GitVerse либо создать пустой шаблон.";
+      : "Подключите любой публичный или приватный Git-репозиторий (GitHub, GitVerse, GitLab, Bitbucket и др.) либо оставьте ссылку пустой для шаблона.";
     openModal({
       title: "Подключить сайт",
       bodyHtml: `
         <div class="alert-box info">${esc(hint)}</div>
+        <div id="connectRepoError"></div>
+        <div class="field">
+          <label for="repositoryUrl">HTTPS-ссылка на репозиторий</label>
+          <input id="repositoryUrl" class="input" placeholder="https://github.com/owner/repository" autocomplete="off" />
+          <small>Можно вставить ссылку на репозиторий или прямо на ветку/папку (<code>.../tree/main/docs</code>).</small>
+        </div>
         <div class="field">
           <label for="newSiteName">Название сайта</label>
-          <input id="newSiteName" class="input" placeholder="Например: Сайт мастерской" />
+          <input id="newSiteName" class="input" placeholder="Например: Сайт мастерской (заполнится само из ссылки)" />
         </div>
-        <div class="field" style="margin-bottom:0">
+        <div class="field">
           <label for="newSiteDomain">Домен (необязательно)</label>
           <input id="newSiteDomain" class="input" placeholder="workshop.example" />
         </div>
         <div class="field">
-          <label for="repositoryUrl">HTTPS-ссылка на репозиторий</label>
-          <input id="repositoryUrl" class="input" placeholder="https://github.com/owner/repository" autocomplete="off" />
-        </div>
-        <div class="field">
-          <label for="repositoryBranch">Ветка (пусто — основная)</label>
+          <label for="repositoryBranch">Ветка (пусто — основная автоматически)</label>
           <input id="repositoryBranch" class="input" placeholder="main" autocomplete="off" />
         </div>
         <div class="field">
-          <label for="repositoryPath">Папка сайта внутри репозитория</label>
-          <input id="repositoryPath" class="input" placeholder="Например: frontend или пусто для корня" autocomplete="off" />
-          <small>В папке должен быть index.html. Поддерживаются готовые статические HTML, CSS и JavaScript.</small>
+          <label for="repositoryPath">Папка сайта внутри репозитория (пусто — автопоиск)</label>
+          <input id="repositoryPath" class="input" placeholder="Например: docs, dist, frontend или пусто" autocomplete="off" />
+          <small>Если <code>index.html</code> лежит в подпапке (<code>docs</code>, <code>dist</code>, <code>public</code>, <code>frontend</code>), система найдёт её сама.</small>
         </div>
         <div class="field">
-          <label for="repositoryToken">Токен для закрытого репозитория</label>
+          <label for="repositoryToken">Токен для закрытого репозитория (необязательно)</label>
           <input id="repositoryToken" type="password" class="input" autocomplete="off" />
-          <small>Не сохраняется. В общем демо доступны публичные репозитории.</small>
+          <small>Не сохраняется. Для публичных репозиториев оставьте пустым.</small>
         </div>
+        <details class="repo-limits-details">
+          <summary>Требования и ограничения песочницы</summary>
+          <ul class="repo-limits-list">
+            <li>Поддерживаются готовые статические сайты (<code>index.html</code>, HTML/CSS/JS, изображения и шрифты) с любого публичного HTTPS Git-хостинга.</li>
+            <li>Проекты со сборкой (React/Vite/Next.js/Vue) и серверные (Django/PHP) не запускаются напрямую — сначала соберите статику (<code>npm run build</code>) и укажите папку <code>dist</code>/<code>build</code>.</li>
+            <li>Лимиты: репозиторий до 100 МБ, редактируемые HTML/CSS/JS файлы до 512 КБ, медиафайлы до 5 МБ, без симлинков и Git-подмодулей.</li>
+          </ul>
+        </details>
       `,
       footHtml: `
         <button type="button" class="btn btn-outline btn-sm" id="cancelConnectSite">Отмена</button>
         <button type="button" class="btn btn-green btn-sm" id="submitConnectSite">Создать рабочую копию</button>
       `,
       onMount: () => {
-        document.getElementById("cancelConnectSite").onclick = closeModal;
-        document.getElementById("submitConnectSite").onclick = async () => {
-          const name = document.getElementById("newSiteName").value.trim();
+        const urlInput = document.getElementById("repositoryUrl");
+        const nameInput = document.getElementById("newSiteName");
+        const pathInput = document.getElementById("repositoryPath");
+        const errorBox = document.getElementById("connectRepoError");
+        const submitBtn = document.getElementById("submitConnectSite");
+        const cancelBtn = document.getElementById("cancelConnectSite");
+        let nameTouched = false;
+
+        nameInput.addEventListener("input", () => {
+          nameTouched = Boolean(nameInput.value.trim());
+        });
+        urlInput.addEventListener("input", () => {
+          if (nameTouched) return;
+          const m = urlInput.value.trim().match(/^https:\/\/[^/]+\/[^/]+\/([A-Za-z0-9_.-]+?)(?:\.git)?(?:\/.*)?$/i);
+          if (m && m[1]) {
+            nameInput.value = m[1].replace(/[-_]+/g, " ");
+          }
+        });
+
+        cancelBtn.onclick = closeModal;
+
+        const runConnect = async () => {
+          const repository_url = urlInput.value.trim();
+          let name = nameInput.value.trim();
           const domain = document.getElementById("newSiteDomain").value.trim();
-          const repository_url = document.getElementById("repositoryUrl").value.trim();
           const branch = document.getElementById("repositoryBranch").value.trim();
-          const site_path = document.getElementById("repositoryPath").value.trim();
+          const site_path = pathInput.value.trim();
           const repository_token = document.getElementById("repositoryToken").value;
+          errorBox.innerHTML = "";
+
+          if (!name && repository_url) {
+            const m = repository_url.match(/^https:\/\/[^/]+\/[^/]+\/([A-Za-z0-9_.-]+?)(?:\.git)?(?:\/.*)?$/i);
+            if (m && m[1]) {
+              name = m[1].replace(/[-_]+/g, " ");
+              nameInput.value = name;
+            }
+          }
           if (!name) {
-            toast("Укажите название сайта", "error");
+            errorBox.innerHTML = `<div class="alert-box danger">Укажите название сайта (или вставьте HTTPS-ссылку на репозиторий).</div>`;
+            nameInput.focus();
             return;
           }
-          closeModal();
-          await withBusy("Подключаю сайт...", async () => {
+
+          submitBtn.disabled = true;
+          cancelBtn.disabled = true;
+          const prevLabel = submitBtn.textContent;
+          submitBtn.textContent = repository_url ? "Загружаю репозиторий..." : "Создаю сайт...";
+          try {
             const site = await api("/api/sites", {
               method: "POST",
               body: JSON.stringify({ name, domain, repository_url, branch, site_path, repository_token }),
             });
+            closeModal();
             state.onboarded = true;
             localStorage.setItem(STORAGE_ONBOARDED, "1"); syncUserSettingsToDb({ onboarded: true });
+            state.previewFile = "index.html";
             await loadServerState(site.id);
             state.route = "workspace";
-            toast("Сайт подключён в песочницу", "success");
-          });
+            render();
+            const detected = site.repository && site.repository.auto_detected_path && site.repository.site_path;
+            toast(
+              detected
+                ? `Сайт подключён в песочницу (автоматически выбрана папка «${site.repository.site_path}»)`
+                : "Сайт подключён в песочницу",
+              "success"
+            );
+          } catch (err) {
+            errorBox.innerHTML = renderRepoErrorBox(err);
+            errorBox.querySelectorAll("[data-pick-repo-path]").forEach((btn) => {
+              btn.onclick = () => {
+                pathInput.value = btn.getAttribute("data-pick-repo-path") || "";
+                runConnect();
+              };
+            });
+            errorBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          } finally {
+            if (document.body.contains(submitBtn)) {
+              submitBtn.disabled = false;
+              cancelBtn.disabled = false;
+              submitBtn.textContent = prevLabel;
+            }
+          }
         };
+
+        submitBtn.onclick = runConnect;
       },
     });
   }
@@ -1183,6 +1289,7 @@
     openModal({
       title: "Отправить изменения в репозиторий",
       bodyHtml: `
+        <div id="publishRepoError"></div>
         <p>Сайт: <b>${esc(site.name)}</b></p>
         <p>Репозиторий: <b>${esc(repo.url)}</b><br>Ветка: <b>${esc(repo.branch)}</b></p>
         <p>Будут отправлены принятые и сохранённые в этой ветке изменения. Если ветка в репозитории изменилась, отправка остановится.</p>
@@ -1193,21 +1300,38 @@
       footHtml: `<button type="button" class="btn btn-outline btn-sm" id="cancelPublish">Отмена</button>
         <button type="button" class="btn btn-green btn-sm" id="confirmPublish">Отправить изменения</button>`,
       onMount: () => {
-        document.getElementById("cancelPublish").onclick = closeModal;
-        document.getElementById("confirmPublish").onclick = async () => {
+        const errorBox = document.getElementById("publishRepoError");
+        const submitBtn = document.getElementById("confirmPublish");
+        const cancelBtn = document.getElementById("cancelPublish");
+        cancelBtn.onclick = closeModal;
+        submitBtn.onclick = async () => {
           const token = document.getElementById("publishToken").value;
+          errorBox.innerHTML = "";
           if (!token) {
-            toast("Укажите токен с правом записи в репозиторий.", "error");
+            errorBox.innerHTML = `<div class="alert-box danger">Укажите Personal Access Token с правом записи в репозиторий.</div>`;
             return;
           }
-          closeModal();
-          await withBusy("Отправляю изменения в репозиторий...", async () => {
+          submitBtn.disabled = true;
+          cancelBtn.disabled = true;
+          const prevLabel = submitBtn.textContent;
+          submitBtn.textContent = "Отправляю...";
+          try {
             const result = await api(`/api/sites/${site.id}/publish`, {
               method: "POST", body: JSON.stringify({ repository_token: token }),
             });
+            closeModal();
             toast(result.already_published ? "Эта версия уже находится в репозитории." : "Изменения отправлены в репозиторий.", "success");
             await loadServerState(site.id);
-          });
+            render();
+          } catch (err) {
+            errorBox.innerHTML = renderRepoErrorBox(err);
+          } finally {
+            if (document.body.contains(submitBtn)) {
+              submitBtn.disabled = false;
+              cancelBtn.disabled = false;
+              submitBtn.textContent = prevLabel;
+            }
+          }
         };
       },
     });
@@ -1219,6 +1343,7 @@
     openModal({
       title: "Обновить сайт из репозитория",
       bodyHtml: `
+        <div id="syncRepoError"></div>
         <p>Сайт: <b>${esc(site.name)}</b></p>
         <p>Репозиторий: <b>${esc(repo.url)}</b><br>Ветка: <b>${esc(repo.branch)}</b></p>
         <p>Новые коммиты будут загружены, если локальная копия не содержит неопубликованных правок. При расхождении работа остановится.</p>
@@ -1229,17 +1354,34 @@
       footHtml: `<button type="button" class="btn btn-outline btn-sm" id="cancelSync">Отмена</button>
         <button type="button" class="btn btn-green btn-sm" id="confirmSync">Обновить сайт</button>`,
       onMount: () => {
-        document.getElementById("cancelSync").onclick = closeModal;
-        document.getElementById("confirmSync").onclick = async () => {
+        const errorBox = document.getElementById("syncRepoError");
+        const submitBtn = document.getElementById("confirmSync");
+        const cancelBtn = document.getElementById("cancelSync");
+        cancelBtn.onclick = closeModal;
+        submitBtn.onclick = async () => {
           const token = document.getElementById("syncToken").value;
-          closeModal();
-          await withBusy("Получаю изменения из репозитория...", async () => {
+          errorBox.innerHTML = "";
+          submitBtn.disabled = true;
+          cancelBtn.disabled = true;
+          const prevLabel = submitBtn.textContent;
+          submitBtn.textContent = "Обновляю...";
+          try {
             const result = await api(`/api/sites/${site.id}/sync`, {
               method: "POST", body: JSON.stringify({ repository_token: token }),
             });
+            closeModal();
             await loadServerState(site.id);
+            render();
             toast(result.already_current ? "Рабочая копия уже актуальна." : "Рабочая копия обновлена из репозитория.", "success");
-          });
+          } catch (err) {
+            errorBox.innerHTML = renderRepoErrorBox(err);
+          } finally {
+            if (document.body.contains(submitBtn)) {
+              submitBtn.disabled = false;
+              cancelBtn.disabled = false;
+              submitBtn.textContent = prevLabel;
+            }
+          }
         };
       },
     });
@@ -1972,9 +2114,10 @@
     const lastAtt = task && task.attempts && task.attempts.length
       ? task.attempts[task.attempts.length - 1]
       : null;
-    const liveUrl = "/site/s/" + encodeURIComponent(site.slug) + "/live/" + encodeURIComponent(state.previewFile) + "?v=" + state.previewNonce;
+    const encodedFile = encodeSitePath(state.previewFile);
+    const liveUrl = "/site/s/" + encodeURIComponent(site.slug) + "/live/" + encodedFile + "?v=" + state.previewNonce;
     const stagingUrl = lastAtt
-      ? lastAtt.staging_url_prefix + "/" + encodeURIComponent(state.previewFile) + "?v=" + state.previewNonce
+      ? lastAtt.staging_url_prefix + "/" + encodedFile + "?v=" + state.previewNonce
       : liveUrl;
     const showLiveOnAfter = Boolean(
       task && (task.status === "accepted" || task.status === "rolled_back" || task.status === "declined")
@@ -3193,16 +3336,17 @@
 
     const task = getActiveTask();
     const chatTasks = state.tasks.filter((t) => t.in_chat || t.id === state.activeTaskId);
-    const htmlFiles = state.allowedFiles.filter((f) => f.endsWith(".html"));
+    const htmlFiles = state.allowedFiles.filter((f) => /\.(?:html|htm)$/i.test(f));
     const previewFileList = htmlFiles.length ? htmlFiles : state.allowedFiles;
 
     // Preview URL logic
     const lastAtt = task && task.attempts && task.attempts.length
       ? task.attempts[task.attempts.length - 1]
       : null;
-    const liveUrl = `/site/s/${encodeURIComponent(site.slug)}/live/${encodeURIComponent(state.previewFile)}?v=${state.previewNonce}`;
+    const encodedPreviewFile = encodeSitePath(state.previewFile);
+    const liveUrl = `/site/s/${encodeURIComponent(site.slug)}/live/${encodedPreviewFile}?v=${state.previewNonce}`;
     const stagingUrl = lastAtt
-      ? `${lastAtt.staging_url_prefix}/${encodeURIComponent(state.previewFile)}?v=${state.previewNonce}`
+      ? `${lastAtt.staging_url_prefix}/${encodedPreviewFile}?v=${state.previewNonce}`
       : liveUrl;
     const showLiveOnAfterWs = Boolean(
       task && (task.status === "accepted" || task.status === "rolled_back" || task.status === "declined")
