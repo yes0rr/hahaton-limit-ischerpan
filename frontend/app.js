@@ -3613,15 +3613,16 @@
   function captureScrollState() {
     const feed = document.getElementById("chatFeed");
     const shell = document.querySelector(".shell");
-    const settingsScroll = document.querySelector(".settings-scroll, .settings-body, .page-scroll");
+    const pageMain = document.querySelector(".page-main");
     return {
       winX: window.scrollX,
       winY: window.scrollY,
       shellTop: shell ? shell.scrollTop : 0,
       shellLeft: shell ? shell.scrollLeft : 0,
+      pageMainTop: pageMain ? pageMain.scrollTop : null,
+      pageMainLeft: pageMain ? pageMain.scrollLeft : null,
       feedTop: feed ? feed.scrollTop : null,
       feedAtBottom: feed ? (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48) : true,
-      settingsTop: settingsScroll ? settingsScroll.scrollTop : null,
     };
   }
 
@@ -3629,14 +3630,15 @@
     if (!saved) return;
     const shell = document.querySelector(".shell");
     const feed = document.getElementById("chatFeed");
-    const settingsScroll = document.querySelector(".settings-scroll, .settings-body, .page-scroll");
+    const pageMain = document.querySelector(".page-main");
     if (opts.preserveScroll) {
       if (shell) {
         shell.scrollTop = saved.shellTop;
         shell.scrollLeft = saved.shellLeft;
       }
-      if (settingsScroll && saved.settingsTop !== null) {
-        settingsScroll.scrollTop = saved.settingsTop;
+      if (pageMain && saved.pageMainTop !== null) {
+        pageMain.scrollTop = saved.pageMainTop;
+        if (saved.pageMainLeft !== null) pageMain.scrollLeft = saved.pageMainLeft;
       }
       if (feed && saved.feedTop !== null) {
         feed.scrollTop = saved.feedTop;
@@ -4339,7 +4341,7 @@
           const file = e.target.files && e.target.files[0];
           if (!file) return;
           const reader = new FileReader();
-          reader.onload = () => { d.avatar = String(reader.result || ""); render(); };
+          reader.onload = () => { d.avatar = String(reader.result || ""); render({ preserveScroll: true }); };
           reader.readAsDataURL(file);
         };
       }
@@ -4372,13 +4374,13 @@
         btn.onclick = () => {
           d.theme = btn.getAttribute("data-theme-pick");
           applyTheme(d.theme);
-          render();
+          render({ preserveScroll: true });
         };
       });
       const setPW = document.getElementById("setPreviewWidth");
       if (setPW) setPW.onchange = (e) => { d.previewWidth = e.target.value; };
       document.querySelectorAll("[data-tab-pick]").forEach((btn) => {
-        btn.onclick = () => { d.previewTab = btn.getAttribute("data-tab-pick"); render(); };
+        btn.onclick = () => { d.previewTab = btn.getAttribute("data-tab-pick"); render({ preserveScroll: true }); };
       });
       const nReady = document.getElementById("setNotifyReady");
       if (nReady) nReady.onchange = (e) => { d.notifyAgentReady = e.target.checked; };
@@ -4391,7 +4393,7 @@
           state.settingsDraft = null;
           applyTheme(state.settings.theme);
           toast("Изменения отменены", "info");
-          render();
+          render({ preserveScroll: true });
         };
       }
       const btnSave = document.getElementById("btnSaveSettings");
@@ -4428,7 +4430,7 @@
             applyTheme(state.settings.theme);
             state.settingsDraft = null;
             toast("Настройки сохранены в базе данных", "success");
-            render();
+            render({ preserveScroll: true });
           } catch (e) {
             toast(e.message || "Не удалось сохранить настройки", "error");
           }
@@ -4441,7 +4443,7 @@
   document.addEventListener("click", (e) => {
     if (state.profileMenuOpen && !e.target.closest(".profile-trigger")) {
       state.profileMenuOpen = false;
-      render();
+      render({ preserveScroll: true });
     }
     if (pickerMenuState && !e.target.closest("#pickerContextMenu")) {
       closePickerMenu();
