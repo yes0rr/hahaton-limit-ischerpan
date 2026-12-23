@@ -409,6 +409,7 @@ _PG_SCHEMA_STATEMENTS = (
         page_file TEXT NOT NULL DEFAULT 'index.html',
         changes_json TEXT NOT NULL DEFAULT '[]',
         generated_page_json TEXT NOT NULL DEFAULT 'null',
+        chat_history_json TEXT NOT NULL DEFAULT '[]',
         updated_at TEXT NOT NULL,
         UNIQUE(site_id, user_id, page_file)
     )
@@ -523,6 +524,7 @@ CREATE TABLE IF NOT EXISTS constructor_drafts (
     page_file TEXT NOT NULL DEFAULT 'index.html',
     changes_json TEXT NOT NULL DEFAULT '[]',
     generated_page_json TEXT NOT NULL DEFAULT 'null',
+    chat_history_json TEXT NOT NULL DEFAULT '[]',
     updated_at TEXT NOT NULL,
     UNIQUE(site_id, user_id, page_file)
 );
@@ -611,6 +613,7 @@ def init_db() -> None:
                     conn.execute(stmt)
                 conn.execute("ALTER TABLE archived_sites ADD COLUMN IF NOT EXISTS archived_by INTEGER REFERENCES users(id) ON DELETE SET NULL")
                 conn.execute("ALTER TABLE archived_sites ADD COLUMN IF NOT EXISTS archived_at TEXT NOT NULL DEFAULT ''")
+                conn.execute("ALTER TABLE constructor_drafts ADD COLUMN IF NOT EXISTS chat_history_json TEXT NOT NULL DEFAULT '[]'")
             else:
                 conn.executescript(_SQLITE_SCHEMA_SCRIPT)
                 # Мягкая миграция, если БД была создана ранее без site_id / in_chat
@@ -622,6 +625,9 @@ def init_db() -> None:
                     conn.execute("ALTER TABLE archived_sites ADD COLUMN archived_by INTEGER")
                 if "archived_at" not in arch_cols:
                     conn.execute("ALTER TABLE archived_sites ADD COLUMN archived_at TEXT NOT NULL DEFAULT ''")
+                draft_cols = {r[1] for r in conn.execute("PRAGMA table_info(constructor_drafts)").fetchall()}
+                if "chat_history_json" not in draft_cols:
+                    conn.execute("ALTER TABLE constructor_drafts ADD COLUMN chat_history_json TEXT NOT NULL DEFAULT '[]'")
                 if "in_chat" not in cols:
                     conn.execute("ALTER TABLE tasks ADD COLUMN in_chat INTEGER DEFAULT 0")
                     conn.execute(
@@ -1786,7 +1792,7 @@ def get_constructor_draft(site_id: int, user_id: int, page_file: str = "index.ht
     try:
         row = conn.execute(
             """
-            SELECT site_id, user_id, page_file, changes_json, generated_page_json, updated_at
+            SELECT site_id, user_id, page_file, changes_json, generated_page_json, chat_history_json, updated_at
             FROM constructor_drafts
             WHERE site_id = ? AND user_id = ? AND page_file = ?
             """,
@@ -1802,12 +1808,17 @@ def get_constructor_draft(site_id: int, user_id: int, page_file: str = "index.ht
             gen_page = json.loads(row["generated_page_json"] or "null")
         except Exception:
             gen_page = None
+        try:
+            chat_hist = json.loads(row["chat_history_json"] or "[]")
+        except Exception:
+            chat_hist = []
         return {
             "site_id": row["site_id"],
             "user_id": row["user_id"],
             "page_file": row["page_file"],
             "changes": changes if isinstance(changes, list) else [],
             "generated_page": gen_page if isinstance(gen_page, dict) else None,
+            "chat_history": chat_hist if isinstance(chat_hist, list) else [],
             "updated_at": row["updated_at"],
         }
     finally:
@@ -1820,40 +1831,53 @@ def save_constructor_draft(
     page_file: str,
     changes: List[Dict[str, Any]],
     generated_page: Optional[Dict[str, Any]] = None,
+    chat_history: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     ts = now_str()
-    ch_json = json.dumps(changes if isinstance(changes, list) else [], ensure_ascii=False)
-    gp_json = json.dumps(generated_page if isinstance(generated_page, dict) else None, ensure_ascii=False)
+    ch_list = changes if isinstance(changes, list) else []
+    gp_val = generated_page if isinstance(generated_page, dict) else None
+    hist_list = chat_history[-40:] if isinstance(chat_history, list) else None
+    ch_json = json.dumps(ch_list, ensure_ascii=False)
+    gp_json = json.dumps(gp_val, ensure_ascii=False)
     conn = get_conn()
     try:
         with conn:
             existing = conn.execute(
-                "SELECT id FROM constructor_drafts WHERE site_id = ? AND user_id = ? AND page_file = ?",
+                "SELECT id, chat_history_json FROM constructor_drafts WHERE site_id = ? AND user_id = ? AND page_file = ?",
                 (site_id, user_id, page_file),
             ).fetchone()
             if existing:
+                if hist_list is None:
+                    try:
+                        hist_list = json.loads(existing["chat_history_json"] or "[]")
+                    except Exception:
+                        hist_list = []
+                hist_json = json.dumps(hist_list if isinstance(hist_list, list) else [], ensure_ascii=False)
                 conn.execute(
                     """
                     UPDATE constructor_drafts
-                    SET changes_json = ?, generated_page_json = ?, updated_at = ?
+                    SET changes_json = ?, generated_page_json = ?, chat_history_json = ?, updated_at = ?
                     WHERE id = ?
                     """,
-                    (ch_json, gp_json, ts, existing["id"]),
+                    (ch_json, gp_json, hist_json, ts, existing["id"]),
                 )
             else:
+                hist_list = hist_list if isinstance(hist_list, list) else []
+                hist_json = json.dumps(hist_list, ensure_ascii=False)
                 conn.execute(
                     """
-                    INSERT INTO constructor_drafts (site_id, user_id, page_file, changes_json, generated_page_json, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO constructor_drafts (site_id, user_id, page_file, changes_json, generated_page_json, chat_history_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (site_id, user_id, page_file, ch_json, gp_json, ts),
+                    (site_id, user_id, page_file, ch_json, gp_json, hist_json, ts),
                 )
         return {
             "site_id": site_id,
             "user_id": user_id,
             "page_file": page_file,
-            "changes": changes if isinstance(changes, list) else [],
-            "generated_page": generated_page if isinstance(generated_page, dict) else None,
+            "changes": ch_list,
+            "generated_page": gp_val,
+            "chat_history": hist_list if isinstance(hist_list, list) else [],
             "updated_at": ts,
         }
     finally:

@@ -48,6 +48,8 @@ from backend.constructor_ai import (
     answer_constructor_question,
     generate_hints,
     generate_page_blocks,
+    get_constructor_ai_status,
+    handle_constructor_chat,
 )
 from backend.db import (
     VALID_TASK_STATUSES,
@@ -625,6 +627,10 @@ class AppHandler(BaseHTTPRequestHandler):
                 req_site_id = _parse_site_id(query.get("site_id", [None])[0], default=1)
                 return self._send_json({"items": list_site_audit(req_site_id)})
 
+            if path == "/api/constructor/status":
+                bypass = str(query.get("fresh", [""])[0]).lower() in ("1", "true", "yes")
+                return self._send_json(get_constructor_ai_status(bypass_cache=bypass))
+
             if path == "/api/constructor/draft":
                 req_site_id = _parse_site_id(query.get("site_id", [None])[0], default=1)
                 page_file = str(query.get("page", ["index.html"])[0] or "index.html").strip()[:120]
@@ -851,7 +857,10 @@ class AppHandler(BaseHTTPRequestHandler):
                 gen_page = body.get("generated_page")
                 if gen_page is not None and not isinstance(gen_page, dict):
                     return self._send_json({"error": "Поле generated_page должно быть объектом."}, 400)
-                saved = save_constructor_draft(site_id, user["id"], page_file, changes, gen_page)
+                chat_history = body.get("chat_history")
+                if chat_history is not None and not isinstance(chat_history, list):
+                    return self._send_json({"error": "Поле chat_history должно быть списком."}, 400)
+                saved = save_constructor_draft(site_id, user["id"], page_file, changes, gen_page, chat_history=chat_history)
                 return self._send_json({"ok": True, "draft": saved})
 
             parts = path.strip("/").split("/")
@@ -1258,6 +1267,22 @@ class AppHandler(BaseHTTPRequestHandler):
 
             if path == "/api/constructor/hint":
                 res = generate_hints(body, api_override=body.get("api_config"))
+                return self._send_json(res, 200 if res.get("ok") else 400)
+
+            if path == "/api/constructor/chat":
+                site_id = _parse_site_id(body.get("site_id", 1), default=1)
+                msg_text = str(body.get("message", "") or body.get("question", "")).strip()
+                res = handle_constructor_chat(body, api_override=body.get("api_config"))
+                if res.get("ok") and msg_text:
+                    via = "шаблон" if res.get("used_fallback") else "ИИ"
+                    intent = res.get("intent", "question")
+                    add_site_audit(
+                        site_id,
+                        f"constructor_chat_{intent}",
+                        actor,
+                        f"Чат конструктора ({intent}, {via}): «{msg_text[:140]}».",
+                        user_id=uid,
+                    )
                 return self._send_json(res, 200 if res.get("ok") else 400)
 
             if path == "/api/constructor/ask":
