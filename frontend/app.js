@@ -1180,9 +1180,14 @@
           <small>Если <code>index.html</code> лежит в подпапке (<code>docs</code>, <code>dist</code>, <code>public</code>, <code>frontend</code>), система найдёт её сама.</small>
         </div>
         <div class="field">
-          <label for="repositoryToken">Токен для закрытого репозитория (необязательно)</label>
-          <input id="repositoryToken" type="password" class="input" autocomplete="off" />
-          <small>Не сохраняется. Для публичных репозиториев оставьте пустым.</small>
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600">
+            <input id="repositoryPrivate" type="checkbox" />
+            Закрытый (приватный) репозиторий — указать токен доступа
+          </label>
+          <div id="repositoryTokenWrap" class="hidden" style="margin-top:8px">
+            <input id="repositoryToken" name="repo_pat_token" type="password" class="input" placeholder="ghp_... или Personal Access Token" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" spellcheck="false" disabled />
+            <small>Токен не сохраняется на сервере. Для публичных репозиториев галочка не нужна.</small>
+          </div>
         </div>
         <details class="repo-limits-details">
           <summary>Требования и ограничения песочницы</summary>
@@ -1201,10 +1206,24 @@
         const urlInput = document.getElementById("repositoryUrl");
         const nameInput = document.getElementById("newSiteName");
         const pathInput = document.getElementById("repositoryPath");
+        const privateCheck = document.getElementById("repositoryPrivate");
+        const tokenWrap = document.getElementById("repositoryTokenWrap");
+        const tokenInput = document.getElementById("repositoryToken");
         const errorBox = document.getElementById("connectRepoError");
         const submitBtn = document.getElementById("submitConnectSite");
         const cancelBtn = document.getElementById("cancelConnectSite");
         let nameTouched = false;
+
+        privateCheck.addEventListener("change", () => {
+          const isPriv = privateCheck.checked;
+          tokenWrap.classList.toggle("hidden", !isPriv);
+          tokenInput.disabled = !isPriv;
+          if (!isPriv) {
+            tokenInput.value = "";
+          } else {
+            tokenInput.focus();
+          }
+        });
 
         nameInput.addEventListener("input", () => {
           nameTouched = Boolean(nameInput.value.trim());
@@ -1225,7 +1244,7 @@
           const domain = document.getElementById("newSiteDomain").value.trim();
           const branch = document.getElementById("repositoryBranch").value.trim();
           const site_path = pathInput.value.trim();
-          const repository_token = document.getElementById("repositoryToken").value;
+          const repository_token = privateCheck.checked ? tokenInput.value.trim() : "";
           errorBox.innerHTML = "";
 
           if (!name && repository_url) {
@@ -1298,7 +1317,7 @@
         <p>Репозиторий: <b>${esc(repo.url)}</b><br>Ветка: <b>${esc(repo.branch)}</b></p>
         <p>Будут отправлены принятые и сохранённые в этой ветке изменения. Если ветка в репозитории изменилась, отправка остановится.</p>
         <div class="field"><label for="publishToken">Токен с правом записи</label>
-          <input type="password" id="publishToken" class="input" autocomplete="off" />
+          <input type="password" id="publishToken" name="publish_pat_token" class="input" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" spellcheck="false" />
           <small>Токен используется только для этой операции и не сохраняется.</small>
         </div>`,
       footHtml: `<button type="button" class="btn btn-outline btn-sm" id="cancelPublish">Отмена</button>
@@ -1351,9 +1370,15 @@
         <p>Сайт: <b>${esc(site.name)}</b></p>
         <p>Репозиторий: <b>${esc(repo.url)}</b><br>Ветка: <b>${esc(repo.branch)}</b></p>
         <p>Новые коммиты будут загружены, если локальная копия не содержит неопубликованных правок. При расхождении работа остановится.</p>
-        <div class="field"><label for="syncToken">Токен для закрытого репозитория</label>
-          <input type="password" id="syncToken" class="input" autocomplete="off" />
-          <small>Для открытого репозитория оставьте поле пустым. Токен не сохраняется.</small>
+        <div class="field">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600">
+            <input id="syncPrivate" type="checkbox" />
+            Закрытый репозиторий — указать токен доступа
+          </label>
+          <div id="syncTokenWrap" class="hidden" style="margin-top:8px">
+            <input type="password" id="syncToken" name="sync_pat_token" class="input" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" spellcheck="false" disabled />
+            <small>Для открытого репозитория галочка не нужна. Токен не сохраняется.</small>
+          </div>
         </div>`,
       footHtml: `<button type="button" class="btn btn-outline btn-sm" id="cancelSync">Отмена</button>
         <button type="button" class="btn btn-green btn-sm" id="confirmSync">Обновить сайт</button>`,
@@ -1361,9 +1386,19 @@
         const errorBox = document.getElementById("syncRepoError");
         const submitBtn = document.getElementById("confirmSync");
         const cancelBtn = document.getElementById("cancelSync");
+        const syncPrivate = document.getElementById("syncPrivate");
+        const syncTokenWrap = document.getElementById("syncTokenWrap");
+        const syncToken = document.getElementById("syncToken");
+        syncPrivate.addEventListener("change", () => {
+          const isPriv = syncPrivate.checked;
+          syncTokenWrap.classList.toggle("hidden", !isPriv);
+          syncToken.disabled = !isPriv;
+          if (!isPriv) syncToken.value = "";
+          else syncToken.focus();
+        });
         cancelBtn.onclick = closeModal;
         submitBtn.onclick = async () => {
-          const token = document.getElementById("syncToken").value;
+          const token = syncPrivate.checked ? syncToken.value.trim() : "";
           errorBox.innerHTML = "";
           submitBtn.disabled = true;
           cancelBtn.disabled = true;
