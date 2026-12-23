@@ -4287,3 +4287,22 @@ body.mobile-drawer-open {
     overflow-wrap: anywhere;
   }
 }
+/* Wrap site details and actions before the site name becomes unreadable. */
+@media (min-width: 1101px) {
+  .site-row { flex-wrap: wrap; }
+  .site-row .site-row-info { flex: 1 1 180px; }
+  .site-row-name, .site-row-domain { overflow-wrap: anywhere; }
+}
+/* The mobile preview and builder must share the available height. */
+@media (max-width: 1100px) {
+  .shell.shell-mobile-ready .preview-col.mob-open .preview-builder-row.is-open .preview-stage {
+    flex: 1 1 0;
+    height: auto;
+    min-height: 100px;
+  }
+  .shell.shell-mobile-ready .preview-col.mob-open .preview-builder-row.is-open .builder-panel:not(.hidden) {
+    flex: 1 1 0;
+    height: auto;
+    min-height: 0;
+  }
+}
