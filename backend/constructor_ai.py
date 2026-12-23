@@ -282,8 +282,9 @@ def _try_llm_json(
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    raw = json.loads(resp.read().decode("utf-8"))
+                with ollama_agent.acquire_llm_slot(wait_sec=1.5):
+                    with urllib.request.urlopen(req, timeout=timeout) as resp:
+                        raw = json.loads(resp.read().decode("utf-8"))
                 content = (raw.get("message") or {}).get("content") or ""
                 res = _extract_json_block(content)
                 if _is_valid_json_reply(res, required_keys):

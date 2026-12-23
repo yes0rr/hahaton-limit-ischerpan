@@ -1,5 +1,6 @@
 """Structured tasks and exact local edits with a server-configured Ollama model."""
 
+from contextlib import contextmanager
 import json
 import logging
 import os
@@ -103,6 +104,20 @@ LOCAL_OLLAMA_HOSTS = ("localhost", DEFAULT_OLLAMA_HOST)
 DEFAULT_OLLAMA_MODEL = "qwen3:4b"
 PLAN_NUM_PREDICT = 350
 OLLAMA_KEEP_ALIVE = "30m"
+LLM_BUSY_MESSAGE = "Агент занят другой задачей, повторите через минуту."
+_LLM_LOCK = threading.Lock()
+
+
+@contextmanager
+def acquire_llm_slot(wait_sec: float = 2.0):
+    """Пускает в локальную Ollama только один запрос одновременно."""
+    acquired = _LLM_LOCK.acquire(timeout=max(0.0, float(wait_sec)))
+    if not acquired:
+        raise AgentError(LLM_BUSY_MESSAGE)
+    try:
+        yield
+    finally:
+        _LLM_LOCK.release()
 
 
 def is_local_ollama_url(url: str) -> bool:
@@ -209,14 +224,44 @@ def format_http_error(error, model_name, url=""):
     return f"Ollama вернула ошибку ({error.code}{reason_part}). Проверьте, что Ollama запущена с моделью {clean_model}."
 
 
-def chat(cfg, schema, system, data, *, predict, context=4096):
+def _read_streamed_content(response, *, deadline: float, cancel_ev=None) -> str:
+    """Читает NDJSON-поток Ollama (или одиночный JSON) с проверкой отмены и таймаута."""
+    chunks: list[str] = []
+    for raw_line in response:
+        if cancel_ev is not None and cancel_ev.is_set():
+            response.close()
+            raise AgentError("Запрос к агенту остановлен.")
+        if time.monotonic() > deadline:
+            response.close()
+            raise TimeoutError("Ollama stream deadline exceeded")
+        line = (
+            raw_line.decode("utf-8", errors="replace").strip()
+            if isinstance(raw_line, (bytes, bytearray))
+            else str(raw_line).strip()
+        )
+        if not line:
+            continue
+        item = json.loads(line)
+        if not isinstance(item, dict):
+            raise TypeError("Ollama chunk must be a JSON object")
+        piece = (item.get("message") or {}).get("content")
+        if isinstance(piece, str) and piece:
+            chunks.append(piece)
+        if item.get("done") is True:
+            break
+    return "".join(chunks)
+
+
+def chat(
+    cfg, schema, system, data, *, predict, context=4096, cancel_ev=None, timeout=165
+):
     url = endpoint(cfg.get("LLM_BASE_URL", ""))
     if not url:
         raise AgentError("Для локального Qwen нужен адрес Ollama на loopback сервера.")
     model_name = normalize_model(cfg.get("LLM_MODEL"))
     body = {
         "model": model_name,
-        "stream": False,
+        "stream": True,
         "think": False,
         "keep_alive": OLLAMA_KEEP_ALIVE,
         "format": schema,
@@ -232,14 +277,18 @@ def chat(cfg, schema, system, data, *, predict, context=4096):
         headers={"Content-Type": "application/json"},
         method="POST",
     )
+    deadline = time.monotonic() + float(timeout)
     try:
-        # The local model endpoint must stay local even when a machine-wide proxy is configured.
-        opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}), LocalOnlyRedirect()
-        )
-        with opener.open(request, timeout=165) as response:
-            result = json.load(response)
-        parsed = json.loads(result["message"]["content"])
+        with acquire_llm_slot():
+            # The local model endpoint must stay local even when a machine-wide proxy is configured.
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}), LocalOnlyRedirect()
+            )
+            with opener.open(request, timeout=timeout) as response:
+                content = _read_streamed_content(
+                    response, deadline=deadline, cancel_ev=cancel_ev
+                )
+        parsed = json.loads(content)
         if not isinstance(parsed, dict):
             raise TypeError("JSON root must be an object")
         return parsed
