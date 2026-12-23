@@ -51,9 +51,7 @@ from backend.speech import (
     transcribe_audio,
 )
 from backend.constructor_ai import (
-    answer_constructor_question,
     generate_hints,
-    generate_page_blocks,
     get_constructor_ai_status,
     handle_constructor_chat,
 )
@@ -1543,23 +1541,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 task["gate"] = evaluate_handover_gate(task)
                 return self._send_json(task, 201)
 
-            # Конструктор сайтов: генерация блоков, подсказки, чат с ИИ и логирование
-            if path == "/api/constructor/generate":
-                desc = str(body.get("description", "")).strip()
-                site_id = _parse_site_id(body.get("site_id", 1), default=1)
-                res = generate_page_blocks(desc, api_override=body.get("api_config"))
-                if res.get("ok"):
-                    via = "по шаблону" if res.get("used_fallback") else "с помощью ИИ"
-                    add_site_audit(
-                        site_id,
-                        "constructor_generate",
-                        actor,
-                        f"Сборка страницы в конструкторе ({via}): «{desc[:120]}».",
-                        {"blocks_count": len(res.get("blocks") or [])},
-                        user_id=uid,
-                    )
-                return self._send_json(res, 200 if res.get("ok") else 400)
-
+            # Конструктор сайтов: подсказки, чат с ИИ и логирование
             if path == "/api/constructor/hint":
                 res = generate_hints(body, api_override=body.get("api_config"))
                 return self._send_json(res, 200 if res.get("ok") else 400)
@@ -1576,21 +1558,6 @@ class AppHandler(BaseHTTPRequestHandler):
                         f"constructor_chat_{intent}",
                         actor,
                         f"Чат конструктора ({intent}, {via}): «{msg_text[:140]}».",
-                        user_id=uid,
-                    )
-                return self._send_json(res, 200 if res.get("ok") else 400)
-
-            if path == "/api/constructor/ask":
-                site_id = _parse_site_id(body.get("site_id", 1), default=1)
-                q = str(body.get("question", "")).strip()
-                res = answer_constructor_question(body, api_override=body.get("api_config"))
-                if res.get("ok") and q:
-                    via = "встроенная справка" if res.get("used_fallback") else "ИИ"
-                    add_site_audit(
-                        site_id,
-                        "constructor_ask",
-                        actor,
-                        f"Вопрос в конструкторе ({via}): «{q[:140]}».",
                         user_id=uid,
                     )
                 return self._send_json(res, 200 if res.get("ok") else 400)

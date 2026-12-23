@@ -240,7 +240,7 @@ class AuditFixesTest(unittest.TestCase):
     def test_08_v7_bad_site_id_returns_400(self):
         st1, _ = self.client.request("POST", "/api/tasks", {"source_message": "test", "site_id": "abc"})
         self.assertEqual(st1, 400)
-        st2, _ = self.client.request("POST", "/api/constructor/ask", {"question": "hi", "site_id": "abc"})
+        st2, _ = self.client.request("POST", "/api/constructor/chat", {"message": "hi", "site_id": "abc"})
         self.assertEqual(st2, 400)
 
     def test_09_v8_live_and_staging_require_auth(self):
