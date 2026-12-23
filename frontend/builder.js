@@ -967,7 +967,7 @@
   function saveDraftSilent() {
     if (!hostApi || !hostApi.api) return;
     hostApi.api("/api/constructor/draft", {
-      method: "POST",
+      method: "PUT",
       body: JSON.stringify({
         site_id: bState.siteId,
         page_file: bState.pageFile,
