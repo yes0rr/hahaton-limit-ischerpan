@@ -51,9 +51,9 @@ class RepositoryTest(unittest.TestCase):
                               text=True, encoding="utf-8").stdout.strip()
 
     def local_transport(self, args, cwd, url, token="", timeout=90):
-        mapped = [str(self.remote) if arg == url else arg for arg in args]
+        mapped = [self.remote.as_uri() if arg == url else arg for arg in args]
         try:
-            return self.run_git(cwd, *mapped)
+            return self.run_git(cwd, "-c", "protocol.file.allow=always", *mapped)
         except subprocess.CalledProcessError as error:
             raise repository.RepositoryError("git failed", 502) from error
 
@@ -80,8 +80,19 @@ class RepositoryTest(unittest.TestCase):
         (self.author / "web" / "index.html").write_text("<html><body>Remote</body></html>", encoding="utf-8")
         self.run_git(self.author, "commit", "-am", "Remote change")
         self.run_git(self.author, "push", str(self.remote), "main")
+        synced = repository.sync("example", "")
+        self.assertFalse(synced["already_current"])
+        self.assertIn("Remote", (repo / "web" / "index.html").read_text())
+        self.assertTrue(repository.sync("example", "")["already_current"])
+
         (repo / "web" / "index.html").write_text("<html><body>Local</body></html>", encoding="utf-8")
         self.run_git(repo, "commit", "-am", "Local change")
+        (self.author / "web" / "index.html").write_text("<html><body>Remote again</body></html>", encoding="utf-8")
+        self.run_git(self.author, "commit", "-am", "Another remote change")
+        self.run_git(self.author, "push", str(self.remote), "main")
+        with self.assertRaises(repository.RepositoryError) as sync_error:
+            repository.sync("example", "")
+        self.assertEqual(sync_error.exception.status, 409)
         with self.assertRaises(repository.RepositoryError) as error:
             repository.publish("example", "private-token")
         self.assertEqual(error.exception.status, 409)

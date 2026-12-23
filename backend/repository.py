@@ -174,6 +174,63 @@ def install_import(slug, temp, info, user_id):
     temp.rename(target)
 
 
+def sync(slug, token):
+    info = metadata(slug)
+    if not info:
+        raise RepositoryError("У сайта не подключён репозиторий.", 404)
+    with _locks_guard:
+        lock = _locks.setdefault(slug, threading.Lock())
+    if not lock.acquire(blocking=False):
+        raise RepositoryError("Операция с этим репозиторием уже выполняется.", 409)
+    try:
+        repo = SITE_PROJECTS_DIR / slug / "repository"
+        url, branch = normalize_url(info["url"]), validate_branch(info["branch"])
+        if git(["status", "--porcelain", "--untracked-files=normal"], repo, url):
+            raise RepositoryError("В рабочей копии есть несохранённые изменения.", 409)
+        if git(["branch", "--show-current"], repo, url) != branch:
+            raise RepositoryError(f"Сначала переключитесь на подключённую ветку «{branch}».", 409)
+        head = git(["rev-parse", "HEAD"], repo, url)
+        remote = git(["ls-remote", "--heads", url, f"refs/heads/{branch}"], repo, url, token)
+        remote_head = remote.split()[0] if remote else ""
+        if not remote_head:
+            raise RepositoryError("Подключённая ветка не найдена в репозитории.", 409)
+        if head == remote_head:
+            info["base_commit"] = head
+            write_metadata(metadata_path(slug), info)
+            return {"commit": head, "already_current": True}
+        if remote_head == info["base_commit"]:
+            return {"commit": head, "already_current": True}
+        if head != info["base_commit"]:
+            raise RepositoryError("Есть локальные неопубликованные правки. Согласуйте их с изменениями команды перед обновлением.", 409)
+        git(["fetch", "--no-tags", "--", url, f"refs/heads/{branch}"], repo, url, token)
+        fetched = git(["rev-parse", "FETCH_HEAD"], repo, url)
+        tree = git(["ls-tree", "-r", "-l", "FETCH_HEAD"], repo, url)
+        total = 0
+        for line in tree.splitlines():
+            match = re.match(r"^(\d{6})\s+\w+\s+[0-9a-f]+\s+(\d+|-)\s", line)
+            if not match or match[1] in {"120000", "160000"}:
+                raise RepositoryError("В новой версии обнаружены символические ссылки или подмодули.")
+            if match[2] != "-":
+                total += int(match[2])
+            if total > 100 * 1024 * 1024:
+                raise RepositoryError("Размер файлов новой версии превышает 100 МБ.")
+        prefix = validate_site_path(info.get("site_path", ""))
+        index_path = (prefix + "/" if prefix else "") + "index.html"
+        try:
+            git(["cat-file", "-e", f"FETCH_HEAD:{index_path}"], repo, url)
+            git(["merge-base", "--is-ancestor", head, fetched], repo, url)
+        except RepositoryError as error:
+            raise RepositoryError("Новая версия несовместима с рабочей копией или в ней нет index.html.", 409) from error
+        if git(["rev-parse", "HEAD"], repo, url) != head:
+            raise RepositoryError("Локальная версия изменилась во время обновления. Повторите операцию.", 409)
+        git(["merge", "--ff-only", "FETCH_HEAD"], repo, url)
+        info["base_commit"] = fetched
+        write_metadata(metadata_path(slug), info)
+        return {"commit": fetched, "already_current": False}
+    finally:
+        lock.release()
+
+
 def publish(slug, token):
     info = metadata(slug)
     if not info:

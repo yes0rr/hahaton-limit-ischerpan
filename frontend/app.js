@@ -753,6 +753,38 @@
     });
   }
 
+  function openRepositorySync(site) {
+    if (!site || !site.repository) return;
+    const repo = site.repository;
+    openModal({
+      title: "Обновить сайт из репозитория",
+      bodyHtml: `
+        <p>Сайт: <b>${esc(site.name)}</b></p>
+        <p>Репозиторий: <b>${esc(repo.url)}</b><br>Ветка: <b>${esc(repo.branch)}</b></p>
+        <p>Новые коммиты будут загружены, если локальная копия не содержит неопубликованных правок. При расхождении работа остановится.</p>
+        <div class="field"><label for="syncToken">Токен для закрытого репозитория</label>
+          <input type="password" id="syncToken" class="input" autocomplete="off" />
+          <small>Для открытого репозитория оставьте поле пустым. Токен не сохраняется.</small>
+        </div>`,
+      footHtml: `<button type="button" class="btn btn-outline btn-sm" id="cancelSync">Отмена</button>
+        <button type="button" class="btn btn-green btn-sm" id="confirmSync">Обновить сайт</button>`,
+      onMount: () => {
+        document.getElementById("cancelSync").onclick = closeModal;
+        document.getElementById("confirmSync").onclick = async () => {
+          const token = document.getElementById("syncToken").value;
+          closeModal();
+          await withBusy("Получаю изменения из репозитория...", async () => {
+            const result = await api(`/api/sites/${site.id}/sync`, {
+              method: "POST", body: JSON.stringify({ repository_token: token }),
+            });
+            await loadServerState(site.id);
+            toast(result.already_current ? "Рабочая копия уже актуальна." : "Рабочая копия обновлена из репозитория.", "success");
+          });
+        };
+      },
+    });
+  }
+
   function openApiModal() {
     if (state.defaultAgentMode === "api") {
       return openModal({
@@ -2786,6 +2818,7 @@
               </div>
             </div>
             <div class="col-head-actions">
+              ${site.repository ? '<button type="button" class="btn btn-outline btn-xs" id="btnSyncRepository">Обновить из Git</button>' : ""}
               ${site.repository ? '<button type="button" class="btn btn-outline btn-xs" id="btnPublishRepository">Выгрузить в Git</button>' : ""}
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenAudit">${ICONS.list}<span>Журнал</span></button>
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenTree">${ICONS.branch}<span>Версии</span></button>
@@ -3566,6 +3599,8 @@
     if (btnAudit) btnAudit.onclick = () => openAuditModal(getActiveTask());
     const btnPublish = document.getElementById("btnPublishRepository");
     if (btnPublish) btnPublish.onclick = () => openRepositoryPublish(getActiveSite());
+    const btnSync = document.getElementById("btnSyncRepository");
+    if (btnSync) btnSync.onclick = () => openRepositorySync(getActiveSite());
 
     // Quick examples T1-T8
     const suggestions = document.getElementById("btnSiteSuggestions");

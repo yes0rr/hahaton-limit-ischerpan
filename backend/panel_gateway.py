@@ -154,6 +154,8 @@ class Gateway(BaseHTTPRequestHandler):
 
         def asset(reference, relative_to):
             nonlocal count
+            if reference.startswith("/") and not reference.startswith("//"):
+                reference = prefix + reference.lstrip("/")
             parsed = urlsplit(urljoin(relative_to, reference))
             if (parsed.scheme != "http" or parsed.netloc != "local" or not parsed.path.startswith(prefix)
                     or count >= 50):
@@ -199,7 +201,9 @@ class Gateway(BaseHTTPRequestHandler):
                 source = result[0].decode("utf-8")
             except UnicodeDecodeError:
                 return m.group(0)
-            return "<script>" + re.sub(r"</script", r"<\\/script", source, flags=re.I) + "</script>"
+            module = re.search(r'\btype\s*=\s*["\']module["\']', m.group(0), re.I)
+            opening = '<script type="module">' if module else "<script>"
+            return opening + re.sub(r"</script", r"<\\/script", source, flags=re.I) + "</script>"
 
         def image(m):
             result = asset(m.group(3), base)
@@ -210,6 +214,7 @@ class Gateway(BaseHTTPRequestHandler):
         page = re.sub(r'<link\b(?=[^>]*\brel=["\']stylesheet["\'])[^>]*\bhref=(["\'])([^"\']+)\1[^>]*>', stylesheet, page, flags=re.I)
         page = re.sub(r'<script\b[^>]*\bsrc=(["\'])([^"\']+)\1[^>]*>\s*</script>', script, page, flags=re.I)
         page = re.sub(r'(<img\b[^>]*\bsrc=)(["\'])([^"\']+)\2', image, page, flags=re.I)
+        page = re.sub(r'(<a\b[^>]*\bhref=["\'])/(?!/)([^"\']+)', lambda m: m.group(1) + prefix + m.group(2), page, flags=re.I)
         return page.encode("utf-8")
 
     def dispatch(self):

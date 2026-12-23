@@ -100,7 +100,7 @@ from backend.llm_service import (
     run_reviewer_agent,
 )
 from backend.ollama_agent import AgentError
-from backend.repository import RepositoryError, install_import, metadata as repository_metadata, prepare_import, publish, remove_import
+from backend.repository import RepositoryError, install_import, metadata as repository_metadata, prepare_import, publish, remove_import, sync
 from backend.site_advice import site_suggestions
 from backend.sandbox import (
     ALLOWED_FILES,
@@ -1118,6 +1118,18 @@ class AppHandler(BaseHTTPRequestHandler):
                     return self._send_json({"error": "Сайт не найден"}, 404)
                 slug = site_obj["slug"]
                 s_action = parts[3]
+                if s_action == "sync":
+                    repo = repository_metadata(slug)
+                    if not repo or repo.get("owner_user_id") != uid:
+                        return self._send_json({"error": "Репозиторий не найден."}, 404)
+                    if any(task["status"] == "in_progress" for task in list_tasks(site_id=site_id_int)):
+                        return self._send_json({"error": "Дождитесь завершения работы агента."}, 409)
+                    result = sync(slug, str(body.get("repository_token", "")))
+                    _invalidate_git_cache(slug)
+                    add_site_audit(site_id_int, "repository_synced", actor,
+                                   f"Рабочая копия обновлена из ветки «{repo['branch']}».",
+                                   {"commit": result["commit"], "branch": repo["branch"]}, user_id=uid)
+                    return self._send_json(result)
                 if s_action == "publish":
                     repo = repository_metadata(slug)
                     if not repo or repo.get("owner_user_id") != uid:
