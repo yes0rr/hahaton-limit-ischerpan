@@ -21,6 +21,19 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from backend.attachments import (
+    MAX_REQUEST_BYTES,
+    AttachmentError,
+    attachment_file_path,
+    copy_task_images_to_staging,
+    delete_pending_attachment,
+    delete_task_attachments,
+    get_attachment,
+    link_attachments_to_task,
+    public_attachment,
+    publish_task_images,
+    save_upload,
+)
 from backend.auth import (
     SESSION_TTL_SECONDS,
     build_clear_session_cookie,
@@ -355,6 +368,7 @@ def _save_attempt_to_db(
     staged = materialize_staging(
         task_id, next_num, proposed_files, task.get("files") or [], site_slug=slug
     )
+    copy_task_images_to_staging(task_id, next_num)
     if not staged["changed_files"] or not staged["diff_text"].strip():
         cleanup_staging_attempt(task_id, next_num)
         raise AgentError(
@@ -812,6 +826,63 @@ class AppHandler(BaseHTTPRequestHandler):
             raise VoiceBadAudioError("В multipart-запросе не найден аудиофайл.")
         return raw_body, content_type
 
+    def _post_attachment_upload(self, path: str, user):
+        parts = path.strip("/").split("/")
+        if not (
+            len(parts) == 4
+            and parts[0] == "api"
+            and parts[1] == "sites"
+            and parts[2].isdigit()
+            and parts[3] == "attachments"
+        ):
+            return _UNHANDLED
+        site_id = int(parts[2])
+        try:
+            if not get_site(site_id):
+                raise _HttpError("Указанный сайт не найден.", 404)
+            require_site_access(user, site_id)
+            filename, data = self._read_upload_part()
+            att = save_upload(site_id, user["id"] if user else None, filename, data)
+        except AttachmentError as exc:
+            return self._send_json({"error": exc.message}, exc.status)
+        except _HttpError as exc:
+            return self._send_json({"error": exc.message, **exc.extra}, exc.status)
+        return self._send_json(public_attachment(att), 201)
+
+    def _read_upload_part(self) -> tuple[str, bytes]:
+        if self.headers.get("Transfer-Encoding") is not None:
+            raise AttachmentError("Передача chunked не поддерживается.")
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError as exc:
+            raise AttachmentError("Некорректный заголовок Content-Length.") from exc
+        if length <= 0:
+            raise AttachmentError("Файл не передан.")
+        if length > MAX_REQUEST_BYTES:
+            raise AttachmentError("Файл больше 2 МБ.", 413)
+        raw = self.rfile.read(length)
+        content_type = (self.headers.get("Content-Type") or "").strip()
+        if not content_type.lower().startswith("multipart/form-data"):
+            raise AttachmentError("Ожидается multipart/form-data с полем file.")
+        header = (f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n").encode(
+            "latin-1"
+        )
+        try:
+            msg = BytesParser(policy=email_default_policy).parsebytes(header + raw)
+        except Exception as exc:
+            raise AttachmentError("Некорректный multipart-запрос.") from exc
+        if not msg.is_multipart():
+            raise AttachmentError("Некорректный multipart-запрос.")
+        found = []
+        for part in msg.iter_parts():
+            if part.get_param("name", header="content-disposition") == "file":
+                found.append(part)
+        if len(found) != 1:
+            raise AttachmentError("Передайте один файл в поле file.")
+        filename = found[0].get_filename() or ""
+        payload = found[0].get_payload(decode=True) or b""
+        return filename, payload
+
     def _get_site_preview(self, path: str):
         if path.startswith("/site/s/"):
             user = self._require_auth()
@@ -914,6 +985,41 @@ class AppHandler(BaseHTTPRequestHandler):
                     _parse_site_id(query["site_id"][0]),
                     allow_archived=(path == "/api/audit"),
                 )
+
+        parts = path.strip("/").split("/")
+        if (
+            len(parts) == 4
+            and parts[0] == "api"
+            and parts[1] == "attachments"
+            and parts[2].isdigit()
+            and parts[3] == "file"
+        ):
+            att = get_attachment(int(parts[2]))
+            if not att:
+                return self._send_json({"error": "Файл не найден."}, 404)
+            require_site_access(user, att["site_id"])
+            if (
+                att["user_id"] is not None
+                and att["task_id"] is None
+                and att["user_id"] != user["id"]
+            ):
+                return self._send_json({"error": "Файл не найден."}, 404)
+            fpath = attachment_file_path(att)
+            if not fpath.is_file():
+                return self._send_json({"error": "Файл не найден."}, 404)
+            data = fpath.read_bytes()
+            self.send_response(200)
+            self.send_header(
+                "Content-Type",
+                att["mime"] if att["kind"] == "image" else "text/plain; charset=utf-8",
+            )
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
 
         # 3. API: общее состояние
         if path == "/api/state":
@@ -1190,6 +1296,20 @@ class AppHandler(BaseHTTPRequestHandler):
             uid = user["id"]
             parts = urlparse(self.path).path.strip("/").split("/")
             if (
+                len(parts) == 3
+                and parts[0] == "api"
+                and parts[1] == "attachments"
+                and parts[2].isdigit()
+            ):
+                att = get_attachment(int(parts[2]))
+                try:
+                    if att:
+                        require_site_access(user, att["site_id"])
+                    delete_pending_attachment(int(parts[2]), uid)
+                except AttachmentError as exc:
+                    return self._send_json({"error": exc.message}, exc.status)
+                return self._send_json({"ok": True})
+            if (
                 len(parts) != 3
                 or parts[0] != "api"
                 or parts[1] not in {"tasks", "sites"}
@@ -1262,6 +1382,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     {"error": "Правка не найдена или агент сейчас над ней работает."},
                     409,
                 )
+            delete_task_attachments([task_id])
             add_site_audit(
                 task["site_id"],
                 "task_deleted",
@@ -1925,6 +2046,13 @@ class AppHandler(BaseHTTPRequestHandler):
         if path == "/api/tasks":
             msg = str(body.get("source_message", "")).strip()
             site_id = _parse_site_id(body.get("site_id", 1), default=1)
+            attachment_ids = body.get("attachment_ids") or []
+            if not isinstance(attachment_ids, list):
+                return self._send_json(
+                    {"error": "Список вложений должен быть массивом."}, 400
+                )
+            if not msg and attachment_ids:
+                msg = "Посмотрите прикреплённые файлы."
             if not msg:
                 return self._send_json(
                     {"error": "Введите текст сообщения заказчика."}, 400
@@ -1932,6 +2060,27 @@ class AppHandler(BaseHTTPRequestHandler):
             if not get_site(site_id):
                 return self._send_json({"error": "Указанный сайт не найден."}, 404)
             tid = create_custom_task(msg, site_id=site_id, actor=actor, user_id=uid)
+            if attachment_ids:
+                try:
+                    linked = link_attachments_to_task(tid, site_id, uid, attachment_ids)
+                except AttachmentError as exc:
+                    conn = get_conn()
+                    try:
+                        with conn:
+                            conn.execute("DELETE FROM tasks WHERE id = ?", (tid,))
+                    finally:
+                        conn.close()
+                    return self._send_json({"error": exc.message}, exc.status)
+                add_audit(
+                    tid,
+                    "attachments_added",
+                    actor,
+                    "К сообщению прикреплены файлы: "
+                    + ", ".join(a["name"] for a in linked)
+                    + ".",
+                    {"attachments": [public_attachment(a) for a in linked]},
+                    user_id=uid,
+                )
             if body.get("from_constructor") or msg.startswith("Конструктор сайтов:"):
                 add_audit(
                     tid,
@@ -2339,6 +2488,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     commit_hash, before_snap = commit_accepted_change(
                         task_id, task["title"], proposed, site_slug=slug
                     )
+                    publish_task_images(task_id, slug, proposed)
                     update_attempt_decision(
                         task_id, att_num, "accepted", body.get("comment", "")
                     )
@@ -2464,6 +2614,9 @@ class AppHandler(BaseHTTPRequestHandler):
                 user = self._require_auth()
                 if not user:
                     return
+
+            if self._post_attachment_upload(path, user) is not _UNHANDLED:
+                return
 
             if path == "/api/voice/transcribe":
                 try:

@@ -621,6 +621,33 @@ def init_db() -> None:
                     conn.execute(
                         "ALTER TABLE users ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'"
                     )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS task_attachments (
+                    id {pk},
+                    site_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+                    task_id INTEGER REFERENCES tasks(id) ON DELETE CASCADE,
+                    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                    original_name TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    mime_type TEXT NOT NULL DEFAULT '',
+                    size_bytes INTEGER NOT NULL DEFAULT 0,
+                    site_path TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                )
+                """.replace(
+                    "{pk}",
+                    "SERIAL PRIMARY KEY"
+                    if conn.backend == "postgresql"
+                    else "INTEGER PRIMARY KEY AUTOINCREMENT",
+                )
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_task_attachments_task_id ON task_attachments(task_id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_task_attachments_site_id ON task_attachments(site_id)"
+            )
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS site_owners (
                     site_id INTEGER PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,
@@ -1200,6 +1227,19 @@ def list_tasks(
                 ).fetchall()
                 t["attempts"] = [_row_to_attempt(a, slug) for a in att_rows]
                 t["attempts_count"] = len(att_rows)
+                t["attachments"] = [
+                    {
+                        "id": int(u["id"]),
+                        "name": u["original_name"],
+                        "kind": u["kind"],
+                        "size": int(u["size_bytes"]),
+                        "site_path": u["site_path"] or "",
+                    }
+                    for u in conn.execute(
+                        "SELECT * FROM task_attachments WHERE task_id = ? ORDER BY id ASC",
+                        (t["id"],),
+                    ).fetchall()
+                ]
                 log_rows = conn.execute(
                     "SELECT * FROM audit_log WHERE task_id = ? ORDER BY id DESC",
                     (t["id"],),
@@ -1241,6 +1281,20 @@ def get_task_detail(task_id: int) -> dict[str, Any] | None:
             "SELECT * FROM attempts WHERE task_id = ? ORDER BY number ASC", (task_id,)
         ).fetchall()
         task["attempts"] = [_row_to_attempt(a, slug) for a in att_rows]
+        upload_rows = conn.execute(
+            "SELECT * FROM task_attachments WHERE task_id = ? ORDER BY id ASC",
+            (task_id,),
+        ).fetchall()
+        task["attachments"] = [
+            {
+                "id": int(u["id"]),
+                "name": u["original_name"],
+                "kind": u["kind"],
+                "size": int(u["size_bytes"]),
+                "site_path": u["site_path"] or "",
+            }
+            for u in upload_rows
+        ]
         log_rows = conn.execute(
             "SELECT * FROM audit_log WHERE task_id = ? ORDER BY id DESC", (task_id,)
         ).fetchall()
