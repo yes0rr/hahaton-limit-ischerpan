@@ -1817,11 +1817,11 @@
   }
 
   function getPreviewMaxWidth() {
-    const tasksEl = document.querySelector(".tasks-col");
-    const tasksW = tasksEl ? Math.round(tasksEl.getBoundingClientRect().width) : 250;
+    const chatEl = document.querySelector(".chat-col");
+    const chatLeft = chatEl ? Math.round(chatEl.getBoundingClientRect().left) : 320;
     const minChatW = 360;
-    const resizerW = 12;
-    const avail = window.innerWidth - tasksW - minChatW - resizerW;
+    const resizerW = 14;
+    const avail = window.innerWidth - chatLeft - minChatW - resizerW;
     return Math.max(320, Math.min(avail, Math.round(window.innerWidth * 0.65)));
   }
 
