@@ -41,6 +41,8 @@ from backend.db import (
     VALID_TASK_STATUSES,
     add_audit,
     add_site_audit,
+    archive_site,
+    list_archived_site_ids,
     compute_stats,
     create_custom_task,
     create_session,
@@ -350,13 +352,7 @@ def _file_digest(content):
 
 
 def visible_sites():
-    conn = get_conn()
-    try:
-        with conn:
-            conn.execute("CREATE TABLE IF NOT EXISTS archived_sites (site_id INTEGER PRIMARY KEY)")
-            archived = {row[0] for row in conn.execute("SELECT site_id FROM archived_sites").fetchall()}
-    finally:
-        conn.close()
+    archived = list_archived_site_ids()
     return [site for site in list_sites() if site["id"] not in archived]
 
 
@@ -709,29 +705,41 @@ class AppHandler(BaseHTTPRequestHandler):
         user = self._require_auth()
         if not user:
             return
+        actor = self._actor_label(user)
+        uid = user["id"]
         parts = urlparse(self.path).path.strip("/").split("/")
         if len(parts) != 3 or parts[0] != "api" or parts[1] not in {"tasks", "sites"} or not parts[2].isdigit():
             return self.send_error(404, "Not found")
         if parts[1] == "sites":
             site_id = int(parts[2])
-            if not any(site["id"] == site_id for site in visible_sites()):
+            target_site = next((site for site in visible_sites() if site["id"] == site_id), None)
+            if not target_site:
                 return self._send_json({"error": "Сайт не найден."}, 404)
             conn = get_conn()
             try:
-                with conn:
-                    running = conn.execute(
-                        "SELECT id FROM tasks WHERE site_id = ? AND status = 'in_progress'", (site_id,)
-                    ).fetchone()
-                    if running:
-                        return self._send_json({"error": "Дождитесь завершения работы агента на этом сайте."}, 409)
-                    conn.execute(
-                        "INSERT INTO archived_sites (site_id) VALUES (?) ON CONFLICT (site_id) DO NOTHING",
-                        (site_id,),
-                    )
+                running = conn.execute(
+                    "SELECT id FROM tasks WHERE site_id = ? AND status = 'in_progress'", (site_id,)
+                ).fetchone()
+                if running:
+                    return self._send_json({"error": "Дождитесь завершения работы агента на этом сайте."}, 409)
             finally:
                 conn.close()
+            archive_site(site_id, user_id=uid)
+            add_site_audit(
+                site_id,
+                "site_archived",
+                actor,
+                f"Сайт #{site_id} («{target_site['name']}») скрыт пользователем {actor}.",
+                {"site_id": site_id, "site_name": target_site["name"]},
+                user_id=uid,
+            )
             return self._send_json({"ok": True})
         task_id = int(parts[2])
+        task = get_task(task_id)
+        if not task:
+            return self._send_json({"error": "Правка не найдена."}, 404)
+        if task["status"] == "in_progress":
+            return self._send_json({"error": "Нельзя удалить правку, пока агент сейчас над ней работает."}, 409)
         conn = get_conn()
         try:
             with conn:
@@ -746,6 +754,14 @@ class AppHandler(BaseHTTPRequestHandler):
             conn.close()
         if not deleted:
             return self._send_json({"error": "Правка не найдена или агент сейчас над ней работает."}, 409)
+        add_site_audit(
+            task["site_id"],
+            "task_deleted",
+            actor,
+            f"Правка #{task_id} («{task['title']}») удалена пользователем {actor}.",
+            {"task_id": task_id, "title": task["title"], "previous_status": task["status"]},
+            user_id=uid,
+        )
         return self._send_json({"ok": True})
 
     def do_PUT(self):
@@ -1194,13 +1210,6 @@ class AppHandler(BaseHTTPRequestHandler):
                 with _AGENT_JOBS_LOCK:
                     _AGENT_JOBS.clear()
                 _invalidate_git_cache()
-                conn = get_conn()
-                try:
-                    with conn:
-                        conn.execute("CREATE TABLE IF NOT EXISTS archived_sites (site_id INTEGER PRIMARY KEY)")
-                        conn.execute("DELETE FROM archived_sites")
-                finally:
-                    conn.close()
                 add_site_audit(
                     1,
                     "demo_reset",

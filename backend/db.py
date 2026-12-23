@@ -413,6 +413,13 @@ _PG_SCHEMA_STATEMENTS = (
         UNIQUE(site_id, user_id, page_file)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS archived_sites (
+        site_id INTEGER PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,
+        archived_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        archived_at TEXT NOT NULL DEFAULT ''
+    )
+    """,
 )
 
 _SQLITE_SCHEMA_SCRIPT = f"""
@@ -536,6 +543,12 @@ CREATE TABLE IF NOT EXISTS site_audit_log (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_site_audit_log_site_id ON site_audit_log(site_id);
+
+CREATE TABLE IF NOT EXISTS archived_sites (
+    site_id INTEGER PRIMARY KEY,
+    archived_by INTEGER,
+    archived_at TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -546,12 +559,19 @@ def init_db() -> None:
             if conn.backend == "postgresql":
                 for stmt in _PG_SCHEMA_STATEMENTS:
                     conn.execute(stmt)
+                conn.execute("ALTER TABLE archived_sites ADD COLUMN IF NOT EXISTS archived_by INTEGER REFERENCES users(id) ON DELETE SET NULL")
+                conn.execute("ALTER TABLE archived_sites ADD COLUMN IF NOT EXISTS archived_at TEXT NOT NULL DEFAULT ''")
             else:
                 conn.executescript(_SQLITE_SCHEMA_SCRIPT)
                 # Мягкая миграция, если БД была создана ранее без site_id / in_chat
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
                 if "site_id" not in cols:
                     conn.execute("ALTER TABLE tasks ADD COLUMN site_id INTEGER DEFAULT 1")
+                arch_cols = {r[1] for r in conn.execute("PRAGMA table_info(archived_sites)").fetchall()}
+                if "archived_by" not in arch_cols:
+                    conn.execute("ALTER TABLE archived_sites ADD COLUMN archived_by INTEGER")
+                if "archived_at" not in arch_cols:
+                    conn.execute("ALTER TABLE archived_sites ADD COLUMN archived_at TEXT NOT NULL DEFAULT ''")
                 if "in_chat" not in cols:
                     conn.execute("ALTER TABLE tasks ADD COLUMN in_chat INTEGER DEFAULT 0")
                     conn.execute(
@@ -645,8 +665,9 @@ def reset_db() -> None:
     try:
         with conn:
             if conn.backend == "postgresql":
-                conn.execute("TRUNCATE TABLE constructor_drafts, site_audit_log, audit_log, attempts, tasks, sites RESTART IDENTITY CASCADE")
+                conn.execute("TRUNCATE TABLE archived_sites, constructor_drafts, site_audit_log, audit_log, attempts, tasks, sites RESTART IDENTITY CASCADE")
             else:
+                conn.execute("DELETE FROM archived_sites")
                 conn.execute("DELETE FROM constructor_drafts")
                 conn.execute("DELETE FROM site_audit_log")
                 conn.execute("DELETE FROM audit_log")
@@ -663,6 +684,31 @@ def reset_db() -> None:
     finally:
         conn.close()
     seed_preset_messages()
+
+
+def list_archived_site_ids() -> set:
+    conn = get_conn()
+    try:
+        rows = conn.execute("SELECT site_id FROM archived_sites").fetchall()
+        return {int(r["site_id"]) for r in rows}
+    finally:
+        conn.close()
+
+
+def archive_site(site_id: int, user_id: Optional[int] = None) -> None:
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO archived_sites (site_id, archived_by, archived_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT (site_id) DO NOTHING
+                """,
+                (int(site_id), user_id, now_str()),
+            )
+    finally:
+        conn.close()
 
 
 def list_sites() -> List[Dict[str, Any]]:
