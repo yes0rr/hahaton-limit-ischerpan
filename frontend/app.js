@@ -791,28 +791,6 @@
             }, 100);
           } catch (_) {}
         }
-
-        // Псевдо-стриминг: каждые ~2.5 сек отправляем накопленное аудио для промежуточного текста
-        interimTimerId = setInterval(function () {
-          if (cancelled || finishing || interimInFlight || !heardSpeech || chunks.length < 2) return;
-          const snapBlob = new Blob(chunks.slice(), { type: chosenMime || "audio/webm" });
-          if (snapBlob.size < 2000) return;
-          interimInFlight = true;
-          interimController = new AbortController();
-          sendAudioToServer(snapBlob, chosenMime, interimController.signal, true)
-            .then(function (data) {
-              if (cancelled || finishing) return;
-              const txt = (data && data.text ? String(data.text) : "").trim();
-              if (txt) {
-                applyRecognizedText(inputEl, baseVal, txt, onTextChange);
-              }
-            })
-            .catch(function () {})
-            .finally(function () {
-              interimInFlight = false;
-              interimController = null;
-            });
-        }, INTERIM_INTERVAL_MS);
       }).catch(function (err) {
         cleanupMedia();
         if (activeSession === sess) activeSession = null;
