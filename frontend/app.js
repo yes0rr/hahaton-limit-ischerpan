@@ -26,8 +26,9 @@
     eyeOff: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>',
     shieldCheck: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>',
     check: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
-    google: '<svg width="17" height="17" viewBox="0 0 24 24"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.8-5.5 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.3 14.6 2.4 12 2.4 6.7 2.4 2.4 6.7 2.4 12s4.3 9.6 9.6 9.6c5.5 0 9.2-3.9 9.2-9.4 0-.6-.1-1.1-.2-1.6H12z"/></svg>',
+    vk: '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.79 17.5h1.27s.38-.04.58-.25c.18-.19.17-.55.17-.55s-.02-1.69.76-1.94c.77-.24 1.76 1.63 2.81 2.35.79.55 1.4.43 1.4.43l2.81-.04s1.47-.09.77-1.24c-.06-.1-.41-.86-2.1-2.43-1.77-1.64-1.53-1.38.6-4.22 1.3-1.73 1.82-2.79 1.66-3.24-.15-.43-1.12-.32-1.12-.32l-3.16.02s-.23-.03-.41.07c-.17.1-.28.34-.28.34s-.5 1.33-1.17 2.47c-1.41 2.39-1.97 2.52-2.2 2.37-.54-.35-.4-1.4-.4-2.15 0-2.34.35-3.31-.69-3.56-.35-.08-.6-.14-1.49-.15-1.14-.01-2.1.01-2.64.27-.36.18-.64.57-.47.59.21.03.69.13.94.47.33.44.32 1.44.32 1.44s.19 2.75-.44 3.09c-.43.24-1.02-.25-2.29-2.43-.65-1.12-1.14-2.36-1.14-2.36s-.09-.23-.26-.36c-.21-.15-.5-.2-.5-.2l-3 .02s-.45.01-.62.21c-.15.17-.01.53-.01.53s2.35 5.49 5.01 8.26c2.44 2.54 5.21 2.37 5.21 2.37Z"/></svg>',
     yandex: '<svg width="17" height="17" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#FC3F1D"/><path d="M13.5 18h-2.1v-4.7l-3.1-6.8h2.3l2 4.6 1.9-4.6h2.2l-3.2 6.8V18z" fill="#fff"/></svg>',
+    previewEye: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><circle cx="12" cy="10.5" r="3"/><path d="M9 21h6m-3-4v4"/></svg>',
     github: '<svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.54 2.87 8.39 6.84 9.75.5.09.68-.22.68-.49 0-.24-.01-.87-.01-1.71-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.89 1.57 2.34 1.12 2.91.85.09-.66.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.27 2.75 1.05a9.3 9.3 0 0 1 5 0c1.91-1.32 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.26 10.26 0 0 0 22 12.26C22 6.58 17.52 2 12 2z"/></svg>',
     gitverse: '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#0284c7" stroke-width="2"><circle cx="12" cy="12" r="5"/><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(-22 12 12)"/></svg>',
     home: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>',
@@ -314,6 +315,8 @@
     hasEnvApiKey: false,
     defaultMode: "api",
     mobileMenuOpen: false,
+    mobilePreviewOpen: false,
+    mobileDrawerMode: "detail",
     demoLoginEnabled: false,
     defaultAgentMode: "api",
     defaultModel: "qwen3:4b",
@@ -393,6 +396,7 @@
     if (APP_ROUTES.has(target)) {
       state.profileMenuOpen = false;
       state.mobileMenuOpen = false;
+      state.mobilePreviewOpen = false;
       if (state.route !== target) state.settingsDraft = null;
       state.route = target;
       setHashRoute(target, Boolean(opts.replace));
@@ -2268,11 +2272,14 @@
         targetInp.value = nextVal;
         state.questionDrafts[activeTask.id + ":" + qIdx] = nextVal;
         state.pickedElement = Object.assign({}, el, { autoPrefix });
+        state.mobilePreviewOpen = false;
+        state.pickerActive = false;
         targetInp.focus();
         try { targetInp.setSelectionRange(nextVal.length, nextVal.length); } catch (_) {}
         try { targetInp.scrollIntoView({ behavior: "smooth", block: "center" }); } catch (_) {}
         toast("Элемент вставлен в ответ на вопрос агента", "success");
         syncPickerToIframe();
+        render();
         return;
       }
     }
@@ -2284,15 +2291,22 @@
       const nextVal = cur ? (cur + "\n" + refLine) : refLine;
       cardChangeInp.value = nextVal;
       state.pickedElement = Object.assign({}, el, { autoPrefix });
+      state.mobilePreviewOpen = false;
+      state.pickerActive = false;
       cardChangeInp.focus();
       try { cardChangeInp.setSelectionRange(nextVal.length, nextVal.length); } catch (_) {}
       toast("Элемент добавлен в карточку задачи", "success");
       syncPickerToIframe();
+      render();
       return;
     }
 
     // 3. Иначе вставляем в нижний чат
     state.pickedElement = Object.assign({}, el, { autoPrefix });
+    if (state.mobilePreviewOpen) {
+      state.mobilePreviewOpen = false;
+      state.pickerActive = false;
+    }
     if (!state.composerText.trim() || state.composerText === prevAuto) {
       state.composerText = autoPrefix;
     }
@@ -2849,8 +2863,8 @@
 
             <div class="auth-divider">или продолжить с</div>
             <div class="oauth-grid">
-              <button type="button" class="btn btn-outline" id="oauthGoogle">${ICONS.google}<span>Google</span></button>
-              <button type="button" class="btn btn-outline" id="oauthYandex">${ICONS.yandex}<span>Яндекс</span></button>
+              <button type="button" class="btn btn-outline oauth-vk" id="oauthVk">${ICONS.vk}<span>ВКонтакте</span></button>
+              <button type="button" class="btn btn-outline oauth-ya" id="oauthYandex">${ICONS.yandex}<span>Яндекс</span></button>
             </div>
           </section>
 
@@ -2908,8 +2922,8 @@
         <button type="button" class="menu-item" data-nav="sites">${ICONS.layers}<span>Мои сайты</span></button>
         <button type="button" class="menu-item" data-nav="profile">${ICONS.user}<span>Профиль</span></button>
         <button type="button" class="menu-item" data-nav="settings">${ICONS.settings}<span>Настройки</span></button>
-        <button type="button" class="menu-item" id="menuSwitchProfile">${ICONS.user}<span>Сменить профиль</span></button>
-        <button type="button" class="menu-item danger" id="menuLogout">${ICONS.logout}<span>Выйти</span></button>
+        <button type="button" class="menu-item" data-profile-action="switch">${ICONS.user}<span>Сменить профиль</span></button>
+        <button type="button" class="menu-item danger" data-profile-action="logout">${ICONS.logout}<span>Выйти</span></button>
       </div>
     `;
   }
@@ -2976,11 +2990,59 @@
     `;
   }
 
+  // ===== MOBILE TOPBAR & BOTTOM NAV (visible only on <=768px) =====
+  function renderMobileTopbar(showPreviewTrigger = false) {
+    const task = getActiveTask();
+    const hasReview = Boolean(task && task.status === "review");
+    return `
+      <header class="mob-topbar">
+        <button type="button" class="mob-icon-btn" id="btnMobTopMenu" aria-label="Открыть меню">
+          <span class="mob-hamb"><i></i><i></i><i></i></span>
+        </button>
+        <button type="button" class="mob-brand-btn" data-nav="workspace" aria-label="На главную">
+          <span class="mob-brand-mark">N</span>
+          <span class="mob-brand-name">Notamedia AI</span>
+        </button>
+        <div class="mob-topbar-right">
+          ${showPreviewTrigger ? `
+            <button type="button" class="mob-preview-btn ${state.mobilePreviewOpen ? "active" : ""}" id="btnMobPreviewToggle" aria-label="Предпросмотр сайта" title="Предпросмотр сайта">
+              ${ICONS.previewEye}
+              ${hasReview ? '<span class="mob-preview-dot"></span>' : ""}
+            </button>
+          ` : ""}
+          <div class="mob-profile-wrap">
+            <button type="button" class="mob-avatar-btn" id="btnMobProfileTrigger" aria-label="Профиль">
+              ${renderAvatar()}
+            </button>
+            ${state.profileMenuOpen ? renderProfileMenu(false) : ""}
+          </div>
+        </div>
+      </header>
+    `;
+  }
+
+  function renderMobileBottomNav() {
+    return `
+      <nav class="mob-bottom-nav" aria-label="Основная навигация">
+        <button type="button" class="mob-nav-item ${state.route === "workspace" ? "active" : ""}" data-nav="workspace">
+          ${ICONS.home}<span>Рабочая зона</span>
+        </button>
+        <button type="button" class="mob-nav-item ${state.route === "sites" ? "active" : ""}" data-nav="sites">
+          ${ICONS.layers}<span>Мои сайты</span>
+        </button>
+        <button type="button" class="mob-nav-item ${state.route === "settings" || state.route === "profile" ? "active" : ""}" data-nav="settings">
+          ${ICONS.settings}<span>Настройки</span>
+        </button>
+      </nav>
+    `;
+  }
+
   // ===== RENDER: EMPTY WORKSPACE (Mockup 3) =====
   function renderEmptyWorkspace() {
     const firstName = String((state.profile && state.profile.name) || "Пользователь").split(/\s+/)[0];
     return `
-      <div class="shell" data-scroll-key="shell">
+      <div class="shell shell-mobile-ready" data-scroll-key="shell">
+        ${renderMobileTopbar(true)}
         ${renderStandardSidebar("empty")}
 
         <section class="chat-col">
@@ -3030,9 +3092,10 @@
           </div>
         </section>
 
-        <section class="preview-col" data-scroll-key="preview-col">
+        <section class="preview-col ${state.mobilePreviewOpen ? "mob-open" : ""}" data-scroll-key="preview-col">
           <div class="col-head">
             <div class="col-head-left">
+              <button type="button" class="btn btn-outline btn-xs mob-preview-close" id="btnMobPreviewClose">← В чат</button>
               ${ICONS.monitor}
               <div class="col-head-title">Предпросмотр сайта</div>
             </div>
@@ -3052,6 +3115,7 @@
             </div>
           </div>
         </section>
+        ${renderMobileBottomNav()}
       </div>
     `;
   }
@@ -3405,7 +3469,8 @@
     ` : "";
 
     return `
-      <div class="shell ${state.builderActive ? "builder-open" : ""}" data-scroll-key="shell">
+      <div class="shell shell-mobile-ready ${state.builderActive ? "builder-open" : ""}" data-scroll-key="shell">
+        ${renderMobileTopbar(true)}
         <nav class="site-rail" aria-label="Сайты и навигация">
           <div class="brand-mark sm">N</div>
           <div class="profile-trigger">
@@ -3475,6 +3540,8 @@
               ${site.repository ? '<button type="button" class="btn btn-outline btn-xs" id="btnPublishRepository">Выгрузить в Git</button>' : ""}
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenAudit">${ICONS.list}<span>Журнал</span></button>
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenTree">${ICONS.branch}<span>Версии</span></button>
+              <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobQuickReport">${ICONS.chart}<span>Отчёт</span></button>
+              <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobQuickApi">${ICONS.code}<span>API</span></button>
             </div>
           </div>
 
@@ -3499,6 +3566,7 @@
             <div class="composer-tools">
               ${state.defaultAgentMode === "api" ? '<button type="button" class="btn btn-outline btn-xs" id="btnSiteSuggestions">Идеи Qwen</button>' : ""}
               <button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры T1–T8 ${state.examplesOpen ? "▴" : "▾"}</button>
+              <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobPickElem">${ICONS.crosshair}<span>Элемент</span></button>
               <span style="font-size:11.5px;color:var(--text-muted)" id="modeBadgeText">Режим: ${esc(getModeBadgeText())}</span>
             </div>
             <form class="composer-bar" id="composerForm">
@@ -3511,9 +3579,10 @@
         </section>
 
         <div class="preview-resizer" id="previewResizer" title="Потяните, чтобы изменить ширину предпросмотра" role="separator" aria-orientation="vertical"></div>
-        <section class="preview-col ${state.previewFullscreen ? "is-fullscreen" : ""}" id="previewCol" data-scroll-key="preview-col" ${(!state.builderActive && !state.previewFullscreen && state.previewColWidth) ? `style="width:${Math.min(state.previewColWidth, getPreviewMaxWidth())}px"` : ""}>
+        <section class="preview-col ${state.previewFullscreen ? "is-fullscreen" : ""} ${state.mobilePreviewOpen ? "mob-open" : ""}" id="previewCol" data-scroll-key="preview-col" ${(!state.builderActive && !state.previewFullscreen && state.previewColWidth) ? `style="width:${Math.min(state.previewColWidth, getPreviewMaxWidth())}px"` : ""}>
           <div class="col-head">
             <div class="col-head-left">
+              <button type="button" class="btn btn-outline btn-xs mob-preview-close" id="btnMobPreviewClose">← В чат</button>
               ${ICONS.monitor}
               <div class="col-head-title">Предпросмотр сайта</div>
             </div>
@@ -3573,6 +3642,7 @@
             <span>${esc(previewFootText)}</span>
           </div>
         </section>
+        ${renderMobileBottomNav()}
       </div>
     `;
   }
@@ -3601,7 +3671,8 @@
     }).join("");
 
     return `
-      <div class="shell" data-scroll-key="shell">
+      <div class="shell shell-mobile-ready" data-scroll-key="shell">
+        ${renderMobileTopbar(false)}
         ${renderStandardSidebar("nav")}
         <main class="page-main" data-scroll-key="page-main-sites">
           <div class="page-head">
@@ -3621,6 +3692,7 @@
             <span>Удаление сайта убирает его из рабочего пространства.</span>
           </div>
         </main>
+        ${renderMobileBottomNav()}
       </div>
     `;
   }
@@ -3641,7 +3713,8 @@
     }
     const d = state.settingsDraft;
     return `
-      <div class="shell" data-scroll-key="shell">
+      <div class="shell shell-mobile-ready" data-scroll-key="shell">
+        ${renderMobileTopbar(false)}
         ${renderStandardSidebar("nav")}
         <main class="page-main" data-scroll-key="page-main-profile">
           <div class="page-head">
@@ -3701,6 +3774,7 @@
             </div>
           </div>
         </main>
+        ${renderMobileBottomNav()}
       </div>
     `;
   }
@@ -3717,7 +3791,8 @@
     }
     const d = state.settingsDraft;
     return `
-      <div class="shell" data-scroll-key="shell">
+      <div class="shell shell-mobile-ready" data-scroll-key="shell">
+        ${renderMobileTopbar(false)}
         ${renderStandardSidebar("nav")}
         <main class="page-main" data-scroll-key="page-main-settings">
           <div class="page-head">
@@ -3814,6 +3889,7 @@
             </div>
           </div>
         </main>
+        ${renderMobileBottomNav()}
       </div>
     `;
   }
@@ -3822,54 +3898,80 @@
   function renderMobileDrawer() {
     if (!state.mobileMenuOpen || !state.profile) return "";
     const site = getActiveSite();
-    const chatTasks = state.tasks.filter((t) => t.in_chat);
-    const sitesHtml = state.sites.map((s2) => `
-      <button type="button" class="mobile-drawer-item ${site && s2.id === site.id ? "active" : ""}" data-mob-site="${s2.id}">
-        <span>${esc(s2.name)}</span>
-      </button>
-    `).join("");
-    const tasksHtml = chatTasks.length
-      ? chatTasks.map((t) => `
-          <button type="button" class="mobile-drawer-item ${t.id === state.activeTaskId ? "active" : ""}" data-mob-task="${t.id}">
-            <span class="mobile-drawer-task-title">${esc(t.title || t.source_message)}</span>
-            <span class="badge mobile-drawer-task-status ${esc(t.status)}">${esc(STATUS_LABELS[t.status] || t.status)}</span>
+    const inDetail = Boolean(site && state.mobileDrawerMode === "detail");
+    const chatTasks = state.tasks.filter((t) => t.in_chat || t.id === state.activeTaskId);
+
+    const sitesHtml = state.sites.length
+      ? state.sites.map((s2) => `
+          <button type="button" class="mob-drawer-card ${site && s2.id === site.id ? "active" : ""}" data-mob-site="${s2.id}">
+            <span class="mob-drawer-ico">${ICONS.building}</span>
+            <span class="mob-drawer-copy">
+              <strong>${esc(s2.name)}</strong>
+              <small>${esc(s2.domain || "local")} · ${(s2.allowed_files && s2.allowed_files.length) || 6} файлов</small>
+            </span>
+            <span class="status-badge live">живая</span>
           </button>
         `).join("")
-      : '<div style="font-size:12.5px;color:var(--text-muted)">Пока нет задач в работе</div>';
+      : '<div class="mob-drawer-empty">Сайтов пока нет</div>';
+
+    const tasksHtml = chatTasks.length
+      ? chatTasks.map((t) => `
+          <button type="button" class="mob-drawer-card ${t.id === state.activeTaskId ? "active" : ""}" data-mob-task="${t.id}">
+            <span class="mob-drawer-ico">${ICONS.code}</span>
+            <span class="mob-drawer-copy">
+              <strong>${esc(t.title || t.source_message_id || ("Правка #" + t.id))}</strong>
+              <small>${esc(t.source_message)}</small>
+            </span>
+            <span class="mob-drawer-meta">
+              <span>${esc(shortTime(t.updated_at || t.created_at))}</span>
+              <span class="status-badge ${esc(t.status)}">${esc(statusLabel(t.status))}</span>
+            </span>
+          </button>
+        `).join("")
+      : '<div class="mob-drawer-empty">Пока нет правок в работе — нажмите «+ Новая правка» или выберите пример T1–T8.</div>';
 
     return `
       <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop">
         <div class="mobile-drawer" data-scroll-key="mobile-drawer" role="dialog" aria-label="Меню навигации">
           <div class="mobile-drawer-head">
-            <strong>${esc((state.profile && state.profile.name) || "Меню")}</strong>
+            ${inDetail ? '<button type="button" class="btn btn-ghost btn-xs" id="mobDrawerBack" aria-label="К списку сайтов">←</button>' : ""}
+            <strong class="mobile-drawer-title">${esc(inDetail ? site.name : "Мои сайты")}</strong>
             <button type="button" class="btn btn-ghost btn-sm mobile-drawer-close" id="btnCloseMobileDrawer" aria-label="Закрыть меню">✕</button>
           </div>
-          <div class="mobile-drawer-section">
-            <div class="mobile-drawer-label">Разделы</div>
-            <div class="mobile-drawer-nav-grid">
-              <button type="button" class="btn btn-outline btn-sm ${state.route === "workspace" ? "is-active-nav" : ""}" data-nav="workspace">Обзор</button>
-              <button type="button" class="btn btn-outline btn-sm ${state.route === "sites" ? "is-active-nav" : ""}" data-nav="sites">Мои сайты</button>
-              <button type="button" class="btn btn-outline btn-sm ${state.route === "profile" ? "is-active-nav" : ""}" data-nav="profile">Профиль</button>
-              <button type="button" class="btn btn-outline btn-sm ${state.route === "settings" ? "is-active-nav" : ""}" data-nav="settings">Настройки</button>
+
+          <div class="mobile-drawer-scroll">
+            ${inDetail ? `
+              <button type="button" class="mob-drawer-card ${!state.activeTaskId ? "active" : ""}" id="mobCurrentVersion">
+                <span class="mob-drawer-ico">${ICONS.globe}</span>
+                <span class="mob-drawer-copy">
+                  <strong>Текущая версия</strong>
+                  <small>Живая версия сайта</small>
+                </span>
+                <span class="status-badge live">живая</span>
+              </button>
+              <button type="button" class="btn btn-blue btn-sm" id="mobOpenBuilder" style="width:100%;justify-content:center">Конструктор и черновик</button>
+              <div class="mobile-drawer-label">Правки сайта</div>
+              ${tasksHtml}
+              <button type="button" class="new-task-btn" id="mobNewTask">+ Новая правка</button>
+            ` : `
+              <div class="mobile-drawer-label">Подключённые сайты</div>
+              ${sitesHtml}
+              <button type="button" class="new-task-btn" id="mobAddSiteBtn">+ Подключить сайт</button>
+            `}
+          </div>
+
+          <div class="mobile-drawer-foot">
+            <div class="sandbox-pill" style="margin-bottom:6px">${ICONS.lock}<span>Изолированная песочница</span></div>
+            <div class="mobile-drawer-actions">
+              <button type="button" class="btn btn-outline btn-xs" id="mobOpenAudit">${ICONS.list}<span>Журнал</span></button>
+              <button type="button" class="btn btn-outline btn-xs" id="mobOpenTree">${ICONS.branch}<span>Версии</span></button>
+              <button type="button" class="btn btn-outline btn-xs" id="mobOpenReport">${ICONS.chart}<span>Отчёт</span></button>
+              <button type="button" class="btn btn-outline btn-xs" id="mobOpenApi">${ICONS.code}<span>API</span></button>
             </div>
-            ${site ? '<button type="button" class="btn btn-primary btn-sm" id="mobOpenBuilder" style="width:100%;justify-content:center;margin-top:4px">Конструктор и черновик</button>' : ''}
-          </div>
-          <div class="mobile-drawer-section">
-            <div class="mobile-drawer-label">Сайты</div>
-            ${sitesHtml}
-            <button type="button" class="btn btn-outline btn-xs" id="mobAddSiteBtn">+ Подключить сайт</button>
-          </div>
-          <div class="mobile-drawer-section">
-            <div class="mobile-drawer-label">Задачи</div>
-            ${tasksHtml}
-          </div>
-          <div class="mobile-drawer-actions">
-            <button type="button" class="btn btn-outline btn-sm" id="mobOpenReport">Отчёт</button>
-            <button type="button" class="btn btn-outline btn-sm" id="mobOpenAudit">Журнал</button>
-            <button type="button" class="btn btn-outline btn-sm" id="mobOpenTree">Версии</button>
-            <button type="button" class="btn btn-outline btn-sm" id="mobOpenSettings">Настройки</button>
-            <button type="button" class="btn btn-outline btn-sm" id="mobOpenApi">API</button>
-            <button type="button" class="btn btn-danger-outline btn-sm" id="mobLogoutBtn">Выйти</button>
+            <div class="mobile-drawer-user">
+              <button type="button" class="btn btn-outline btn-xs" data-nav="profile">${ICONS.user}<span>Профиль</span></button>
+              <button type="button" class="btn btn-danger-outline btn-xs" id="mobLogoutBtn">${ICONS.logout}<span>Выйти</span></button>
+            </div>
           </div>
         </div>
       </div>
@@ -4258,11 +4360,11 @@
     });
 
     const showOauthInfo = () => {
-      state.authError = "Вход через Google и Яндекс пока не подключён. Войдите по почте и паролю.";
+      state.authError = "Вход через ВКонтакте и Яндекс пока не подключён. Войдите по почте и паролю.";
       render();
     };
-    const gBtn = document.getElementById("oauthGoogle");
-    if (gBtn) gBtn.onclick = showOauthInfo;
+    const vkBtn = document.getElementById("oauthVk");
+    if (vkBtn) vkBtn.onclick = showOauthInfo;
     const yBtn = document.getElementById("oauthYandex");
     if (yBtn) yBtn.onclick = showOauthInfo;
 
@@ -4355,8 +4457,56 @@
   }
 
   function bindAppEvents() {
+    const openMobDrawer = () => {
+      state.profileMenuOpen = false;
+      state.mobileDrawerMode = getActiveSite() ? "detail" : "sites";
+      state.mobileMenuOpen = true;
+      render();
+    };
     const btnMob = document.getElementById("btnMobileMenu");
-    if (btnMob) btnMob.onclick = () => { state.mobileMenuOpen = true; render(); };
+    if (btnMob) btnMob.onclick = openMobDrawer;
+    const btnMobTop = document.getElementById("btnMobTopMenu");
+    if (btnMobTop) btnMobTop.onclick = openMobDrawer;
+
+    const btnMobPrevToggle = document.getElementById("btnMobPreviewToggle");
+    if (btnMobPrevToggle) {
+      btnMobPrevToggle.onclick = () => {
+        state.profileMenuOpen = false;
+        state.mobileMenuOpen = false;
+        state.mobilePreviewOpen = !state.mobilePreviewOpen;
+        render();
+      };
+    }
+    const btnMobPrevClose = document.getElementById("btnMobPreviewClose");
+    if (btnMobPrevClose) {
+      btnMobPrevClose.onclick = () => {
+        state.mobilePreviewOpen = false;
+        state.pickerActive = false;
+        render();
+      };
+    }
+    const btnMobPickElem = document.getElementById("btnMobPickElem");
+    if (btnMobPickElem) {
+      btnMobPickElem.onclick = () => {
+        state.builderActive = false;
+        state.pickerActive = true;
+        state.mobilePreviewOpen = true;
+        render();
+      };
+    }
+    const btnMobProfile = document.getElementById("btnMobProfileTrigger");
+    if (btnMobProfile) {
+      btnMobProfile.onclick = (e) => {
+        e.stopPropagation();
+        state.profileMenuOpen = !state.profileMenuOpen;
+        render();
+      };
+    }
+    const btnMobQuickRep = document.getElementById("btnMobQuickReport");
+    if (btnMobQuickRep) btnMobQuickRep.onclick = openReportModal;
+    const btnMobQuickApi = document.getElementById("btnMobQuickApi");
+    if (btnMobQuickApi) btnMobQuickApi.onclick = openApiModal;
+
     const mobBack = document.getElementById("mobileDrawerBackdrop");
     if (mobBack) {
       mobBack.onclick = (e) => {
@@ -4365,10 +4515,39 @@
     }
     const btnMobClose = document.getElementById("btnCloseMobileDrawer");
     if (btnMobClose) btnMobClose.onclick = () => { state.mobileMenuOpen = false; render(); };
+    const btnMobBack = document.getElementById("mobDrawerBack");
+    if (btnMobBack) btnMobBack.onclick = () => { state.mobileDrawerMode = "sites"; render(); };
+    const btnMobCurVer = document.getElementById("mobCurrentVersion");
+    if (btnMobCurVer) {
+      btnMobCurVer.onclick = () => {
+        state.activeTaskId = null;
+        state.mobileMenuOpen = false;
+        state.route = "workspace";
+        render();
+        openVersionTreeModal();
+      };
+    }
+    const btnMobNewTask = document.getElementById("mobNewTask");
+    if (btnMobNewTask) {
+      btnMobNewTask.onclick = () => {
+        state.activeTaskId = null;
+        state.mobileMenuOpen = false;
+        state.mobilePreviewOpen = false;
+        state.route = "workspace";
+        render();
+        const inp = document.getElementById("composerInput");
+        if (inp) inp.focus();
+      };
+    }
     document.querySelectorAll("[data-mob-site]").forEach((el) => {
       el.onclick = async () => {
         const sid = Number(el.getAttribute("data-mob-site"));
+        state.onboarded = true;
+        try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch {}
+        syncUserSettingsToDb({ onboarded: true });
+        state.mobileDrawerMode = "detail";
         state.mobileMenuOpen = false;
+        state.mobilePreviewOpen = false;
         state.route = "workspace";
         await loadServerState(sid, null);
       };
@@ -4376,7 +4555,10 @@
     document.querySelectorAll("[data-mob-task]").forEach((el) => {
       el.onclick = () => {
         state.activeTaskId = Number(el.getAttribute("data-mob-task"));
+        state.showRejectBox = false;
+        state.previewNonce = Date.now();
         state.mobileMenuOpen = false;
+        state.mobilePreviewOpen = false;
         state.route = "workspace";
         render();
       };
@@ -4390,7 +4572,7 @@
     const mobTree = document.getElementById("mobOpenTree");
     if (mobTree) mobTree.onclick = () => { state.mobileMenuOpen = false; render(); openVersionTreeModal(); };
     const mobSet = document.getElementById("mobOpenSettings");
-    if (mobSet) mobSet.onclick = () => { state.mobileMenuOpen = false; state.route = "settings"; render(); };
+    if (mobSet) mobSet.onclick = () => { state.mobileMenuOpen = false; state.mobilePreviewOpen = false; navigateTo("settings"); };
     const mobOpenBuilder = document.getElementById("mobOpenBuilder");
     if (mobOpenBuilder) {
       mobOpenBuilder.onclick = () => {
@@ -4399,8 +4581,11 @@
         try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch {}
         state.builderActive = true;
         state.pickerActive = false;
+        state.mobilePreviewOpen = true;
         if (state.route !== "workspace") {
           navigateTo("workspace");
+          state.mobilePreviewOpen = true;
+          render();
         } else {
           render();
         }
@@ -4413,7 +4598,7 @@
     const mobApi = document.getElementById("mobOpenApi");
     if (mobApi) mobApi.onclick = () => { state.mobileMenuOpen = false; render(); openApiModal(); };
     const mobOut = document.getElementById("mobLogoutBtn");
-    if (mobOut) mobOut.onclick = () => { state.mobileMenuOpen = false; handleLogout(); };
+    if (mobOut) mobOut.onclick = () => { state.mobileMenuOpen = false; performLogout(); };
     // Profile menu toggle
     const pBtn = document.getElementById("profileTriggerBtn");
     if (pBtn) {
@@ -4424,14 +4609,12 @@
       };
     }
 
-    const menuSwitch = document.getElementById("menuSwitchProfile");
-    if (menuSwitch) {
-      menuSwitch.onclick = () => { performLogout(); };
-    }
-    const menuLogout = document.getElementById("menuLogout");
-    if (menuLogout) {
-      menuLogout.onclick = () => { performLogout(); };
-    }
+    document.querySelectorAll('[data-profile-action="switch"]').forEach((el) => {
+      el.onclick = () => { performLogout(); };
+    });
+    document.querySelectorAll('[data-profile-action="logout"]').forEach((el) => {
+      el.onclick = () => { performLogout(); };
+    });
 
     // Navigation buttons
     document.querySelectorAll("[data-nav]").forEach((el) => {
