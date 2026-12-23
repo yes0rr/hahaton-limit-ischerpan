@@ -6,3 +6,9 @@ site_workspace/
 site_staging/
 site_projects/
 .DS_Store
+*.db-wal
+*.db-shm
+*.db-journal
+*.log
+.venv/
+venv/
