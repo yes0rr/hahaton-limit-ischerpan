@@ -484,6 +484,8 @@ def visible_sites(user_id=None):
 def require_site_access(user, site_id):
     site = get_site(site_id)
     if site:
+        if site["id"] in list_archived_site_ids():
+            raise _HttpError("Сайт не найден.", 404)
         repo = repository_metadata(site["slug"])
         if repo and repo.get("owner_user_id") != user["id"]:
             raise _HttpError("Сайт не найден.", 404)
