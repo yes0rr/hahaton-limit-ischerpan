@@ -103,7 +103,8 @@
       language: "ru",
       theme: "light", // light | dark | system
       previewWidth: "375", // 375 | full
-      previewTab: "after", // after | before
+      previewTab: "after",
+    previewFullscreen: false, // after | before
       notifyAgentReady: true,
       notifyPendingTasks: true,
     };
@@ -3375,7 +3376,7 @@
         </section>
 
         <div class="preview-resizer" id="previewResizer" title="Потяните, чтобы изменить ширину предпросмотра" role="separator" aria-orientation="vertical"></div>
-        <section class="preview-col" id="previewCol" ${(!state.builderActive && state.previewColWidth) ? `style="width:${Math.min(state.previewColWidth, getPreviewMaxWidth())}px"` : ""}>
+        <section class="preview-col ${state.previewFullscreen ? "is-fullscreen" : ""}" id="previewCol" ${(!state.builderActive && !state.previewFullscreen && state.previewColWidth) ? `style="width:${Math.min(state.previewColWidth, getPreviewMaxWidth())}px"` : ""}>
           <div class="col-head">
             <div class="col-head-left">
               ${ICONS.monitor}
@@ -3389,6 +3390,7 @@
                 <option value="375" ${state.previewWidth === "375" ? "selected" : ""}>375px</option>
                 <option value="full" ${state.previewWidth === "full" ? "selected" : ""}>100%</option>
               </select>
+              <button type="button" class="btn btn-outline btn-xs preview-fs-btn" id="btnPreviewFullscreen" title="${state.previewFullscreen ? "Выйти из полноэкранного режима (Esc)" : "Открыть предпросмотр на весь экран"}">${state.previewFullscreen ? "Свернуть" : "На весь экран"}</button>
             </div>
           </div>
 
@@ -4279,6 +4281,28 @@ ${extractedProfileCard}
     }
 
     // Preview controls
+    function setPreviewFullscreen(on) {
+      state.previewFullscreen = Boolean(on);
+      const col = document.getElementById("previewCol");
+      const btn = document.getElementById("btnPreviewFullscreen");
+      if (col) {
+        col.classList.toggle("is-fullscreen", state.previewFullscreen);
+        if (state.previewFullscreen) {
+          col.style.width = "";
+        } else if (!state.builderActive && state.previewColWidth) {
+          col.style.width = Math.min(state.previewColWidth, getPreviewMaxWidth()) + "px";
+        }
+      }
+      if (btn) {
+        btn.textContent = state.previewFullscreen ? "Свернуть" : "На весь экран";
+        btn.title = state.previewFullscreen ? "Выйти из полноэкранного режима (Esc)" : "Открыть предпросмотр на весь экран";
+      }
+    }
+    const btnPreviewFs = document.getElementById("btnPreviewFullscreen");
+    if (btnPreviewFs) {
+      btnPreviewFs.onclick = () => setPreviewFullscreen(!state.previewFullscreen);
+    }
+
     const btnStopAgent = document.getElementById("btnStopAgent");
     if (btnStopAgent) {
       btnStopAgent.onclick = () => {
@@ -4524,6 +4548,25 @@ ${extractedProfileCard}
     if (pickerMenuState && !e.target.closest("#pickerContextMenu")) {
       closePickerMenu();
       syncPickerToIframe();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.previewFullscreen) {
+      e.preventDefault();
+      state.previewFullscreen = false;
+      const col = document.getElementById("previewCol");
+      const btn = document.getElementById("btnPreviewFullscreen");
+      if (col) {
+        col.classList.remove("is-fullscreen");
+        if (!state.builderActive && state.previewColWidth) {
+          col.style.width = Math.min(state.previewColWidth, getPreviewMaxWidth()) + "px";
+        }
+      }
+      if (btn) {
+        btn.textContent = "На весь экран";
+        btn.title = "Открыть предпросмотр на весь экран";
+      }
     }
   });
 
