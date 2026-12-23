@@ -184,7 +184,38 @@ class Gateway(BaseHTTPRequestHandler):
             return
         finally:
             connection.close()
+        if preview and status == 200 and mime and mime.startswith("text/html"):
+            content = self.inline_preview_assets(role, content)
         self.write_response(status, content, mime or "application/octet-stream", preview=preview)
+
+    def inline_preview_assets(self, role, content):
+        # A sandboxed page has an opaque origin, so its asset requests do not carry
+        # the session cookie. Embed the two local assets from the same workspace.
+        try:
+            page = content.decode("utf-8")
+        except UnicodeDecodeError:
+            return content
+        directory = urlsplit(self.path).path.rsplit("/", 1)[0]
+        for filename, pattern, tag in (
+            ("styles.css", r'<link\b[^>]*href=["\']styles\.css["\'][^>]*>', "style"),
+            ("catalog.js", r'<script\b[^>]*src=["\']catalog\.js["\'][^>]*>\s*</script>', "script"),
+        ):
+            if not re.search(pattern, page, re.I):
+                continue
+            connection = http.client.HTTPConnection("127.0.0.1", self.server.access.ports[role], timeout=10)
+            try:
+                connection.request("GET", directory + "/" + filename)
+                response = connection.getresponse()
+                asset = response.read()
+                if response.status != 200:
+                    continue
+                source = asset.decode("utf-8").replace("</" + tag, "<\\/" + tag)
+                page = re.sub(pattern, lambda _: "<" + tag + ">" + source + "</" + tag + ">", page, flags=re.I)
+            except (OSError, UnicodeDecodeError, http.client.HTTPException):
+                continue
+            finally:
+                connection.close()
+        return page.encode("utf-8")
 
     def dispatch(self):
         if self.headers.get("X-Forwarded-Proto") != "https":
