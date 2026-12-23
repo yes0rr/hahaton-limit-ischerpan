@@ -739,7 +739,7 @@ class AppHandler(BaseHTTPRequestHandler):
             )
             return self._send_json({"ok": True})
         task_id = int(parts[2])
-        task = get_task(task_id)
+        task = get_task_detail(task_id)
         if not task:
             return self._send_json({"error": "Правка не найдена."}, 404)
         if task["status"] == "in_progress":

@@ -16,6 +16,8 @@ from http.cookiejar import CookieJar
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 
 class ApiClient:
@@ -546,6 +548,221 @@ class AuditFixesTest(unittest.TestCase):
         st_rb_ok, rb_ok = self.client.request("POST", f"/api/tasks/{t_main['id']}/rollback", {})
         self.assertEqual(st_rb_ok, 200, f"Expected 200 on main, got {st_rb_ok} {rb_ok}")
         self.assertEqual(rb_ok["status"], "rolled_back")
+
+
+    def test_17_a1_no_roles_and_gateway_transparent_proxy(self):
+        # Нет эндпоинтов ролей /api/session и /api/session/demo
+        st_s1, _ = self.client.request("GET", "/api/session")
+        self.assertEqual(st_s1, 404)
+        st_s2, _ = self.client.request("POST", "/api/session/demo", {})
+        self.assertEqual(st_s2, 404)
+
+        # В таблице users нет колонки role
+        import backend.db as db_mod
+        conn = db_mod.get_conn()
+        try:
+            if conn.backend == "postgresql":
+                cols = {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT column_name FROM information_schema.columns WHERE table_name = 'users'"
+                    ).fetchall()
+                }
+            else:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+            self.assertNotIn("role", cols)
+        finally:
+            conn.close()
+
+        # В SITE_POLICY нет зашитого домена loophole.site
+        import backend.panel_gateway as gw
+        self.assertNotIn("loophole.site", gw.build_site_policy())
+
+        # Прозрачный прокси: /builder.js, Cookie/Set-Cookie и PATCH /api/me работают
+        import http.client
+        import threading
+        from http.server import ThreadingHTTPServer
+        from urllib.parse import urlparse
+
+        backend_port = urlparse(self.base_url).port
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), gw.Gateway)
+        srv.backend_port = backend_port
+        gw_port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            c1 = http.client.HTTPConnection("127.0.0.1", gw_port, timeout=10)
+            c1.request("GET", "/builder.js", headers={"X-Forwarded-Proto": "https"})
+            r1 = c1.getresponse()
+            r1.read()
+            self.assertEqual(r1.status, 200)
+            c1.close()
+
+            # Регистрация через шлюз -> получаем Set-Cookie
+            c2 = http.client.HTTPConnection("127.0.0.1", gw_port, timeout=10)
+            gw_email = f"gw_{int(time.time()*1000)}@test.local"
+            body = json.dumps({"name": "GW User", "email": gw_email, "password": "Password123!"}).encode("utf-8")
+            c2.request(
+                "POST",
+                "/api/register",
+                body=body,
+                headers={"Content-Type": "application/json", "X-Forwarded-Proto": "https"},
+            )
+            r2 = c2.getresponse()
+            r2.read()
+            self.assertEqual(r2.status, 201)
+            cookies = r2.headers.get_all("Set-Cookie") or []
+            self.assertTrue(cookies, "Gateway must forward Set-Cookie")
+            cookie_pair = cookies[0].split(";", 1)[0]
+            c2.close()
+
+            # PATCH /api/me через шлюз с Cookie
+            c3 = http.client.HTTPConnection("127.0.0.1", gw_port, timeout=10)
+            pbody = json.dumps({"name": "Proxy User"}).encode("utf-8")
+            c3.request(
+                "PATCH",
+                "/api/me",
+                body=pbody,
+                headers={
+                    "Content-Type": "application/json",
+                    "Cookie": cookie_pair,
+                    "X-Forwarded-Proto": "https",
+                },
+            )
+            r3 = c3.getresponse()
+            r3_data = json.loads(r3.read().decode("utf-8"))
+            self.assertEqual(r3.status, 200)
+            self.assertEqual(r3_data["user"]["name"], "Proxy User")
+            c3.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_18_a2_delete_task_and_site_require_auth_and_write_audit(self):
+        anon = ApiClient(self.base_url)
+        st_a1, _ = anon.request("DELETE", "/api/tasks/1")
+        self.assertEqual(st_a1, 401)
+        st_a2, _ = anon.request("DELETE", "/api/sites/1")
+        self.assertEqual(st_a2, 401)
+
+        # Создаём задачу и удаляем её -> проверяем site_audit_log
+        st_c, t = self.client.request("POST", "/api/tasks", {"source_message": "Удаляемая задача для теста", "site_id": 1})
+        self.assertEqual(st_c, 201)
+        tid = t["id"]
+        st_d, d = self.client.request("DELETE", f"/api/tasks/{tid}")
+        self.assertEqual(st_d, 200, f"DELETE task failed: {st_d} {d}")
+
+        st_aud, aud = self.client.request("GET", "/api/audit?site_id=1")
+        self.assertEqual(st_aud, 200)
+        events = [e.get("event_type") for e in aud.get("items", [])]
+        self.assertIn("task_deleted", events)
+
+        # Создаём второй сайт и скрываем его -> archived_sites + site_audit_log
+        st_ns, ns = self.client.request("POST", "/api/sites", {"name": "Временный сайт для удаления", "domain": "tmp.local"})
+        self.assertEqual(st_ns, 201)
+        sid = ns["id"]
+        st_ds, ds = self.client.request("DELETE", f"/api/sites/{sid}")
+        self.assertEqual(st_ds, 200, f"DELETE site failed: {st_ds} {ds}")
+        _, state_after = self.client.request("GET", "/api/state?site_id=1")
+        self.assertNotIn(sid, [s["id"] for s in state_after["sites"]])
+        st_sa, sa = self.client.request("GET", f"/api/audit?site_id={sid}")
+        self.assertEqual(st_sa, 200)
+        self.assertIn("site_archived", [e.get("event_type") for e in sa.get("items", [])])
+
+    def test_19_a3_a4_ssrf_blocked_and_env_local_ollama(self):
+        import backend.llm_service as llm_mod
+        import backend.constructor_ai as ctor_mod
+
+        base_default = llm_mod.load_env_config()["LLM_BASE_URL"]
+        cfg = llm_mod.model_config(
+            {
+                "base_url": "http://169.254.169.254/latest/meta-data",
+                "LLM_BASE_URL": "http://127.0.0.1:5432/evil",
+                "model": "custom-model",
+                "api_key": "k-test",
+            }
+        )
+        self.assertEqual(cfg["LLM_BASE_URL"], base_default)
+        self.assertNotIn("169.254.169.254", cfg["LLM_BASE_URL"])
+        self.assertNotIn("5432", cfg["LLM_BASE_URL"])
+        self.assertTrue(ctor_mod._can_try_llm({"LLM_BASE_URL": "http://127.0.0.1:11434/v1", "LLM_API_KEY": ""}))
+
+    def test_20_c_stage1_task_questions_and_answer_transition(self):
+        import backend.db as db_mod
+
+        st_c, t = self.client.request("POST", "/api/tasks", {"source_message": "Сделайте кнопку заметнее.", "site_id": 1})
+        self.assertEqual(st_c, 201)
+        tid = t["id"]
+        st_cl, cl = self.client.request("POST", f"/api/tasks/{tid}/clarify", {"mode": "demo"})
+        self.assertEqual(st_cl, 200)
+        self.assertTrue(cl["unresolved_critical_questions"])
+
+        q_rows = db_mod.list_task_questions(tid)
+        self.assertTrue(len(q_rows) >= len(cl["unresolved_critical_questions"]))
+
+        first_q = cl["unresolved_critical_questions"][0]
+        st_ans, ans = self.client.request(
+            "POST",
+            f"/api/tasks/{tid}/answer",
+            {"answers": [{"question": first_q, "answer": "Кнопка Записаться на главной, зелёный цвет"}]},
+        )
+        self.assertEqual(st_ans, 200, f"answer failed: {st_ans} {ans}")
+        self.assertNotIn(first_q, ans["unresolved_critical_questions"])
+
+        q_rows_after = db_mod.list_task_questions(tid)
+        answered = [r for r in q_rows_after if r["question"] == first_q]
+        self.assertTrue(answered)
+        self.assertIn("Кнопка Записаться", answered[0]["answer"])
+        self.assertTrue(answered[0]["answered_at"])
+        self.assertIsNotNone(answered[0]["answered_by"])
+
+        # Отклоняем задачу и пробуем /answer -> должен быть 409 с русским сообщением
+        st_dec, _ = self.client.request("PUT", f"/api/tasks/{tid}", {"status": "declined"})
+        self.assertEqual(st_dec, 200)
+        st_bad, bad = self.client.request(
+            "POST",
+            f"/api/tasks/{tid}/answer",
+            {"answers": [{"question": first_q, "answer": "Ещё ответ"}]},
+        )
+        self.assertEqual(st_bad, 409)
+        self.assertIn("доступн", bad.get("error", "").lower())
+
+    def test_21_c_stage1_attempt_files_lifecycle_and_backfill(self):
+        import backend.db as db_mod
+
+        self.client.request("POST", "/api/sites/1/checkout", {"branch": "main"})
+        t = self._make_and_accept_manual(
+            "Stage1 attempt_files тест",
+            "about.html",
+            {"about.html": "<!doctype html><html><body><h1>STAGE1_FILES_MARKER</h1></body></html>"},
+        )
+        tid = t["id"]
+        att_id = t["attempts"][-1]["id"]
+        af_rows = db_mod.list_attempt_files(att_id)
+        self.assertTrue(af_rows)
+        about_row = next(r for r in af_rows if r["path"] == "about.html")
+        self.assertIn("STAGE1_FILES_MARKER", about_row["content_after"])
+        self.assertTrue(about_row["applied_at"])
+        self.assertEqual(about_row["rolled_back_at"], "")
+
+        # Откатываем -> rolled_back_at должен заполниться
+        st_rb, _ = self.client.request("POST", f"/api/tasks/{tid}/rollback", {})
+        self.assertEqual(st_rb, 200)
+        af_rows_rb = db_mod.list_attempt_files(att_id)
+        about_rb = next(r for r in af_rows_rb if r["path"] == "about.html")
+        self.assertTrue(about_rb["rolled_back_at"])
+
+        # Проверяем перенос из JSON при старте (backfill)
+        conn = db_mod.get_conn()
+        try:
+            with conn:
+                conn.execute("DELETE FROM attempt_files WHERE attempt_id = ?", (att_id,))
+        finally:
+            conn.close()
+        self.assertEqual(db_mod.list_attempt_files(att_id), [])
+        db_mod.init_db()
+        af_backfilled = db_mod.list_attempt_files(att_id)
+        self.assertTrue(any(r["path"] == "about.html" and "STAGE1_FILES_MARKER" in r["content_after"] for r in af_backfilled))
 
 
 if __name__ == "__main__":
