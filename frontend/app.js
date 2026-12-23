@@ -2919,7 +2919,8 @@
 
   async function handleRejectAttempt(task, attNum, rerun) {
     const comment = state.rejectComment.trim();
-    if (!comment) {
+    // Комментарий обязателен только для отклонения с повторной попыткой, «Только отклонить» работает и без него
+    if (!comment && rerun) {
       toast("Напишите комментарий, что нужно исправить", "error");
       return;
     }

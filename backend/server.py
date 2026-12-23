@@ -1888,7 +1888,8 @@ class AppHandler(BaseHTTPRequestHandler):
                                 409,
                             )
                         comment = str(body.get("comment", "")).strip()
-                        if not comment:
+                        rerun_requested = bool(body.get("rerun", True))
+                        if not comment and rerun_requested:
                             return self._send_json({"error": "Напишите комментарий, что нужно исправить агенту."}, 400)
                         update_attempt_decision(task_id, att_num, "rejected", comment)
                         update_task_fields(task_id, {"status": "rejected"})
@@ -1896,10 +1897,14 @@ class AppHandler(BaseHTTPRequestHandler):
                             task_id,
                             "attempt_rejected",
                             actor,
-                            f"Попытка #{att_num} ОТКЛОНЕНА с комментарием: «{comment}».",
+                            (
+                                f"Попытка #{att_num} ОТКЛОНЕНА с комментарием: «{comment}»."
+                                if comment
+                                else f"Попытка #{att_num} ОТКЛОНЕНА без комментария."
+                            ),
                             user_id=uid,
                         )
-                        if body.get("rerun", True):
+                        if rerun_requested:
                             fresh_task = get_task_detail(task_id)
                             mode = body.get("mode", default_agent_mode())
                             update_task_fields(task_id, {"status": "in_progress", "in_chat": True})
