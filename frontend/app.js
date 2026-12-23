@@ -110,6 +110,9 @@
   }
 
   function loadApiConfig() {
+    if (state.defaultAgentMode === "api") {
+      return { mode: "api", base_url: "", model: "", api_key: "" };
+    }
     const saved = loadJson(sessionStorage, SESSION_API_CFG, null);
     if (saved && saved.mode) return saved;
     const dbMode = state && state.profile && state.profile.settings && state.profile.settings.ai_mode;
@@ -244,6 +247,8 @@
     authFormEmail: "",
     settings: Object.assign(defaultSettings(), loadJson(localStorage, STORAGE_SETTINGS, {})),
     onboarded: localStorage.getItem(STORAGE_ONBOARDED) === "1",
+    secureLogin: false,
+    demoAccount: false,
     authTab: "login", // login | register
     authError: "",
     showPass1: false,
@@ -267,6 +272,7 @@
     hasEnvApiKey: false,
     defaultMode: "demo",
     mobileMenuOpen: false,
+    defaultAgentMode: "demo",
     defaultModel: "openai/gpt-4o-mini",
     defaultBaseUrl: "https://openrouter.ai/api/v1",
 
@@ -283,6 +289,7 @@
     lastFocusedQuestion: null, // { page, selector, tag, text, outerHtml, autoPrefix }
 
     composerText: "",
+    answerDrafts: {},
     simulateError: false,
     showRejectBox: false,
     rejectComment: "",
@@ -315,7 +322,7 @@
     root.appendChild(el);
     setTimeout(() => {
       el.remove();
-    }, 4200);
+    }, kind === "error" ? 9000 : 4200);
   }
 
   function handleUnauthorized() {
@@ -335,11 +342,16 @@
   // ===== API HELPER =====
   async function api(url, opts = {}) {
     const { skipAuthRedirect, ...fetchOpts } = opts;
-    const res = await fetch(url, {
-      credentials: "same-origin",
-      headers: Object.assign({ "Content-Type": "application/json" }, fetchOpts.headers || {}),
-      ...fetchOpts,
-    });
+    let res;
+    try {
+      res = await fetch(url, {
+        credentials: "same-origin",
+        headers: Object.assign({ "Content-Type": "application/json" }, fetchOpts.headers || {}),
+        ...fetchOpts,
+      });
+    } catch (error) {
+      throw new Error("Не удалось связаться с сервером. Проверьте подключение и повторите действие.");
+    }
     let data = {};
     try {
       data = await res.json();
@@ -350,7 +362,7 @@
       handleUnauthorized();
     }
     if (!res.ok) {
-      const msg = data.detail || data.error || ("Ошибка сервера (" + res.status + ")");
+      const msg = data.detail || data.error || ("Сервер вернул ошибку " + res.status + ". Повторите действие.");
       const err = new Error(msg);
       err.status = res.status;
       throw err;
@@ -365,7 +377,8 @@
     try {
       return await fn();
     } catch (err) {
-      toast(err.message || "Не удалось выполнить запрос", "error");
+      const action = (label || "Запрос").replace(/\.{3}$/, "");
+      toast(`${action}. ${err.message || "Не удалось выполнить действие. Повторите попытку."}`, "error");
       throw err;
     } finally {
       state.busy = false;
@@ -389,6 +402,7 @@
       : ["index.html"];
     state.hasEnvApiKey = Boolean(data.has_env_api_key);
     state.defaultMode = data.default_mode || (state.hasEnvApiKey ? "api" : "demo");
+    state.defaultAgentMode = data.default_agent_mode === "api" ? "api" : "demo";
     if (data.default_model) state.defaultModel = data.default_model;
     if (data.default_base_url) state.defaultBaseUrl = data.default_base_url;
 
@@ -601,6 +615,25 @@
     if (onMount) onMount(root);
   }
 
+  function confirmAction({ title, message, confirmLabel, onConfirm, danger = true }) {
+    openModal({
+      title,
+      bodyHtml: `<p style="margin:0;color:var(--text-secondary)">${esc(message)}</p>`,
+      footHtml: `
+        <button type="button" class="btn btn-outline btn-sm" id="cancelActionBtn">Отмена</button>
+        <button type="button" class="btn ${danger ? "btn-danger-outline" : "btn-green"} btn-sm" id="confirmActionBtn">${esc(confirmLabel)}</button>
+      `,
+      onMount: () => {
+        document.getElementById("cancelActionBtn").onclick = closeModal;
+        document.getElementById("confirmActionBtn").onclick = () => {
+          closeModal();
+          onConfirm();
+        };
+        document.getElementById("cancelActionBtn").focus();
+      },
+    });
+  }
+
   function openLegalModal(kind) {
     const isPrivacy = kind === "privacy";
     openModal({
@@ -665,6 +698,12 @@
   }
 
   function openApiModal() {
+    if (state.defaultAgentMode === "api") {
+      return openModal({
+        title: "Модель на сервере",
+        bodyHtml: `<div class="alert-box info">Активная модель: <b>${esc(state.defaultModel)}</b> через локальную Ollama. Для работы в панели ключ API не нужен.</div>`,
+      });
+    }
     const cfg = loadApiConfig();
     openModal({
       title: "Настройки API модели",
@@ -1815,6 +1854,36 @@
     });
   }
 
+  async function handleSiteSuggestions() {
+    const site = getActiveSite();
+    if (!site) return;
+    await withBusy("Изучаю недавние правки и страницы...", async () => {
+      const result = await api(`/api/sites/${site.id}/suggestions`, {
+        method: "POST", body: "{}",
+      });
+      const items = result.suggestions || [];
+      openModal({
+        title: "Предложения Qwen",
+        bodyHtml: items.length ? items.map((item, index) => `
+          <div class="field">
+            <strong>${esc(item.title)}</strong>
+            <p>${esc(item.evidence)}</p>
+            <p>${esc(item.request)}</p>
+            <button type="button" class="btn btn-outline btn-sm" data-use-suggestion="${index}">Вставить в черновик</button>
+          </div>`).join("") : "<p>Пока нет улучшений, которые можно обосновать по страницам и истории.</p>",
+        onMount: (root) => {
+          root.querySelectorAll("[data-use-suggestion]").forEach((button) => {
+            button.onclick = () => {
+              state.composerText = items[Number(button.dataset.useSuggestion)].request;
+              closeModal();
+              render();
+            };
+          });
+        },
+      });
+    });
+  }
+
   async function handleClarifyTask(taskId) {
     await withBusy("Уточняю задачу...", async () => {
       await api(`/api/tasks/${taskId}/clarify`, {
@@ -1870,13 +1939,20 @@
   }
 
   async function handleAcceptAttempt(task, attNum) {
-    await withBusy("Применяю правку к сайту...", async () => {
-      await api(`/api/tasks/${task.id}/attempts/${attNum}/accept`, {
-        method: "POST",
-        body: JSON.stringify({ comment: "" }),
-      });
-      await loadServerState(state.activeSiteId, task.id);
-      toast("Правка принята и применена к сайту", "success");
+    const name = task.title || task.source_message || "Без названия";
+    confirmAction({
+      title: "Применить правку",
+      message: `Применить попытку №${attNum} для «${name}» к сайту «${getActiveSite()?.name || "выбранный сайт"}»? Текущая версия сайта изменится.`,
+      confirmLabel: "Применить правку",
+      danger: false,
+      onConfirm: () => withBusy(`Применяю правку «${name}»...`, async () => {
+        await api(`/api/tasks/${task.id}/attempts/${attNum}/accept`, {
+          method: "POST",
+          body: JSON.stringify({ comment: "" }),
+        });
+        await loadServerState(state.activeSiteId, task.id);
+        toast(`Правка «${name}» применена к сайту`, "success");
+      }),
     });
   }
 
@@ -1886,8 +1962,6 @@
       toast("Напишите комментарий, что нужно исправить", "error");
       return;
     }
-    state.showRejectBox = false;
-    state.rejectComment = "";
     await withBusy(rerun ? "Отклоняю и запускаю повторную попытку..." : "Отклоняю попытку...", async () => {
       await api(`/api/tasks/${task.id}/attempts/${attNum}/reject`, {
         method: "POST",
@@ -1897,6 +1971,8 @@
           rerun: Boolean(rerun),
         }),
       });
+      state.showRejectBox = false;
+      state.rejectComment = "";
       await loadServerState(state.activeSiteId, task.id);
       state.previewTab = "after";
       toast(rerun ? "Вторая попытка готова к проверке" : "Попытка отклонена", "info");
@@ -1951,20 +2027,23 @@
   }
 
   async function handleResolveQuestion(task, qIndex, answerText) {
-    const remaining = (task.unresolved_critical_questions || []).filter((_, i) => i !== qIndex);
-    const updatedChange = answerText
-      ? ((task.change || "") + (task.change ? " " : "") + "Уточнение: " + answerText)
-      : (task.change || "");
-    await withBusy("Сохраняю ответ...", async () => {
-      await api(`/api/tasks/${task.id}`, {
-        method: "PUT",
-        body: JSON.stringify({
-          unresolved_critical_questions: remaining,
-          change: updatedChange,
-        }),
+    const question = task.unresolved_critical_questions?.[qIndex];
+    if (!question || !answerText.trim()) {
+      toast("Введите ответ на уточняющий вопрос", "error");
+      return;
+    }
+    const answers = task.unresolved_critical_questions.map((item, index) => ({
+      question: item,
+      answer: (state.answerDrafts[task.id]?.[index] || "").trim(),
+    })).filter((item) => item.answer);
+    await withBusy("Учитываю ответы в карточке...", async () => {
+      await api(`/api/tasks/${task.id}/answer`, {
+        method: "POST",
+        body: JSON.stringify({ ...buildApiPayload(), answers }),
       });
+      delete state.answerDrafts[task.id];
       await loadServerState(state.activeSiteId, task.id);
-      toast("Ответ учтён в карточке задачи", "success");
+      toast("Карточка обновлена с учётом ответа", "success");
     });
   }
 
@@ -2000,7 +2079,8 @@
 
   // ===== RENDER: AUTH =====
   function renderAuth() {
-    const isReg = state.authTab === "register";
+    const secure = state.secureLogin;
+    const isReg = !secure && state.authTab === "register";
     return `
       <div class="auth-page">
         <header class="auth-header">
@@ -2016,12 +2096,12 @@
         <main class="auth-main">
           <section class="auth-card">
             <h1>${isReg ? "Создайте аккаунт" : "Добро пожаловать"}</h1>
-            <p class="auth-lead">${isReg ? "Зарегистрируйтесь, чтобы начать работать с сайтами" : "Войдите или создайте аккаунт, чтобы работать с сайтами и правками"}</p>
+            <p class="auth-lead">${isReg ? "Зарегистрируйтесь, чтобы начать работать с сайтами" : "Войдите, чтобы работать с сайтами и правками"}</p>
 
-            <div class="seg-tabs">
+            ${secure ? "" : `<div class="seg-tabs">
               <button type="button" class="seg-tab ${!isReg ? "active" : ""}" id="tabLogin">Войти</button>
               <button type="button" class="seg-tab ${isReg ? "active" : ""}" id="tabRegister">Создать аккаунт</button>
-            </div>
+            </div>`}
 
             <form id="authForm" novalidate>
               ${isReg ? `
@@ -2063,11 +2143,15 @@
               <button type="submit" class="btn btn-green btn-full" ${state.authSubmitting ? "disabled" : ""}>${state.authSubmitting ? "Подождите..." : (isReg ? "Создать аккаунт" : "Войти")}</button>
             </form>
 
-            <div class="auth-divider">или продолжить с</div>
+            ${secure ? `
+              <div class="auth-divider">Учебные данные</div>
+              <button type="button" class="btn btn-outline btn-full" id="btnGuestLogin">Войти в демо</button>
+              <p class="auth-lead demo-login-note">Откроется панель с примерами отдельно от рабочей копии команды.</p>
+            ` : `<div class="auth-divider">или продолжить с</div>
             <div class="oauth-grid">
               <button type="button" class="btn btn-outline" id="oauthGoogle">${ICONS.google}<span>Google</span></button>
               <button type="button" class="btn btn-outline" id="oauthYandex">${ICONS.yandex}<span>Яндекс</span></button>
-            </div>
+            </div>`}
           </section>
 
           <aside class="auth-aside">
@@ -2673,6 +2757,7 @@
               </div>
             ` : ""}
             <div class="composer-tools">
+              ${state.defaultAgentMode === "api" ? '<button type="button" class="btn btn-outline btn-xs" id="btnSiteSuggestions">Идеи Qwen</button>' : ""}
               <button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры T1–T8 ${state.examplesOpen ? "▴" : "▾"}</button>
               <span style="font-size:11.5px;color:var(--text-muted)" id="modeBadgeText">Режим: ${esc(getModeBadgeText())}</span>
             </div>
@@ -2768,7 +2853,7 @@
           <span class="workcopy-badge">Рабочая копия</span>
           <div class="site-row-actions">
             <button type="button" class="btn btn-outline btn-sm" disabled title="Скоро (сервер пока не поддерживает переименование)">${ICONS.edit}<span>Переименовать</span></button>
-            <button type="button" class="btn btn-danger-outline btn-sm" disabled title="Скоро (сервер пока не поддерживает удаление)">${ICONS.trash}<span>Удалить</span></button>
+            <button type="button" class="btn btn-danger-outline btn-sm" data-delete-site="${s.id}">${ICONS.trash}<span>Удалить</span></button>
           </div>
         </div>
       `;
@@ -3016,6 +3101,9 @@
     } else {
       app.innerHTML = renderWorkspace() + renderMobileDrawer();
     }
+    if (state.demoAccount) {
+      app.insertAdjacentHTML("afterbegin", '<div class="demo-session-note" role="status">Демо-аккаунт · учебная копия сайта</div>');
+    }
     bindAppEvents();
     const feed = document.getElementById("chatFeed");
     if (feed && state.route === "workspace") {
@@ -3059,7 +3147,33 @@
     render();
   }
 
+  async function doSecureLogin(path, details) {
+    try {
+      const session = await api(path, { method: "POST", body: JSON.stringify(details) });
+      state.demoAccount = session.role === "demo";
+      state.onboarded = true;
+      completeDemoLogin(session.profile.name, session.profile.email);
+    } catch (error) {
+      state.authError = error.message;
+      render();
+    }
+  }
+
+  async function endSecureLogin() {
+    if (!state.secureLogin) return true;
+    try {
+      await api("/api/session", { method: "DELETE" });
+      state.demoAccount = false;
+      return true;
+    } catch (error) {
+      toast(error.message, "error");
+      return false;
+    }
+  }
+
   function bindAuthEvents() {
+    const guest = document.getElementById("btnGuestLogin");
+    if (guest) guest.onclick = () => doSecureLogin("/api/session/demo", {});
     const tabLogin = document.getElementById("tabLogin");
     const tabReg = document.getElementById("tabRegister");
     if (tabLogin) tabLogin.onclick = () => { state.authTab = "login"; state.authError = ""; render(); };
@@ -3278,12 +3392,61 @@
     if (btnApi) btnApi.onclick = openApiModal;
 
     // Workspace rail & tasks
+    async function removeSite(siteId) {
+      const site = state.sites.find((item) => item.id === siteId);
+      if (!site) return;
+      confirmAction({
+        title: "Убрать сайт из рабочего пространства",
+        message: `Сайт «${site.name}» и его чаты исчезнут из списка. Данные сохранятся в архиве на сервере.`,
+        confirmLabel: "Убрать сайт",
+        onConfirm: () => withBusy(`Удаляю сайт «${site.name}»...`, async () => {
+          await api(`/api/sites/${siteId}`, { method: "DELETE" });
+          if (state.activeSiteId === siteId) {
+            state.activeTaskId = null;
+            state.activeSiteId = null;
+          }
+          await loadServerState(state.activeSiteId);
+          toast(`Сайт «${site.name}» и его чаты убраны из списка`, "success");
+        }),
+      });
+    }
+    document.querySelectorAll("[data-delete-site]").forEach((button) => {
+      button.onclick = (event) => {
+        event.stopPropagation();
+        removeSite(Number(button.getAttribute("data-delete-site")));
+      };
+    });
     document.querySelectorAll("[data-select-site]").forEach((el) => {
       el.onclick = async () => {
         const sid = Number(el.getAttribute("data-select-site"));
         if (sid === state.activeSiteId) return;
         state.activeTaskId = null;
         await withBusy("Загружаю сайт...", () => loadServerState(sid));
+      };
+      el.oncontextmenu = (event) => {
+        event.preventDefault();
+        document.getElementById("siteContextMenu")?.remove();
+        const menu = document.createElement("div");
+        menu.id = "siteContextMenu";
+        menu.className = "picker-menu";
+        menu.setAttribute("role", "menu");
+        menu.style.left = Math.max(8, Math.min(event.clientX, window.innerWidth - 200)) + "px";
+        menu.style.top = Math.max(8, Math.min(event.clientY, window.innerHeight - 55)) + "px";
+        menu.innerHTML = '<button type="button" class="picker-menu-item" role="menuitem">Удалить сайт и чаты</button>';
+        document.body.appendChild(menu);
+        const close = (e) => {
+          if (!menu.contains(e.target)) {
+            menu.remove();
+            document.removeEventListener("pointerdown", close);
+          }
+        };
+        document.addEventListener("pointerdown", close);
+        menu.querySelector("button").onclick = () => {
+          menu.remove();
+          document.removeEventListener("pointerdown", close);
+          removeSite(Number(el.getAttribute("data-select-site")));
+        };
+        menu.querySelector("button").focus();
       };
     });
     document.querySelectorAll("[data-open-site]").forEach((el) => {
@@ -3302,6 +3465,49 @@
         state.showRejectBox = false;
         state.previewNonce = Date.now();
         render();
+      };
+      el.oncontextmenu = (event) => {
+        event.preventDefault();
+        document.getElementById("taskContextMenu")?.remove();
+        const taskId = Number(el.getAttribute("data-select-task"));
+        const task = state.tasks.find((item) => item.id === taskId);
+        if (!task) return;
+        const menu = document.createElement("div");
+        menu.id = "taskContextMenu";
+        menu.className = "picker-menu";
+        menu.setAttribute("role", "menu");
+        menu.style.left = Math.max(8, Math.min(event.clientX, window.innerWidth - 200)) + "px";
+        menu.style.top = Math.max(8, Math.min(event.clientY, window.innerHeight - 55)) + "px";
+        menu.innerHTML = '<button type="button" class="picker-menu-item" role="menuitem">Удалить правку</button>';
+        document.body.appendChild(menu);
+        const close = (e) => {
+          if (!menu.contains(e.target)) {
+            menu.remove();
+            document.removeEventListener("pointerdown", close);
+          }
+        };
+        document.addEventListener("pointerdown", close);
+        menu.querySelector("button").onclick = async () => {
+          menu.remove();
+          document.removeEventListener("pointerdown", close);
+          const taskName = task.title || task.source_message || "Без названия";
+          const warning = task.status === "accepted"
+            ? `Запись «${taskName}» и история её попыток будут удалены. Изменения на сайте сохранятся, откат через эту запись станет недоступен.`
+            : `Запись «${taskName}» и история её попыток будут удалены.`;
+          confirmAction({
+            title: "Удалить правку",
+            message: warning,
+            confirmLabel: "Удалить правку",
+            onConfirm: () => withBusy("Удаляю правку...", async () => {
+              await api(`/api/tasks/${taskId}`, { method: "DELETE" });
+              if (state.activeTaskId === taskId) state.activeTaskId = null;
+              delete state.answerDrafts[taskId];
+              await loadServerState(state.activeSiteId);
+              toast(`Правка «${taskName}» удалена`, "success");
+            }),
+          });
+        };
+        menu.querySelector("button").focus();
       };
     });
 
@@ -3324,6 +3530,8 @@
     if (btnAudit) btnAudit.onclick = () => openAuditModal(getActiveTask());
 
     // Quick examples T1-T8
+    const suggestions = document.getElementById("btnSiteSuggestions");
+    if (suggestions) suggestions.onclick = handleSiteSuggestions;
     const btnEx = document.getElementById("btnToggleExamples");
     if (btnEx) btnEx.onclick = () => { state.examplesOpen = !state.examplesOpen; render(); };
     const btnExEmpty = document.getElementById("btnQuickExamplesEmpty");
@@ -3390,7 +3598,7 @@
       document.querySelectorAll("[data-q-input]").forEach((inp) => {
         const idx = Number(inp.getAttribute("data-q-input"));
         inp.onfocus = () => { state.lastFocusedQuestion = { taskId: task.id, idx }; };
-        inp.oninput = (e) => { state.questionDrafts[task.id + ":" + idx] = e.target.value; };
+        inp.oninput = (e) => { state.questionDrafts[task.id + ":" + idx] = e.target.value; state.answerDrafts[task.id] ||= {}; state.answerDrafts[task.id][idx] = e.target.value; };
       });
       document.querySelectorAll("[data-q-mic]").forEach((mBtn) => {
         const idx = Number(mBtn.getAttribute("data-q-mic"));

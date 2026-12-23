@@ -1,3 +1,4 @@
+import hashlib
 import json
 import mimetypes
 import os
@@ -49,6 +50,7 @@ from backend.db import (
     delete_session,
     get_attempt,
     get_attempt_proposed_files,
+    get_conn,
     get_constructor_draft,
     get_session_user,
     get_site,
@@ -86,10 +88,13 @@ from backend.llm_service import (
     _parse_editor_response,
     build_editor_prompt,
     clarify_task,
+    default_agent_mode,
     load_env_config,
     run_editor_agent,
     run_reviewer_agent,
 )
+from backend.ollama_agent import AgentError
+from backend.site_advice import site_suggestions
 from backend.sandbox import (
     ALLOWED_FILES,
     PRIMARY_SITE_SLUG,
@@ -209,11 +214,15 @@ def _set_agent_job(task_id: int, **kwargs):
         _AGENT_JOBS[task_id] = cur
 
 
-def _save_attempt_to_db(task: dict, mode: str, model_name: str, summary: str, proposed_files: dict, body: dict) -> dict:
+def _save_attempt_to_db(task: dict, mode: str, model_name: str, summary: str, proposed_files: dict, body: dict, model_input=None) -> dict:
     task_id = task["id"]
     slug = task.get("site_slug", PRIMARY_SITE_SLUG)
     next_num = len(task["attempts"]) + 1
     ws_files = read_workspace_files(site_slug=slug)
+    if model_input is not None and any(
+        ws_files.get(name) != model_input.get(name) for name in proposed_files
+    ):
+        raise AgentError("Рабочий сайт изменился во время подготовки правки. Запустите агента ещё раз.")
     staged = materialize_staging(
         task_id, next_num, proposed_files, task.get("files") or [], site_slug=slug
     )
@@ -253,7 +262,12 @@ def _save_attempt_to_db(task: dict, mode: str, model_name: str, summary: str, pr
         "attempt_ready",
         f"Агент ({model_name})",
         f"Попытка #{att_num} готова к проверке: {summary}",
-        {"changed_files": staged["changed_files"], "out_of_scope_files": staged["out_of_scope_files"]},
+        {
+            "changed_files": staged["changed_files"],
+            "out_of_scope_files": staged["out_of_scope_files"],
+            "attempt": att_num,
+            "base_hashes": {name: _file_digest(ws_files.get(name, "")) for name in staged["changed_files"]},
+        },
     )
     updated = get_task_detail(task_id)
     updated["gate"] = evaluate_handover_gate(updated)
@@ -301,6 +315,7 @@ def _execute_agent_job(
             agent_res["summary"],
             agent_res["files"],
             body,
+            model_input=ws_files,
         )
         _set_agent_job(
             task_id,
@@ -310,6 +325,12 @@ def _execute_agent_job(
             finished_at=time.time(),
         )
         return updated
+    except AgentError as e:
+        err_msg = str(e)
+        update_task_fields(task_id, {"status": prev_status})
+        add_audit(task_id, "agent_failed", "Агент", err_msg, user_id=uid)
+        _set_agent_job(task_id, status="error", stage="Ошибка агента", error=err_msg, finished_at=time.time())
+        raise _HttpError(err_msg, 422)
     except SandboxViolation as e:
         err_msg = f"Блокировка песочницы: {e}"
         update_task_fields(task_id, {"status": prev_status})
@@ -322,6 +343,21 @@ def _execute_agent_job(
         add_audit(task_id, "agent_error", "Агент", f"Ошибка агента: {err_msg[:300]}", user_id=uid)
         _set_agent_job(task_id, status="error", stage="Ошибка агента", error=err_msg, finished_at=time.time())
         raise _HttpError(err_msg, 502)
+
+
+def _file_digest(content):
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def visible_sites():
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS archived_sites (site_id INTEGER PRIMARY KEY)")
+            archived = {row[0] for row in conn.execute("SELECT site_id FROM archived_sites").fetchall()}
+    finally:
+        conn.close()
+    return [site for site in list_sites() if site["id"] not in archived]
 
 
 class AppHandler(BaseHTTPRequestHandler):
@@ -500,13 +536,13 @@ class AppHandler(BaseHTTPRequestHandler):
             # 3. API: общее состояние
             if path == "/api/state":
                 cfg = load_env_config()
-                sites = list_sites()
+                sites = visible_sites()
                 req_site_id = _parse_site_id(query["site_id"][0], default=None) if "site_id" in query else None
                 active_site = next((s for s in sites if s["id"] == req_site_id), None) or (sites[0] if sites else None)
                 sid = active_site["id"] if active_site else 1
                 slug = active_site["slug"] if active_site else PRIMARY_SITE_SLUG
 
-                tasks = list_tasks(site_id=sid, include_details=True)
+                tasks = list_tasks(site_id=sid, include_details=True) if active_site else []
                 for t in tasks:
                     t["gate"] = evaluate_handover_gate(t)
                     self._attach_agent_job(t)
@@ -526,6 +562,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         "allowed_files": get_site_allowed_files(slug),
                         "has_env_api_key": has_llm,
                         "default_mode": "api" if has_llm else "demo",
+                        "default_agent_mode": default_agent_mode(),
                         "default_model": cfg.get("LLM_MODEL", "openai/gpt-4o-mini"),
                         "default_base_url": cfg.get("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
                     }
@@ -667,6 +704,49 @@ class AppHandler(BaseHTTPRequestHandler):
             return self._send_json({"error": e.message, **e.extra}, e.status)
         except Exception as e:
             return self._send_json({"error": str(e)}, 500)
+
+    def do_DELETE(self):
+        user = self._require_auth()
+        if not user:
+            return
+        parts = urlparse(self.path).path.strip("/").split("/")
+        if len(parts) != 3 or parts[0] != "api" or parts[1] not in {"tasks", "sites"} or not parts[2].isdigit():
+            return self.send_error(404, "Not found")
+        if parts[1] == "sites":
+            site_id = int(parts[2])
+            if not any(site["id"] == site_id for site in visible_sites()):
+                return self._send_json({"error": "Сайт не найден."}, 404)
+            conn = get_conn()
+            try:
+                with conn:
+                    running = conn.execute(
+                        "SELECT id FROM tasks WHERE site_id = ? AND status = 'in_progress'", (site_id,)
+                    ).fetchone()
+                    if running:
+                        return self._send_json({"error": "Дождитесь завершения работы агента на этом сайте."}, 409)
+                    conn.execute(
+                        "INSERT INTO archived_sites (site_id) VALUES (?) ON CONFLICT (site_id) DO NOTHING",
+                        (site_id,),
+                    )
+            finally:
+                conn.close()
+            return self._send_json({"ok": True})
+        task_id = int(parts[2])
+        conn = get_conn()
+        try:
+            with conn:
+                deleted = conn.execute(
+                    "DELETE FROM tasks WHERE id = ? AND status != 'in_progress' RETURNING id",
+                    (task_id,),
+                ).fetchone()
+                if deleted:
+                    conn.execute("DELETE FROM attempts WHERE task_id = ?", (task_id,))
+                    conn.execute("DELETE FROM audit_log WHERE task_id = ?", (task_id,))
+        finally:
+            conn.close()
+        if not deleted:
+            return self._send_json({"error": "Правка не найдена или агент сейчас над ней работает."}, 409)
+        return self._send_json({"ok": True})
 
     def do_PUT(self):
         parsed = urlparse(self.path)
@@ -934,6 +1014,11 @@ class AppHandler(BaseHTTPRequestHandler):
                     return self._send_json({"error": "Сайт не найден"}, 404)
                 slug = site_obj["slug"]
                 s_action = parts[3]
+                if s_action == "suggestions":
+                    if default_agent_mode() != "api":
+                        return self._send_json({"error": "Для подсказок нужен локальный Qwen."}, 409)
+                    findings = site_suggestions(load_env_config(), list_tasks(site_id=int(parts[2])), read_workspace_files(site_slug=slug))
+                    return self._send_json({"suggestions": findings})
                 if s_action == "fork":
                     fork_name = str(body.get("name", "experiment")).strip()
                     base_ref = str(body.get("base_ref", "HEAD")).strip()
@@ -1109,6 +1194,13 @@ class AppHandler(BaseHTTPRequestHandler):
                 with _AGENT_JOBS_LOCK:
                     _AGENT_JOBS.clear()
                 _invalidate_git_cache()
+                conn = get_conn()
+                try:
+                    with conn:
+                        conn.execute("CREATE TABLE IF NOT EXISTS archived_sites (site_id INTEGER PRIMARY KEY)")
+                        conn.execute("DELETE FROM archived_sites")
+                finally:
+                    conn.close()
                 add_site_audit(
                     1,
                     "demo_reset",
@@ -1127,14 +1219,46 @@ class AppHandler(BaseHTTPRequestHandler):
                     return self._send_json({"error": "Задача не найдена"}, 404)
                 slug = task.get("site_slug", PRIMARY_SITE_SLUG)
 
-                if action == "clarify":
+                if action == "answer":
                     if task["status"] not in ("draft", "confirmed"):
+                        return self._send_json(
+                            {"error": f"Ответы на вопросы доступны только для черновика или подтверждённой задачи (сейчас: «{task['status']}»)."},
+                            409,
+                        )
+                    submitted = body.get("answers")
+                    if submitted is None:
+                        submitted = [{"question": body.get("question"), "answer": body.get("answer")}]
+                    if (not isinstance(submitted, list) or not submitted or len(submitted) > 10
+                            or any(not isinstance(item, dict)
+                                   or item.get("question") not in task["unresolved_critical_questions"]
+                                   or not isinstance(item.get("answer"), str)
+                                   or not item["answer"].strip() for item in submitted)
+                            or len({item["question"] for item in submitted}) != len(submitted)):
+                        return self._send_json({"error": "Выберите открытый вопрос и введите ответ."}, 400)
+                    for item in submitted:
+                        add_audit(task_id, "question_answered", actor,
+                                  "Получен ответ на вопрос: " + item["question"],
+                                  {"question": item["question"], "answer": item["answer"].strip()[:1600]}, user_id=uid)
+                    task = get_task_detail(task_id)
+
+                if action in ("clarify", "answer"):
+                    if action == "clarify" and task["status"] not in ("draft", "confirmed"):
                         return self._send_json(
                             {"error": f"Уточнение доступно только для черновика или подтверждённой задачи (сейчас: «{task['status']}»)."},
                             409,
                         )
-                    mode = body.get("mode", "demo")
-                    draft = clarify_task(task, mode=mode, api_override=body.get("api_config"))
+                    mode = body.get("mode", default_agent_mode())
+                    if action == "answer" and default_agent_mode() == "demo" and mode == "demo":
+                        answer = "\n".join(item["answer"].strip()[:1600] for item in submitted)
+                        draft = {
+                            "change": task["change"] + "\nУточнение заказчика: " + answer,
+                            "unresolved_critical_questions": [
+                                item for item in task["unresolved_critical_questions"]
+                                if item not in {entry["question"] for entry in submitted}
+                            ],
+                        }
+                    else:
+                        draft = clarify_task(task, mode=mode, api_override=body.get("api_config"))
                     allowed_here = set(get_site_allowed_files(slug))
                     if draft.get("files"):
                         draft["files"] = [f for f in draft["files"] if f in allowed_here]
@@ -1201,7 +1325,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         return self._send_json({"error": "Передача агенту заблокирована: " + " ".join(gate["reasons"])}, 400)
 
                     prev_status = task["status"]
-                    mode = body.get("mode", "demo")
+                    mode = body.get("mode", default_agent_mode())
                     simulate_error = bool(body.get("simulate_error", False))
                     rejection_comment = str(body.get("rejection_comment", "")).strip()
                     if not rejection_comment and task["attempts"]:
@@ -1221,7 +1345,6 @@ class AppHandler(BaseHTTPRequestHandler):
                     )
 
                     if body.get("async"):
-                        # Асинхронный запуск в фоновом потоке, чтобы UI опрашивал прогресс и не висел
                         _set_agent_job(
                             task_id,
                             status="running",
@@ -1254,7 +1377,6 @@ class AppHandler(BaseHTTPRequestHandler):
                         self._attach_agent_job(fresh)
                         return self._send_json(fresh, 202)
 
-                    # Синхронный запуск (для API-клиентов и тестов) с гарантированным откатом статуса при ошибке
                     updated = _execute_agent_job(
                         task=task,
                         prev_status=prev_status,
@@ -1273,6 +1395,8 @@ class AppHandler(BaseHTTPRequestHandler):
 
                     if sub_action == "accept":
                         _ensure_transition(task["status"], "accepted")
+                        if not evaluate_handover_gate(task)["can_handover"]:
+                            return self._send_json({"error": "Принять можно только готовую попытку подтверждённой задачи."}, 409)
                         att = get_attempt(task_id, att_num)
                         if not att:
                             return self._send_json({"error": "Попытка не найдена"}, 404)
@@ -1281,6 +1405,13 @@ class AppHandler(BaseHTTPRequestHandler):
                                 {"error": f"Попытка #{att_num} уже обработана (статус: {att.get('decision')})."},
                                 409,
                             )
+                        baseline = next((
+                            item["details"].get("base_hashes", {}) for item in task["audit_log"]
+                            if item["event_type"] == "attempt_ready" and item["details"].get("attempt") == att_num
+                        ), {})
+                        working = read_workspace_files(site_slug=slug) if baseline else {}
+                        if any(_file_digest(working.get(name, "")) != digest for name, digest in baseline.items()):
+                            return self._send_json({"error": "После предпросмотра рабочий сайт уже изменился. Подготовьте новую попытку."}, 409)
                         proposed = get_attempt_proposed_files(task_id, att_num)
                         if not proposed:
                             return self._send_json({"error": "Файлы попытки не найдены"}, 404)
@@ -1332,7 +1463,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         )
                         if body.get("rerun", True):
                             fresh_task = get_task_detail(task_id)
-                            mode = body.get("mode", "demo")
+                            mode = body.get("mode", default_agent_mode())
                             update_task_fields(task_id, {"status": "in_progress", "in_chat": True})
                             updated = _execute_agent_job(
                                 task=fresh_task,
@@ -1376,6 +1507,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return self._send_json({"error": e.message, **e.extra}, e.status)
         except GitOpError as e:
             return self._send_json({"error": e.message, "conflicts": e.conflicts}, e.status)
+        except AgentError as e:
+            return self._send_json({"error": str(e)}, 422)
         except SandboxViolation as e:
             return self._send_json({"error": f"Блокировка песочницы: {e}"}, 400)
         except ValueError as e:
@@ -1384,6 +1517,7 @@ class AppHandler(BaseHTTPRequestHandler):
             return self._send_json({"error": str(e)}, 500)
 
         self.send_error(404, "Not found")
+
 
 
 def main():
