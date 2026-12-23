@@ -1042,7 +1042,19 @@
       "            Object.keys(op.style).forEach(function(k) { t.style[k] = op.style[k]; });",
       "          }",
       "          if (op.attr && typeof op.attr === 'object') {",
-      "            Object.keys(op.attr).forEach(function(k) { t.setAttribute(k, op.attr[k]); });",
+      "            var SAFE_ATTRS = { alt: 1, title: 1, placeholder: 1, 'aria-label': 1, class: 1, role: 1, target: 1, rel: 1, href: 1, src: 1 };",
+      "            Object.keys(op.attr).forEach(function(k) {",
+      "              var attrName = String(k || '').toLowerCase().trim();",
+      "              if (!SAFE_ATTRS[attrName]) return;",
+      "              var attrVal = String(op.attr[k] === null || op.attr[k] === undefined ? '' : op.attr[k]);",
+      "              if (attrName === 'href' || attrName === 'src') {",
+      "                var cleanUrl = attrVal.replace(/[\\x00-\\x20]+/g, '').trim();",
+      "                var lowUrl = cleanUrl.toLowerCase();",
+      "                if (lowUrl.indexOf('javascript:') === 0 || lowUrl.indexOf('vbscript:') === 0 || lowUrl.indexOf('data:') === 0) return;",
+      "                if (cleanUrl && cleanUrl[0] !== '/' && cleanUrl[0] !== '#' && cleanUrl[0] !== '.' && lowUrl.indexOf('http://') !== 0 && lowUrl.indexOf('https://') !== 0 && lowUrl.indexOf('mailto:') !== 0 && lowUrl.indexOf('tel:') !== 0 && /^[a-z][a-z0-9+.-]*:/i.test(cleanUrl)) return;",
+      "              }",
+      "              t.setAttribute(attrName, attrVal);",
+      "            });",
       "          }",
       "          lastNode = t;",
       "        } else if (op.op === 'remove' && t && !isUiNode(t)) {",
@@ -2284,6 +2296,7 @@
   }
 
   window.addEventListener("message", function (e) {
+    if (e.origin !== "null" && e.origin !== window.location.origin) return;
     const iframe = document.getElementById("previewIframe");
     if (!iframe || e.source !== iframe.contentWindow) return;
     const data = e.data;
