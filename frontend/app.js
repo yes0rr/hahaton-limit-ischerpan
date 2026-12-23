@@ -252,6 +252,9 @@
     authSubmitting: false,
     authFormName: "",
     authFormEmail: "",
+    authFormPass: "",
+    authFormPass2: "",
+    authFormAgree: false,
     settings: Object.assign(defaultSettings(), loadJson(localStorage, STORAGE_SETTINGS, {})),
     onboarded: localStorage.getItem(STORAGE_ONBOARDED) === "1",
     authTab: "login", // login | register
@@ -329,8 +332,10 @@
     const h = parseHashRoute();
     if (!state.profile) {
       const target = h === "register" ? "register" : "login";
+      const changed = state.authTab !== target;
       state.authTab = target;
       if (h !== target) setHashRoute(target, true);
+      if (opts.renderNow && changed) render();
       return;
     }
     if (APP_ROUTES.has(h)) {
@@ -401,6 +406,11 @@
     state.tasks = [];
     state.activeTaskId = null;
     state.authTab = "login";
+    state.authFormPass = "";
+    state.authFormPass2 = "";
+    state.authFormAgree = false;
+    state.showPass1 = false;
+    state.showPass2 = false;
     closeModal();
     render();
   }
@@ -2700,8 +2710,8 @@
               <div class="field">
                 <label for="authPass">Пароль</label>
                 <div class="input-wrap">
-                  <input id="authPass" type="${state.showPass1 ? "text" : "password"}" class="input with-eye" placeholder="${isReg ? "Не менее 8 символов" : "Введите пароль"}" autocomplete="${isReg ? "new-password" : "current-password"}" />
-                  <button type="button" class="eye-btn" id="togglePass1" aria-label="Показать пароль">${state.showPass1 ? ICONS.eyeOff : ICONS.eye}</button>
+                  <input id="authPass" type="${state.showPass1 ? "text" : "password"}" class="input with-eye" placeholder="${isReg ? "Не менее 8 символов" : "Введите пароль"}" autocomplete="${isReg ? "new-password" : "current-password"}" value="${esc(state.authFormPass)}" />
+                  <button type="button" class="eye-btn" id="togglePass1" aria-pressed="${state.showPass1 ? "true" : "false"}" aria-label="${state.showPass1 ? "Скрыть пароль" : "Показать пароль"}">${state.showPass1 ? ICONS.eyeOff : ICONS.eye}</button>
                 </div>
               </div>
 
@@ -2709,12 +2719,12 @@
                 <div class="field">
                   <label for="authPass2">Повторите пароль</label>
                   <div class="input-wrap">
-                    <input id="authPass2" type="${state.showPass2 ? "text" : "password"}" class="input with-eye" placeholder="Введите пароль ещё раз" autocomplete="new-password" />
-                    <button type="button" class="eye-btn" id="togglePass2" aria-label="Показать повтор пароля">${state.showPass2 ? ICONS.eyeOff : ICONS.eye}</button>
+                    <input id="authPass2" type="${state.showPass2 ? "text" : "password"}" class="input with-eye" placeholder="Введите пароль ещё раз" autocomplete="new-password" value="${esc(state.authFormPass2)}" />
+                    <button type="button" class="eye-btn" id="togglePass2" aria-pressed="${state.showPass2 ? "true" : "false"}" aria-label="${state.showPass2 ? "Скрыть повтор пароля" : "Показать повтор пароля"}">${state.showPass2 ? ICONS.eyeOff : ICONS.eye}</button>
                   </div>
                 </div>
                 <label class="check-row">
-                  <input type="checkbox" id="authAgree" />
+                  <input type="checkbox" id="authAgree" ${state.authFormAgree ? "checked" : ""} />
                   <span>Я принимаю <button type="button" class="link-btn" data-legal="terms">условия использования</button> и <button type="button" class="link-btn" data-legal="privacy">политику конфиденциальности</button></span>
                 </label>
               ` : ""}
@@ -3511,6 +3521,10 @@
         name: (state.profile && state.profile.name) || "",
         email: (state.profile && state.profile.email) || "",
         avatar: (state.profile && state.profile.avatar) || "",
+        curPass: "",
+        newPass: "",
+        showCurPass: false,
+        showNewPass: false,
       };
     }
     const d = state.settingsDraft;
@@ -3555,8 +3569,14 @@
                   <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
                     <div style="font-size:12.5px;font-weight:700">Смена пароля</div>
                     <div class="setting-row-inline">
-                      <input id="setCurPass" type="password" class="input" placeholder="Текущий пароль" autocomplete="current-password" />
-                      <input id="setNewPass" type="password" class="input" placeholder="Новый пароль (от 8 символов)" autocomplete="new-password" />
+                      <div class="input-wrap">
+                        <input id="setCurPass" type="${d.showCurPass ? "text" : "password"}" class="input with-eye" placeholder="Текущий пароль" autocomplete="current-password" value="${esc(d.curPass || "")}" />
+                        <button type="button" class="eye-btn" id="toggleCurPass" aria-pressed="${d.showCurPass ? "true" : "false"}" aria-label="${d.showCurPass ? "Скрыть текущий пароль" : "Показать текущий пароль"}">${d.showCurPass ? ICONS.eyeOff : ICONS.eye}</button>
+                      </div>
+                      <div class="input-wrap">
+                        <input id="setNewPass" type="${d.showNewPass ? "text" : "password"}" class="input with-eye" placeholder="Новый пароль (от 8 символов)" autocomplete="new-password" value="${esc(d.newPass || "")}" />
+                        <button type="button" class="eye-btn" id="toggleNewPass" aria-pressed="${d.showNewPass ? "true" : "false"}" aria-label="${d.showNewPass ? "Скрыть новый пароль" : "Показать новый пароль"}">${d.showNewPass ? ICONS.eyeOff : ICONS.eye}</button>
+                      </div>
                       <button type="button" class="btn btn-outline btn-sm" id="btnChangePassword">Обновить пароль</button>
                     </div>
                   </div>
@@ -3827,6 +3847,11 @@
     state.authError = "";
     state.authFormName = "";
     state.authFormEmail = "";
+    state.authFormPass = "";
+    state.authFormPass2 = "";
+    state.authFormAgree = false;
+    state.showPass1 = false;
+    state.showPass2 = false;
     if (isNewRegistration) {
       state.onboarded = false;
       localStorage.removeItem(STORAGE_ONBOARDED);
@@ -3857,8 +3882,66 @@
     sessionStorage.removeItem(SESSION_API_CFG);
     state.authTab = "login";
     state.authError = "";
+    state.authFormPass = "";
+    state.authFormPass2 = "";
+    state.authFormAgree = false;
+    state.showPass1 = false;
+    state.showPass2 = false;
     setHashRoute("login", true);
     render();
+  }
+
+  function bindPasswordToggle(inputId, btnId, onStateChange, labels = {}) {
+    const inp = document.getElementById(inputId);
+    const btn = document.getElementById(btnId);
+    if (!inp || !btn) return;
+    const showLabel = labels.show || "Показать пароль";
+    const hideLabel = labels.hide || "Скрыть пароль";
+    let focusedBeforeTap = false;
+    let savedStart = null;
+    let savedEnd = null;
+    const rememberFocus = (e) => {
+      focusedBeforeTap = document.activeElement === inp;
+      if (focusedBeforeTap) {
+        try {
+          savedStart = inp.selectionStart;
+          savedEnd = inp.selectionEnd;
+        } catch {
+          savedStart = null;
+          savedEnd = null;
+        }
+      }
+      e.preventDefault();
+    };
+    btn.addEventListener("pointerdown", rememberFocus);
+    btn.addEventListener("mousedown", rememberFocus);
+    btn.onclick = (e) => {
+      e.preventDefault();
+      const shouldRestoreFocus = focusedBeforeTap || document.activeElement === inp;
+      let start = savedStart;
+      let end = savedEnd;
+      if (document.activeElement === inp) {
+        try {
+          start = inp.selectionStart;
+          end = inp.selectionEnd;
+        } catch {}
+      }
+      focusedBeforeTap = false;
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      btn.innerHTML = show ? ICONS.eyeOff : ICONS.eye;
+      btn.setAttribute("aria-pressed", show ? "true" : "false");
+      btn.setAttribute("aria-label", show ? hideLabel : showLabel);
+      if (typeof onStateChange === "function") onStateChange(show);
+      if (shouldRestoreFocus) {
+        try {
+          inp.focus({ preventScroll: true });
+          if (start !== null && end !== null) {
+            inp.setSelectionRange(start, end);
+          }
+        } catch {}
+      }
+    };
   }
 
   function bindAuthEvents() {
@@ -3884,10 +3967,21 @@
     const emailInp = document.getElementById("authEmail");
     if (emailInp) emailInp.oninput = (e) => { state.authFormEmail = e.target.value; };
 
-    const t1 = document.getElementById("togglePass1");
-    if (t1) t1.onclick = () => { state.showPass1 = !state.showPass1; render(); };
-    const t2 = document.getElementById("togglePass2");
-    if (t2) t2.onclick = () => { state.showPass2 = !state.showPass2; render(); };
+    const passInp = document.getElementById("authPass");
+    if (passInp) passInp.oninput = (e) => { state.authFormPass = e.target.value; };
+    const pass2Inp = document.getElementById("authPass2");
+    if (pass2Inp) pass2Inp.oninput = (e) => { state.authFormPass2 = e.target.value; };
+    const agreeInp = document.getElementById("authAgree");
+    if (agreeInp) agreeInp.onchange = (e) => { state.authFormAgree = Boolean(e.target.checked); };
+
+    bindPasswordToggle("authPass", "togglePass1", (show) => { state.showPass1 = show; }, {
+      show: "Показать пароль",
+      hide: "Скрыть пароль",
+    });
+    bindPasswordToggle("authPass2", "togglePass2", (show) => { state.showPass2 = show; }, {
+      show: "Показать повтор пароля",
+      hide: "Скрыть повтор пароля",
+    });
 
     document.querySelectorAll("[data-legal]").forEach((el) => {
       el.onclick = () => openLegalModal(el.getAttribute("data-legal"));
@@ -4530,6 +4624,19 @@
           reader.readAsDataURL(file);
         };
       }
+      const curPassInp = document.getElementById("setCurPass");
+      if (curPassInp) curPassInp.oninput = (e) => { d.curPass = e.target.value; };
+      const newPassInp = document.getElementById("setNewPass");
+      if (newPassInp) newPassInp.oninput = (e) => { d.newPass = e.target.value; };
+      bindPasswordToggle("setCurPass", "toggleCurPass", (show) => { d.showCurPass = show; }, {
+        show: "Показать текущий пароль",
+        hide: "Скрыть текущий пароль",
+      });
+      bindPasswordToggle("setNewPass", "toggleNewPass", (show) => { d.showNewPass = show; }, {
+        show: "Показать новый пароль",
+        hide: "Скрыть новый пароль",
+      });
+
       const btnPass = document.getElementById("btnChangePassword");
       if (btnPass) {
         btnPass.onclick = async () => {
@@ -4546,8 +4653,16 @@
               method: "PATCH",
               body: JSON.stringify({ current_password: curPw, new_password: newPw }),
             });
-            if (curEl) curEl.value = "";
-            if (newEl) newEl.value = "";
+            d.curPass = "";
+            d.newPass = "";
+            d.showCurPass = false;
+            d.showNewPass = false;
+            if (curEl) { curEl.value = ""; curEl.type = "password"; }
+            if (newEl) { newEl.value = ""; newEl.type = "password"; }
+            const tCur = document.getElementById("toggleCurPass");
+            if (tCur) { tCur.innerHTML = ICONS.eye; tCur.setAttribute("aria-pressed", "false"); tCur.setAttribute("aria-label", "Показать текущий пароль"); }
+            const tNew = document.getElementById("toggleNewPass");
+            if (tNew) { tNew.innerHTML = ICONS.eye; tNew.setAttribute("aria-pressed", "false"); tNew.setAttribute("aria-label", "Показать новый пароль"); }
             toast("Пароль обновлён", "success");
           } catch (e) {
             toast(e.message || "Не удалось обновить пароль", "error");
