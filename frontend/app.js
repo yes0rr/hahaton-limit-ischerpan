@@ -1353,7 +1353,10 @@
   }
 
   function openConnectSiteModal(sourceLabel = "") {
-    const hint = sourceLabel
+    const demo = isDemoSession();
+    const hint = demo
+      ? "В общем демо можно подключить публичный Git-репозиторий. Приватные репозитории доступны после входа в личный аккаунт."
+      : sourceLabel
       ? `Выбран источник: ${sourceLabel}. Вставьте HTTPS-ссылку на репозиторий готового статического сайта.`
       : "Подключите любой публичный или приватный Git-репозиторий (GitHub, GitVerse, GitLab, Bitbucket и др.) либо оставьте ссылку пустой для шаблона.";
     openModal({
@@ -1385,9 +1388,10 @@
         </div>
         <div class="field">
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600">
-            <input id="repositoryPrivate" type="checkbox" />
+            <input id="repositoryPrivate" type="checkbox" ${demo ? "disabled" : ""} />
             Закрытый (приватный) репозиторий — указать токен доступа
           </label>
+          ${demo ? '<small>Демо-аккаунт общий для посетителей, поэтому приватные репозитории здесь недоступны.</small>' : ""}
           <div id="repositoryTokenWrap" class="hidden" style="margin-top:8px">
             <input id="repositoryToken" name="repo_pat_token" type="password" class="input" placeholder="ghp_... или Personal Access Token" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" spellcheck="false" disabled />
             <small>Токен не сохраняется на сервере. Для публичных репозиториев галочка не нужна.</small>
