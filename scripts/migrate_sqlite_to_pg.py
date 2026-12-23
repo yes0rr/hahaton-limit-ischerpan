@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Перенос всех данных из SQLite (data/app.db) в PostgreSQL с сохранением id, идемпотентностью и сбросом sequence."""
 
 import argparse
@@ -11,7 +10,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from backend.db import DB_PATH, get_conn, get_database_url, init_db  # noqa: E402
+from backend.db import DB_PATH, get_conn, get_database_url, init_db
 
 
 ALL_TABLES_TRUNCATE = (

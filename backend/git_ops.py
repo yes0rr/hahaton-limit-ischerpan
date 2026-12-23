@@ -114,6 +114,7 @@ def _run_git(args: List[str], cwd: Path) -> subprocess.CompletedProcess:
             encoding="utf-8",
             errors="replace",
             env=env,
+            check=False,
         )
     except FileNotFoundError:
         raise GitOpError(

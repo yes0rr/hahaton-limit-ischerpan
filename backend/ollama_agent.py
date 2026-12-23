@@ -170,7 +170,7 @@ def chat(cfg, schema, system, data, *, predict, context=4096):
             result = json.load(response)
         parsed = json.loads(result["message"]["content"])
         if not isinstance(parsed, dict):
-            raise ValueError("JSON root must be an object")
+            raise TypeError("JSON root must be an object")
         return parsed
     except urllib.error.HTTPError as error:
         raise AgentError(format_http_error(error, model_name, url)) from error

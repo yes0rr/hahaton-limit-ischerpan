@@ -11,8 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend.ollama_agent import AgentError, apply_edits, edit_site, plan  # noqa: E402
-from backend.site_reference import ReferenceText, public_address  # noqa: E402
+from backend.ollama_agent import AgentError, apply_edits, edit_site, plan
+from backend.site_reference import ReferenceText, public_address
 
 
 def checked(condition, detail):
@@ -60,7 +60,7 @@ def timed(function, label):
 
 def check_plans(cfg, workspace, messages):
     for case, record in messages.items():
-        name, draft = timed(lambda: plan(cfg, {"source_message":record["message"]}, workspace), case)
+        name, draft = timed(lambda rec=record: plan(cfg, {"source_message": rec["message"]}, workspace), case)
         if case in {"T2", "T3", "T5"}:
             checked(bool(draft["unresolved_critical_questions"]), case + ": should ask for clarification")
         elif case == "T7":
@@ -77,7 +77,7 @@ def check_edits(cfg, workspace, messages, output):
         record = messages[case]
         task = {"source_message":record["message"], "change":record["message"],
                 "files":record["files_hint"], "acceptance_checks":[record["review_hint"]]}
-        name, result = timed(lambda: edit_site(cfg, task, workspace), case)
+        name, result = timed(lambda current_task=task: edit_site(cfg, current_task, workspace), case)
         files = result["files"]
         if case == "T1":
             checked(files == {"index.html":workspace["index.html"].replace(">Далее</a>", ">Открыть карточку</a>")}, "T1 changed something other than the button label")

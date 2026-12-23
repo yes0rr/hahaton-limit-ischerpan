@@ -264,10 +264,10 @@ class Gateway(BaseHTTPRequestHandler):
 
 def main():
     backend_port = int(os.environ.get("PANEL_BACKEND_PORT") or os.environ.get("PANEL_TEAM_PORT") or 8001)
-    gateway_port = int(os.environ.get("PANEL_GATEWAY_PORT", 18081))
+    gateway_port = int(os.environ.get("PANEL_GATEWAY_PORT", "18081"))
     server = ThreadingHTTPServer(("127.0.0.1", gateway_port), Gateway)
     server.backend_port = backend_port
-    server.demo_port = int(os.environ.get("PANEL_DEMO_PORT", 8002))
+    server.demo_port = int(os.environ.get("PANEL_DEMO_PORT", "8002"))
     print(f"Panel proxy is listening at {server.server_address} -> 127.0.0.1:{backend_port}", flush=True)
     server.serve_forever()
 

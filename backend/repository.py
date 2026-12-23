@@ -590,6 +590,7 @@ def git(args, cwd, url, token="", timeout=90):
                 encoding="utf-8",
                 errors="replace",
                 timeout=timeout,
+                check=False,
             )
     except subprocess.TimeoutExpired as error:
         raise RepositoryError(
