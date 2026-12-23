@@ -3178,3 +3178,11 @@ body.mobile-drawer-open {
     font-size: 14px;
   }
 }
+
+@media (max-width: 768px) {
+  .col-head {
+    height: auto !important;
+    min-height: 52px;
+    flex-wrap: wrap;
+  }
+}
