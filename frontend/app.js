@@ -347,7 +347,7 @@
     }
     if (APP_ROUTES.has(target)) {
       state.profileMenuOpen = false;
-      state.mobileDrawerOpen = false;
+      state.mobileMenuOpen = false;
       if (state.route !== target) state.settingsDraft = null;
       state.route = target;
       setHashRoute(target, Boolean(opts.replace));
@@ -3686,8 +3686,8 @@
     const tasksHtml = chatTasks.length
       ? chatTasks.map((t) => `
           <button type="button" class="mobile-drawer-item ${t.id === state.activeTaskId ? "active" : ""}" data-mob-task="${t.id}">
-            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.title || t.source_message)}</span>
-            <span class="badge ${esc(t.status)}">${esc(STATUS_LABELS[t.status] || t.status)}</span>
+            <span class="mobile-drawer-task-title">${esc(t.title || t.source_message)}</span>
+            <span class="badge mobile-drawer-task-status ${esc(t.status)}">${esc(STATUS_LABELS[t.status] || t.status)}</span>
           </button>
         `).join("")
       : '<div style="font-size:12.5px;color:var(--text-muted)">Пока нет задач в работе</div>';
@@ -3697,7 +3697,16 @@
         <div class="mobile-drawer" role="dialog" aria-label="Меню навигации">
           <div class="mobile-drawer-head">
             <strong>${esc((state.profile && state.profile.name) || "Меню")}</strong>
-            <button type="button" class="btn btn-ghost btn-xs" id="btnCloseMobileDrawer">✕</button>
+            <button type="button" class="btn btn-ghost btn-sm mobile-drawer-close" id="btnCloseMobileDrawer" aria-label="Закрыть меню">✕</button>
+          </div>
+          <div class="mobile-drawer-section">
+            <div class="mobile-drawer-label">Разделы</div>
+            <div class="mobile-drawer-nav-grid">
+              <button type="button" class="btn btn-outline btn-sm ${state.route === "workspace" ? "is-active-nav" : ""}" data-nav="workspace">Обзор</button>
+              <button type="button" class="btn btn-outline btn-sm ${state.route === "sites" ? "is-active-nav" : ""}" data-nav="sites">Мои сайты</button>
+              <button type="button" class="btn btn-outline btn-sm ${state.route === "profile" ? "is-active-nav" : ""}" data-nav="profile">Профиль</button>
+              <button type="button" class="btn btn-outline btn-sm ${state.route === "settings" ? "is-active-nav" : ""}" data-nav="settings">Настройки</button>
+            </div>
           </div>
           <div class="mobile-drawer-section">
             <div class="mobile-drawer-label">Сайты</div>
@@ -3773,6 +3782,7 @@
   }
 
   function render(opts = {}) {
+    document.body.classList.toggle("mobile-drawer-open", Boolean(state.mobileMenuOpen && state.profile));
     const app = document.getElementById("app");
     const savedScroll = captureScrollState();
     if (!state.authChecked) {
