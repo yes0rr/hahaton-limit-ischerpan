@@ -208,26 +208,44 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   border-radius: 9px;
   background: var(--bg-surface);
   color: var(--text-main);
+  -webkit-text-fill-color: var(--text-main);
+  caret-color: var(--text-main);
+  opacity: 1;
   outline: none;
   transition: border-color 0.15s, box-shadow 0.15s;
+}
+.input::placeholder {
+  color: var(--text-muted);
+  -webkit-text-fill-color: var(--text-muted);
+  opacity: 1;
+}
+.input:-webkit-autofill,
+.input:-webkit-autofill:hover,
+.input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--text-main);
+  box-shadow: 0 0 0 1000px var(--bg-surface) inset;
+  transition: background-color 5000s ease-in-out 0s;
 }
 .input:focus, .textarea:focus, .select:focus {
   border-color: var(--blue);
   box-shadow: 0 0 0 3px rgba(11, 103, 245, 0.14);
 }
-.input.with-eye { padding-right: 40px; }
+.input.with-eye { padding-right: 46px; }
 .eye-btn {
   position: absolute;
-  right: 8px;
+  right: 4px;
+  z-index: 2;
   border: none;
   background: transparent;
   color: var(--text-muted);
-  width: 28px;
-  height: 28px;
+  width: 36px;
+  height: 36px;
   display: flex;
   align-items: center;
   justify-content: center;
   border-radius: 6px;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 .eye-btn:hover { background: var(--bg-hover); color: var(--text-main); }
 .textarea {
@@ -3056,8 +3074,8 @@ body.mobile-drawer-open {
   .input,
   .select,
   .textarea {
-    min-height: 42px;
-    font-size: 14px;
+    min-height: 44px;
+    font-size: 16px;
   }
   .btn:not(.builder-link-btn) {
     min-height: 40px;
@@ -3090,6 +3108,7 @@ body.mobile-drawer-open {
     gap: 12px;
   }
   .setting-row-inline {
+    grid-template-columns: 1fr;
     flex-direction: column;
     align-items: stretch;
     gap: 8px;
