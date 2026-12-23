@@ -26,13 +26,13 @@ CREATE DATABASE notamedia OWNER notamedia;
 
 ## 3. Установка драйвера для Python
 
-Основной драйвер `psycopg[binary]` (версия 3.3.10+ имеет готовые колёса под Windows для Python 3.10-3.15, компилятор не нужен):
+Основной драйвер `psycopg[binary]`:
 
 ```powershell
 pip install "psycopg[binary]"
 ```
 
-Если по какой-то причине `psycopg[binary]` не поставится, `backend/db.py` автоматически подхватит запасной драйвер на чистом Python:
+Если `psycopg[binary]` не поставится, `backend/db.py` автоматически подхватит запасной драйвер на чистом Python:
 
 ```powershell
 pip install pg8000
@@ -46,29 +46,29 @@ pip install pg8000
 DATABASE_URL=postgresql://notamedia:PASSWORD@127.0.0.1:5432/notamedia
 ```
 
-Запустите сервер как обычно:
+Запустите сервер:
 
 ```powershell
 python backend/server.py
 ```
 
-При первом старте сервер сам создаст таблицы `sites`, `tasks`, `attempts`, `audit_log`, внешние ключи, индексы и загрузит учебные задачи T1-T8.
+При первом старте сервер сам создаст все 11 таблиц (`sites`, `tasks`, `attempts`, `users`, `sessions`, `audit_log`, `site_audit_log`, `constructor_drafts`, `archived_sites`, `task_questions`, `attempt_files`), внешние ключи, индексы и загрузит учебные задачи T1-T8.
 
 ## 5. Перенос существующих данных из SQLite
 
-Если в `data/app.db` уже есть карточки, попытки и журнал, их можно перенести в PostgreSQL с сохранением всех `id`:
+Если в `data/app.db` уже есть данные, их можно перенести в PostgreSQL с сохранением `id`:
 
 ```powershell
 python scripts/migrate_sqlite_to_pg.py
 ```
 
-Если сервер уже успел запустить и заполнить PostgreSQL базовыми задачами, добавьте флаг `--truncate` (он очистит таблицы в PostgreSQL перед переносом):
+Если сервер уже успел заполнить PostgreSQL базовыми задачами, добавьте флаг `--truncate` (он очистит таблицы в PostgreSQL перед переносом):
 
 ```powershell
 python scripts/migrate_sqlite_to_pg.py --truncate
 ```
 
-Можно также указать пути вручную:
+Можно указать пути вручную:
 
 ```powershell
 python scripts/migrate_sqlite_to_pg.py --sqlite data/app.db --pg postgresql://notamedia:PASSWORD@127.0.0.1:5432/notamedia --truncate
@@ -76,4 +76,4 @@ python scripts/migrate_sqlite_to_pg.py --sqlite data/app.db --pg postgresql://no
 
 ## 6. Как вернуть SQLite
 
-Просто удалите или закомментируйте строку `DATABASE_URL=...` в файле `.env` и перезапустите сервер. Он снова начнёт читать и писать в `data/app.db`.
+Удалите или закомментируйте строку `DATABASE_URL=...` в файле `.env` и перезапустите сервер. Он снова начнёт работать с `data/app.db`.
