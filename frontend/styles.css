@@ -70,6 +70,9 @@ html, body {
   margin: 0;
   padding: 0;
   height: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+  overscroll-behavior-x: none;
   font-family: var(--font);
   font-size: 14px;
   line-height: 1.45;
@@ -3856,5 +3859,279 @@ body.mobile-drawer-open {
     padding: 16px 14px max(16px, env(safe-area-inset-bottom));
     display: flex;
     flex-direction: column;
+  }
+}
+
+
+/* ===== TASK CARD LIST EDITOR & JOURNAL SNAPSHOTS ===== */
+.card-list-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.card-list-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.card-list-row .input {
+  flex: 1;
+  min-width: 0;
+}
+.card-list-del {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.card-list-del:hover {
+  color: var(--red);
+  border-color: var(--red);
+  background: var(--bg-danger);
+}
+.card-validation-err {
+  font-size: 12.5px;
+  color: var(--red);
+  background: var(--bg-danger);
+  border: 1px solid rgba(220, 38, 38, 0.25);
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+.audit-summary-box {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+.audit-summary-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.audit-card-details {
+  margin-top: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+.audit-card-details > summary {
+  cursor: pointer;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--blue-text);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  user-select: none;
+}
+.audit-card-details > summary::-webkit-details-marker { display: none; }
+.audit-card-details > summary::before {
+  content: "▸";
+  font-size: 11px;
+  transition: transform 0.15s;
+}
+.audit-card-details[open] > summary::before {
+  transform: rotate(90deg);
+}
+.audit-card-body {
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.audit-card-body ul {
+  margin: 2px 0 0 18px;
+  padding: 0;
+}
+
+/* Composer textarea (desktop + mobile) */
+.composer-bar textarea {
+  flex: 1;
+  border: none;
+  background: transparent;
+  outline: none;
+  font-size: 13.5px;
+  line-height: 1.35;
+  min-width: 0;
+  resize: none;
+  max-height: 110px;
+  overflow-y: auto;
+  padding: 5px 0;
+  margin: 0;
+  font-family: inherit;
+  color: inherit;
+}
+
+/* Settings save bar (desktop keeps current inline layout, disabled button clearly muted) */
+.settings-save-bar .btn:disabled {
+  opacity: 0.48;
+  filter: grayscale(0.35);
+  cursor: not-allowed;
+}
+
+/* ===== MOBILE POLISH: STICKY SETTINGS, COMPACT COMPOSER, NO HORIZONTAL PAN/ZOOM ===== */
+@media (max-width: 768px) {
+  html, body, #app, .app-root {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
+    touch-action: pan-y;
+  }
+  .col-head-actions,
+  .composer-tools,
+  .preview-controls,
+  .diff-pre,
+  pre {
+    touch-action: pan-x pan-y;
+  }
+  .desk-only {
+    display: none !important;
+  }
+
+  /* Slimmer mobile topbar and chat header to maximize scroll area */
+  .mob-topbar {
+    min-height: 46px !important;
+    padding: 5px 10px !important;
+  }
+  .shell.shell-mobile-ready .chat-col .col-head {
+    min-height: 40px !important;
+    padding: 6px 10px !important;
+    gap: 5px !important;
+  }
+  .shell.shell-mobile-ready .chat-col .col-head-sub {
+    display: none !important;
+  }
+  .shell.shell-mobile-ready .chat-col .col-head-actions .btn {
+    min-height: 30px;
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+
+  /* Slimmer bottom nav + hide while keyboard is open */
+  .mob-bottom-nav {
+    padding: 4px 6px max(4px, env(safe-area-inset-bottom)) !important;
+  }
+  .mob-nav-item {
+    min-height: 44px !important;
+    font-size: 11px !important;
+    gap: 2px !important;
+  }
+  body.mob-kbd-open .mob-bottom-nav {
+    display: none !important;
+  }
+
+  /* Compact, non-overflowing mobile composer */
+  .shell.shell-mobile-ready .composer-wrap {
+    padding: 6px 8px 6px !important;
+  }
+  .shell.shell-mobile-ready .composer-tools {
+    display: flex;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    align-items: center;
+    gap: 5px;
+    margin-bottom: 5px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .shell.shell-mobile-ready .composer-tools::-webkit-scrollbar {
+    display: none;
+  }
+  .shell.shell-mobile-ready .composer-tools .btn {
+    height: 30px;
+    min-height: 30px;
+    padding: 0 9px;
+    font-size: 12px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .shell.shell-mobile-ready .composer-mode-badge {
+    display: none !important;
+  }
+  .shell.shell-mobile-ready .composer-clip {
+    display: none !important;
+  }
+  .shell.shell-mobile-ready .composer-bar {
+    min-height: 42px;
+    padding: 4px 6px 4px 10px;
+    gap: 6px;
+    align-items: flex-end;
+  }
+  .shell.shell-mobile-ready .composer-bar textarea {
+    font-size: 16px;
+    line-height: 1.3;
+    min-height: 32px;
+    max-height: 92px;
+    padding: 6px 0;
+  }
+  .shell.shell-mobile-ready .composer-bar .send-btn,
+  .shell.shell-mobile-ready .composer-bar .voice-mic-btn {
+    width: 34px;
+    height: 34px;
+    min-width: 34px;
+    min-height: 34px;
+  }
+
+  /* Sticky save bar on Settings and Profile pages */
+  .shell.shell-mobile-ready .page-main.page-main-has-sticky-bar {
+    padding: 14px 14px 0 !important;
+  }
+  .shell.shell-mobile-ready .page-main-has-sticky-bar .settings-wrap {
+    padding-bottom: 0;
+  }
+  .shell.shell-mobile-ready .settings-save-bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 30;
+    display: flex;
+    flex-direction: row !important;
+    align-items: center;
+    gap: 8px;
+    margin: 12px -14px 0;
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+    background: var(--bg-surface);
+    border-top: 1px solid var(--border);
+    box-shadow: 0 -4px 14px rgba(15, 23, 42, 0.08);
+  }
+  .shell.shell-mobile-ready .settings-save-bar .btn {
+    min-height: 44px;
+    justify-content: center;
+    width: auto;
+  }
+  .shell.shell-mobile-ready .settings-save-bar #btnCancelSettings {
+    flex: 0 0 auto;
+    padding: 0 14px;
+  }
+  .shell.shell-mobile-ready .settings-save-bar #btnSaveSettings {
+    flex: 1 1 auto;
+  }
+  .card-list-del {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
   }
 }

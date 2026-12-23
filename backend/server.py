@@ -244,6 +244,20 @@ class _HttpError(Exception):
         self.extra = extra or {}
 
 
+
+def _card_snapshot(task: dict) -> dict:
+    return {
+        "title": str(task.get("title") or ""),
+        "page": str(task.get("page") or ""),
+        "change": str(task.get("change") or ""),
+        "expected_result": str(task.get("expected_result") or ""),
+        "acceptance_checks": [str(x).strip() for x in (task.get("acceptance_checks") or []) if str(x).strip()],
+        "open_questions": [str(x).strip() for x in (task.get("unresolved_critical_questions") or []) if str(x).strip()],
+        "human_confirmed": bool(task.get("human_confirmed")),
+        "status": str(task.get("status") or ""),
+        "source_message": str(task.get("source_message") or ""),
+    }
+
 def _ensure_transition(current_status: str, target_status: str) -> None:
     if target_status not in VALID_TASK_STATUSES:
         raise _HttpError(f"Недопустимый статус задачи: «{target_status}».", 400)
@@ -1069,7 +1083,10 @@ class AppHandler(BaseHTTPRequestHandler):
                         val = body[list_field]
                         if not isinstance(val, list):
                             return self._send_json({"error": f"Поле {list_field} должно быть списком."}, 400)
-                        clean_payload[list_field] = [str(x)[:1000] for x in val]
+                        cleaned_list = [str(x).strip()[:1000] for x in val if str(x).strip()]
+                        if list_field == "acceptance_checks" and not cleaned_list and clean_payload.get("status") != "declined":
+                            return self._send_json({"error": "Добавьте хотя бы один критерий приёмки."}, 400)
+                        clean_payload[list_field] = cleaned_list
 
                 for bool_field in ("in_chat", "human_confirmed"):
                     if bool_field in body:
@@ -1087,12 +1104,14 @@ class AppHandler(BaseHTTPRequestHandler):
 
                 actor = self._actor_label(user) if user else "Человек"
                 uid = user["id"] if user else None
+                snap = _card_snapshot(updated)
                 if clean_payload.get("status") == "declined" and was_status != "declined":
                     add_audit(
                         task_id,
                         "task_declined",
                         actor,
                         "Задача отклонена как выходящая за рамки / небезопасная.",
+                        details={"card_snapshot": snap},
                         user_id=uid,
                     )
                 elif clean_payload.get("human_confirmed") and not was_confirmed:
@@ -1101,10 +1120,18 @@ class AppHandler(BaseHTTPRequestHandler):
                         "task_confirmed",
                         actor,
                         "Человек проверил и подтвердил карточку задачи.",
+                        details={"card_snapshot": snap},
                         user_id=uid,
                     )
                 elif not only_in_chat:
-                    add_audit(task_id, "card_updated", actor, "Карточка задачи обновлена.", user_id=uid)
+                    add_audit(
+                        task_id,
+                        "card_updated",
+                        actor,
+                        "Карточка задачи сохранена.",
+                        details={"card_snapshot": snap},
+                        user_id=uid,
+                    )
 
                 updated = get_task_detail(task_id)
                 updated["gate"] = evaluate_handover_gate(updated)
@@ -1641,7 +1668,14 @@ class AppHandler(BaseHTTPRequestHandler):
                         msg = f"Агент-уточнитель нашёл {unresolved_n} критических вопросов, передача агенту заблокирована."
                     else:
                         msg = "Агент-уточнитель заполнил черновик карточки. Требуется подтверждение человека."
-                    add_audit(task_id, "clarified", "Агент-уточнитель", msg)
+                    updated = get_task_detail(task_id)
+                    add_audit(
+                        task_id,
+                        "clarified",
+                        "Агент-уточнитель",
+                        msg,
+                        details={"card_snapshot": _card_snapshot(updated)} if updated else None,
+                    )
                     updated = get_task_detail(task_id)
                     updated["gate"] = evaluate_handover_gate(updated)
                     return self._send_json(updated)

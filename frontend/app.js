@@ -270,12 +270,15 @@
       try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch {}
     }
     if (Object.keys(dbSettings).length) {
-      if (dbSettings.theme === "light" || dbSettings.theme === "dark") {
+      if (dbSettings.theme === "light" || dbSettings.theme === "dark" || dbSettings.theme === "system") {
+        state.settings.theme = dbSettings.theme;
         applyTheme(dbSettings.theme);
+        try { localStorage.setItem("nm_theme_v1", dbSettings.theme); } catch {}
       }
       if (dbSettings.previewTab === "before" || dbSettings.previewTab === "after") {
         state.previewTab = dbSettings.previewTab;
       }
+      saveJson(localStorage, STORAGE_SETTINGS, state.settings);
     }
   }
 
@@ -365,6 +368,119 @@
     }
   }
 
+  function isSettingsDirty() {
+    if (!(state.route === "settings" || state.route === "profile") || !state.settingsDraft) return false;
+    const d = state.settingsDraft;
+    const p = state.profile || {};
+    const s = state.settings || defaultSettings();
+    if (state.route === "profile") {
+      if (String(d.name || "").trim() !== String(p.name || "").trim()) return true;
+      if (String(d.avatar || "") !== String(p.avatar || "")) return true;
+      return false;
+    }
+    if (String(d.theme || "light") !== String(s.theme || "light")) return true;
+    if (String(d.previewWidth || "375") !== String(s.previewWidth || "375")) return true;
+    if (String(d.previewTab || "after") !== String(s.previewTab || "after")) return true;
+    if (Boolean(d.notifyAgentReady) !== Boolean(s.notifyAgentReady)) return true;
+    if (Boolean(d.notifyPendingTasks) !== Boolean(s.notifyPendingTasks)) return true;
+    return false;
+  }
+
+  function syncSettingsSaveBar() {
+    const dirty = isSettingsDirty();
+    const btnSave = document.getElementById("btnSaveSettings");
+    const btnCancel = document.getElementById("btnCancelSettings");
+    if (btnSave) btnSave.disabled = !dirty || state.busy;
+    if (btnCancel) btnCancel.disabled = !dirty || state.busy;
+    const bar = document.querySelector(".settings-save-bar");
+    if (bar) bar.classList.toggle("is-dirty", dirty);
+  }
+
+  async function saveSettingsDraft() {
+    if (!state.settingsDraft) return false;
+    const d = state.settingsDraft;
+    const nextSettings = {
+      language: "ru",
+      theme: d.theme || "light",
+      previewWidth: d.previewWidth || "375",
+      previewTab: d.previewTab || "after",
+      notifyAgentReady: Boolean(d.notifyAgentReady),
+      notifyPendingTasks: Boolean(d.notifyPendingTasks),
+      onboarded: Boolean(state.onboarded),
+    };
+    try {
+      const res = await api("/api/me", {
+        method: "PATCH",
+        body: JSON.stringify({
+          name: String(d.name || "").trim(),
+          avatar_data: d.avatar || "",
+          settings: nextSettings,
+        }),
+      });
+      if (res && res.user) {
+        setProfileFromUser(res.user);
+      }
+      if (state.profile) {
+        saveAvatarPref(state.profile.id, state.profile.avatar || "");
+      }
+      state.settings = nextSettings;
+      state.previewWidth = state.settings.previewWidth;
+      state.previewTab = state.settings.previewTab;
+      saveJson(localStorage, STORAGE_SETTINGS, state.settings);
+      try { localStorage.setItem("nm_theme_v1", state.settings.theme); } catch {}
+      applyTheme(state.settings.theme);
+      state.settingsDraft = null;
+      toast("Настройки сохранены в базе данных", "success");
+      return true;
+    } catch (e) {
+      toast(e.message || "Не удалось сохранить настройки", "error");
+      return false;
+    }
+  }
+
+  function guardUnsavedSettings(onProceed) {
+    if (!isSettingsDirty()) {
+      onProceed();
+      return;
+    }
+    openModal({
+      title: "Несохранённые изменения",
+      bodyHtml: '<p style="margin:0;color:var(--text-secondary)">Есть несохранённые изменения. Выйти без сохранения?</p>',
+      footHtml: `
+        <button type="button" class="btn btn-outline btn-sm" id="unsavedStayBtn">Остаться</button>
+        <button type="button" class="btn btn-danger-outline btn-sm" id="unsavedLeaveBtn">Выйти</button>
+        <button type="button" class="btn btn-green btn-sm" id="unsavedSaveBtn">Сохранить</button>
+      `,
+      onMount: () => {
+        const stayBtn = document.getElementById("unsavedStayBtn");
+        const leaveBtn = document.getElementById("unsavedLeaveBtn");
+        const saveBtn = document.getElementById("unsavedSaveBtn");
+        if (stayBtn) stayBtn.onclick = closeModal;
+        if (leaveBtn) {
+          leaveBtn.onclick = () => {
+            state.settingsDraft = null;
+            applyTheme(state.settings.theme);
+            closeModal();
+            onProceed();
+          };
+        }
+        if (saveBtn) {
+          saveBtn.onclick = async () => {
+            saveBtn.disabled = true;
+            const ok = await saveSettingsDraft();
+            if (ok) {
+              closeModal();
+              onProceed();
+            } else {
+              saveBtn.disabled = false;
+            }
+          };
+        }
+        if (stayBtn) stayBtn.focus();
+      },
+    });
+  }
+
   function applyHashRoute(opts = {}) {
     const h = parseHashRoute();
     if (!state.profile) {
@@ -373,6 +489,17 @@
       state.authTab = target;
       if (h !== target) setHashRoute(target, true);
       if (opts.renderNow && changed) render();
+      return;
+    }
+    const targetRoute = APP_ROUTES.has(h) ? h : "workspace";
+    if (opts.fromHashChange && targetRoute !== state.route && isSettingsDirty()) {
+      const prevRoute = state.route;
+      setHashRoute(prevRoute, true);
+      guardUnsavedSettings(() => {
+        state.route = targetRoute;
+        setHashRoute(targetRoute, true);
+        render();
+      });
       return;
     }
     if (APP_ROUTES.has(h)) {
@@ -394,20 +521,41 @@
       return;
     }
     if (APP_ROUTES.has(target)) {
-      state.profileMenuOpen = false;
-      state.mobileMenuOpen = false;
-      state.mobilePreviewOpen = false;
-      if (state.route !== target) state.settingsDraft = null;
-      state.route = target;
-      setHashRoute(target, Boolean(opts.replace));
-      render();
+      const doNav = () => {
+        state.profileMenuOpen = false;
+        state.mobileMenuOpen = false;
+        state.mobilePreviewOpen = false;
+        if (state.route !== target) state.settingsDraft = null;
+        state.route = target;
+        setHashRoute(target, Boolean(opts.replace));
+        render();
+      };
+      if (state.route !== target && isSettingsDirty()) {
+        guardUnsavedSettings(doNav);
+      } else {
+        doNav();
+      }
     }
   }
 
   window.addEventListener("hashchange", () => {
     if (!state.authChecked) return;
-    applyHashRoute({ renderNow: true });
+    applyHashRoute({ renderNow: true, fromHashChange: true });
   });
+  window.addEventListener("beforeunload", (e) => {
+    if (isSettingsDirty()) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+  document.addEventListener("gesturestart", (e) => { e.preventDefault(); }, { passive: false });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", () => {
+      const isMob = window.innerWidth <= 768;
+      const kbd = isMob && window.visualViewport.height < window.innerHeight * 0.78;
+      document.body.classList.toggle("mob-kbd-open", kbd);
+    });
+  }
   state.previewTab = state.settings.previewTab || "after";
 
   // ===== THEME =====
@@ -416,9 +564,20 @@
     if (resolved === "system") {
       resolved = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
     }
+    if (resolved !== "dark" && resolved !== "light") resolved = "light";
     document.documentElement.setAttribute("data-theme", resolved);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", resolved === "dark" ? "#0b1120" : "#f4f7ff");
   }
   applyTheme(state.settings.theme);
+  if (window.matchMedia) {
+    const mqDark = window.matchMedia("(prefers-color-scheme: dark)");
+    const onSysTheme = () => {
+      const activeTheme = (state.settingsDraft && state.settingsDraft.theme) || state.settings.theme;
+      if (activeTheme === "system") applyTheme("system");
+    };
+    if (typeof mqDark.addEventListener === "function") mqDark.addEventListener("change", onSysTheme);
+  }
 
   // ===== TOASTS =====
   function toast(msg, kind = "info") {
@@ -1523,16 +1682,46 @@
     if (Number.isNaN(d.getTime())) return String(isoStr);
     const dd = String(d.getDate()).padStart(2, "0");
     const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const yyyy = d.getFullYear();
     const hh = String(d.getHours()).padStart(2, "0");
     const mi = String(d.getMinutes()).padStart(2, "0");
-    return dd + "." + mm + " " + hh + ":" + mi;
+    return dd + "." + mm + "." + yyyy + " " + hh + ":" + mi;
   }
 
-  function renderAuditRows(logs, showTaskTitle) {
+  function renderCardSnapshotHtml(snap) {
+    if (!snap) return "";
+    const checks = Array.isArray(snap.acceptance_checks) ? snap.acceptance_checks.filter((x) => String(x || "").trim()) : [];
+    const openQs = Array.isArray(snap.open_questions)
+      ? snap.open_questions.filter((x) => String(x || "").trim())
+      : (Array.isArray(snap.unresolved_critical_questions) ? snap.unresolved_critical_questions.filter((x) => String(x || "").trim()) : []);
+    return `
+      <div class="audit-card-body">
+        <div><b>Название:</b> ${esc(snap.title || "Не указано")}</div>
+        <div><b>Страница:</b> ${esc(snap.page || "Не указана")}</div>
+        <div><b>Что изменить:</b> ${esc(snap.change || "Не указано")}</div>
+        <div><b>Ожидаемый результат:</b> ${esc(snap.expected_result || "Не указан")}</div>
+        <div>
+          <b>Критерии приёмки (${checks.length}):</b>
+          ${checks.length ? `<ul>${checks.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>` : ' <span style="color:var(--text-muted)">нет</span>'}
+        </div>
+        <div>
+          <b>Открытые вопросы (${openQs.length}):</b>
+          ${openQs.length ? `<ul>${openQs.map((q) => `<li>${esc(q)}</li>`).join("")}</ul>` : ' <span style="color:var(--text-muted)">нет</span>'}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderAuditRows(logs, showTaskTitle, fallbackTask = null) {
     if (!logs || !logs.length) {
       return '<div style="color:var(--text-muted)">Пока нет записей в журнале.</div>';
     }
-    return logs.map((l) => `
+    const cardEventTypes = new Set(["card_updated", "task_confirmed", "clarified"]);
+    return logs.map((l) => {
+      const snap = (l.details && l.details.card_snapshot)
+        ? l.details.card_snapshot
+        : (cardEventTypes.has(l.event_type) && fallbackTask && fallbackTask.title ? fallbackTask : null);
+      return `
       <div class="audit-item">
         <div class="audit-top">
           <span>
@@ -1543,8 +1732,15 @@
           <span style="color:var(--text-muted)">${esc(formatAuditTime(l.created_at))}</span>
         </div>
         <div class="audit-msg">${esc(l.message || "")}</div>
+        ${snap ? `
+          <details class="audit-card-details">
+            <summary>Развернуть карточку</summary>
+            ${renderCardSnapshotHtml(snap)}
+          </details>
+        ` : ""}
       </div>
-    `).join("");
+    `;
+    }).join("");
   }
 
   async function openAuditModal(task, forceSiteWide = false) {
@@ -1575,10 +1771,23 @@
     }
 
     const logs = Array.isArray(task.audit_log) ? task.audit_log.slice().reverse() : [];
+    const summaryHtml = `
+      <div class="audit-summary-box">
+        <div class="audit-summary-meta">
+          <b>Исходное сообщение</b>
+          <span>${esc(formatAuditTime(task.created_at))}</span>
+        </div>
+        <div>${esc(task.source_message || "")}</div>
+        <details class="audit-card-details">
+          <summary>Текущая карточка задачи</summary>
+          ${renderCardSnapshotHtml(task)}
+        </details>
+      </div>
+    `;
     openModal({
       title: "Журнал событий: " + (task.title || task.source_message_id || ("Задача #" + task.id)),
       wide: true,
-      bodyHtml: renderAuditRows(logs, false),
+      bodyHtml: summaryHtml + renderAuditRows(logs, false, task),
       footHtml: '<button type="button" class="btn btn-outline btn-sm" id="btnAllSiteAudit">Весь журнал сайта</button><button type="button" class="btn btn-blue btn-sm" id="closeAuditBtn">Закрыть</button>',
       onMount: () => {
         document.getElementById("closeAuditBtn").onclick = closeModal;
@@ -2799,33 +3008,158 @@
     });
   }
 
-  async function handleSaveCardEditor(task, formEl) {
-    const title = formEl.querySelector('[name="title"]').value.trim();
-    const page = formEl.querySelector('[name="page"]').value.trim();
-    const change = formEl.querySelector('[name="change"]').value.trim();
-    const expected = formEl.querySelector('[name="expected_result"]').value.trim();
-    const checksRaw = formEl.querySelector('[name="acceptance_checks"]').value;
-    const checks = checksRaw.split("\n").map((x) => x.trim()).filter(Boolean);
-    const filesRaw = formEl.querySelector('[name="files"]').value;
-    const files = filesRaw.split(",").map((x) => x.trim()).filter(Boolean);
-    const humanConfirmed = formEl.querySelector('[name="human_confirmed"]').checked;
+  function renderCardListRowsHtml(items, attrName, placeholder) {
+    const list = (Array.isArray(items) && items.length) ? items : [""];
+    return list.map((item) => `
+      <div class="card-list-row">
+        <input type="text" class="input" ${attrName}="1" value="${esc(item)}" placeholder="${esc(placeholder)}" />
+        <button type="button" class="card-list-del" data-list-del="1" title="Удалить" aria-label="Удалить">×</button>
+      </div>
+    `).join("");
+  }
 
-    await withBusy("Сохраняю карточку...", async () => {
-      await api(`/api/tasks/${task.id}`, {
-        method: "PUT",
-        body: JSON.stringify({
-          title,
-          page,
-          change,
-          expected_result: expected,
-          acceptance_checks: checks,
-          files,
-          human_confirmed: humanConfirmed,
-        }),
+  function renderCardEditorHtml(task, formId = "cardEditForm", showCancel = true) {
+    const checks = Array.isArray(task.acceptance_checks) ? task.acceptance_checks : [];
+    const openQs = Array.isArray(task.unresolved_critical_questions) ? task.unresolved_critical_questions : [];
+    return `
+      <form id="${esc(formId)}" style="display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--border);padding-top:10px">
+        <div class="card-fields-grid">
+          <div class="field" style="margin:0"><label>Название</label><input class="input" name="title" value="${esc(task.title)}" placeholder="Короткое название задачи" /></div>
+          <div class="field" style="margin:0"><label>Страница</label><input class="input" name="page" value="${esc(task.page)}" placeholder="Например, index.html" /></div>
+        </div>
+        <div class="field" style="margin:0"><label>Что изменить</label><textarea class="textarea" rows="2" name="change" placeholder="Подробно опишите правку">${esc(task.change)}</textarea></div>
+        <div class="field" style="margin:0"><label>Ожидаемый результат</label><textarea class="textarea" rows="2" name="expected_result" placeholder="Как должно выглядеть после правки">${esc(task.expected_result)}</textarea></div>
+        <div class="field" style="margin:0">
+          <label>Критерии приёмки (минимум один)</label>
+          <div class="card-list-editor" data-criteria-list="1">
+            ${renderCardListRowsHtml(checks, "data-criteria-input", "Например, кнопка стала зелёной и открывает форму")}
+          </div>
+          <button type="button" class="btn btn-outline btn-xs" data-add-criteria="1" style="margin-top:6px;align-self:flex-start">+ Добавить критерий</button>
+        </div>
+        <div class="field" style="margin:0">
+          <label>Открытые вопросы</label>
+          <div class="card-list-editor" data-openq-list="1">
+            ${openQs.length ? renderCardListRowsHtml(openQs, "data-openq-input", "Уточняющий вопрос") : ""}
+          </div>
+          <button type="button" class="btn btn-outline btn-xs" data-add-openq="1" style="margin-top:6px;align-self:flex-start">+ Добавить вопрос</button>
+        </div>
+        <div class="card-validation-err hidden" data-card-err="1" role="alert"></div>
+        <label class="check-row" style="margin:2px 0"><input type="checkbox" name="human_confirmed" ${task.human_confirmed ? "checked" : ""} /><span>Подтверждаю карточку задачи</span></label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="submit" class="btn btn-green btn-sm">Сохранить карточку</button>
+          ${showCancel ? '<button type="button" class="btn btn-outline btn-sm" id="cancelCardEdit">Отмена</button>' : ""}
+        </div>
+      </form>
+    `;
+  }
+
+  function bindCardEditorForm(formEl, task, onSaved) {
+    if (!formEl) return;
+    const errBox = formEl.querySelector("[data-card-err]");
+    const clearErr = () => {
+      if (errBox) { errBox.textContent = ""; errBox.classList.add("hidden"); }
+    };
+    const showErr = (msg) => {
+      if (errBox) { errBox.textContent = msg; errBox.classList.remove("hidden"); }
+    };
+    const bindDelButtons = (container) => {
+      if (!container) return;
+      container.querySelectorAll("[data-list-del]").forEach((btn) => {
+        btn.onclick = () => {
+          const row = btn.closest(".card-list-row");
+          if (row) row.remove();
+          clearErr();
+        };
       });
-      state.showCardEditorMap[task.id] = false;
-      await loadServerState(state.activeSiteId, task.id);
-      toast("Карточка задачи обновлена", "success");
+      container.querySelectorAll("input").forEach((inp) => {
+        inp.oninput = clearErr;
+      });
+    };
+    const appendRow = (container, attrName, placeholder) => {
+      if (!container) return;
+      const row = document.createElement("div");
+      row.className = "card-list-row";
+      row.innerHTML = `<input type="text" class="input" ${attrName}="1" value="" placeholder="${esc(placeholder)}" /><button type="button" class="card-list-del" data-list-del="1" title="Удалить" aria-label="Удалить">×</button>`;
+      container.appendChild(row);
+      bindDelButtons(container);
+      const inp = row.querySelector("input");
+      if (inp) inp.focus();
+    };
+
+    const critList = formEl.querySelector("[data-criteria-list]");
+    const qList = formEl.querySelector("[data-openq-list]");
+    bindDelButtons(critList);
+    bindDelButtons(qList);
+
+    const addCritBtn = formEl.querySelector("[data-add-criteria]");
+    if (addCritBtn) addCritBtn.onclick = () => appendRow(critList, "data-criteria-input", "Критерий приёмки");
+    const addQBtn = formEl.querySelector("[data-add-openq]");
+    if (addQBtn) addQBtn.onclick = () => appendRow(qList, "data-openq-input", "Уточняющий вопрос");
+
+    formEl.onsubmit = async (e) => {
+      e.preventDefault();
+      clearErr();
+      const title = formEl.querySelector('[name="title"]').value.trim();
+      const page = formEl.querySelector('[name="page"]').value.trim();
+      const change = formEl.querySelector('[name="change"]').value.trim();
+      const expected = formEl.querySelector('[name="expected_result"]').value.trim();
+      const checks = Array.from(formEl.querySelectorAll("[data-criteria-input]"))
+        .map((el) => el.value.trim())
+        .filter(Boolean);
+      const openQs = Array.from(formEl.querySelectorAll("[data-openq-input]"))
+        .map((el) => el.value.trim())
+        .filter(Boolean);
+      const humanConfirmed = formEl.querySelector('[name="human_confirmed"]').checked;
+
+      if (!checks.length) {
+        showErr("Добавьте хотя бы один критерий приёмки.");
+        const firstInp = formEl.querySelector("[data-criteria-input]");
+        if (firstInp) firstInp.focus();
+        return;
+      }
+
+      await withBusy("Сохраняю карточку...", async () => {
+        await api(`/api/tasks/${task.id}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            title,
+            page,
+            change,
+            expected_result: expected,
+            acceptance_checks: checks,
+            unresolved_critical_questions: openQs,
+            human_confirmed: humanConfirmed,
+          }),
+        });
+        state.showCardEditorMap[task.id] = false;
+        await loadServerState(state.activeSiteId, task.id);
+        toast("Карточка задачи сохранена", "success");
+        if (onSaved) onSaved();
+      });
+    };
+  }
+
+  function openTaskCardModal(task) {
+    if (!task) {
+      toast("Сначала выберите задачу в чате", "info");
+      return;
+    }
+    openModal({
+      title: "Карточка задачи" + (task.source_message_id ? " · " + task.source_message_id : ""),
+      wide: true,
+      bodyHtml: `
+        <div style="font-size:12.5px;color:var(--text-muted);margin-bottom:8px">
+          <b>Исходное сообщение:</b> ${esc(task.source_message || "")}
+        </div>
+        ${renderCardEditorHtml(task, "modalCardEditForm", false)}
+      `,
+      footHtml: '<button type="button" class="btn btn-outline btn-sm" id="closeTaskCardModalBtn">Закрыть</button>',
+      onMount: () => {
+        const closeBtn = document.getElementById("closeTaskCardModalBtn");
+        if (closeBtn) closeBtn.onclick = closeModal;
+        const formEl = document.getElementById("modalCardEditForm");
+        bindCardEditorForm(formEl, task, () => closeModal());
+      },
     });
   }
 
@@ -2953,7 +3287,7 @@
     if (!state.profileMenuOpen) return "";
     return `
       <div class="profile-menu ${fromRail ? "from-rail" : ""}">
-        <button type="button" class="menu-item" data-nav="workspace">${ICONS.home}<span>Обзор</span></button>
+        <button type="button" class="menu-item desk-only" data-nav="workspace">${ICONS.home}<span>Обзор</span></button>
         <button type="button" class="menu-item" data-nav="sites">${ICONS.layers}<span>Мои сайты</span></button>
         <button type="button" class="menu-item" data-nav="profile">${ICONS.user}<span>Профиль</span></button>
         <button type="button" class="menu-item" data-nav="settings">${ICONS.settings}<span>Настройки</span></button>
@@ -3305,23 +3639,7 @@
       `;
       }).join("");
 
-      const cardEditorHtml = editOpen ? `
-        <form id="cardEditForm" style="display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--border);padding-top:10px">
-          <div class="card-fields-grid">
-            <div class="field" style="margin:0"><label>Название</label><input class="input" name="title" value="${esc(task.title)}" /></div>
-            <div class="field" style="margin:0"><label>Страница</label><input class="input" name="page" value="${esc(task.page)}" /></div>
-          </div>
-          <div class="field" style="margin:0"><label>Файлы (через запятую)</label><input class="input" name="files" value="${esc((task.files || []).join(", "))}" /></div>
-          <div class="field" style="margin:0"><label>Что изменить</label><textarea class="textarea" rows="2" name="change">${esc(task.change)}</textarea></div>
-          <div class="field" style="margin:0"><label>Ожидаемый результат</label><textarea class="textarea" rows="2" name="expected_result">${esc(task.expected_result)}</textarea></div>
-          <div class="field" style="margin:0"><label>Критерии приёмки (по строке)</label><textarea class="textarea" rows="2" name="acceptance_checks">${esc((task.acceptance_checks || []).join("\n"))}</textarea></div>
-          <label class="check-row" style="margin:2px 0"><input type="checkbox" name="human_confirmed" ${task.human_confirmed ? "checked" : ""} /><span>Подтверждаю карточку задачи</span></label>
-          <div style="display:flex;gap:8px">
-            <button type="submit" class="btn btn-green btn-sm">Сохранить карточку</button>
-            <button type="button" class="btn btn-outline btn-sm" id="cancelCardEdit">Отмена</button>
-          </div>
-        </form>
-      ` : "";
+      const cardEditorHtml = editOpen ? renderCardEditorHtml(task, "cardEditForm", true) : "";
 
       const canQuickRun = unresolved.length === 0 && !hasOutOfScope && Boolean(task.title && task.change && task.expected_result);
 
@@ -3349,8 +3667,9 @@
               ` : (task.title ? `
                 <div style="font-size:13px">
                   <div><b>Карточка:</b> ${esc(task.title)}</div>
+                  ${task.page ? `<div style="color:var(--text-muted);font-size:12px;margin-top:2px">Страница: ${esc(task.page)}</div>` : ""}
                   ${task.change ? `<div style="color:var(--text-secondary);margin-top:3px">${esc(task.change)}</div>` : ""}
-                  ${(task.files && task.files.length) ? `<div style="color:var(--text-muted);font-size:12px;margin-top:4px">Файлы: ${esc(task.files.join(", "))}</div>` : ""}
+                  ${(task.acceptance_checks && task.acceptance_checks.length) ? `<div style="color:var(--text-muted);font-size:12px;margin-top:4px">Критерии приёмки: ${task.acceptance_checks.length}</div>` : ""}
                 </div>
               ` : `
                 <div style="color:var(--text-secondary);font-size:13px">Нажмите «Уточнить агентом», чтобы разобрать сообщение в карточку задачи.</div>
@@ -3573,6 +3892,7 @@
             <div class="col-head-actions">
               ${site.repository ? '<button type="button" class="btn btn-outline btn-xs" id="btnSyncRepository">Обновить из Git</button>' : ""}
               ${site.repository ? '<button type="button" class="btn btn-outline btn-xs" id="btnPublishRepository">Выгрузить в Git</button>' : ""}
+              ${task ? `<button type="button" class="btn btn-outline btn-xs" id="btnOpenTaskCard">${ICONS.file || ICONS.list}<span>Карточка</span></button>` : ""}
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenAudit">${ICONS.list}<span>Журнал</span></button>
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenTree">${ICONS.branch}<span>Версии</span></button>
               <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobQuickReport">${ICONS.chart}<span>Отчёт</span></button>
@@ -3600,13 +3920,13 @@
             ` : ""}
             <div class="composer-tools">
               ${state.defaultAgentMode === "api" ? '<button type="button" class="btn btn-outline btn-xs" id="btnSiteSuggestions">Идеи Qwen</button>' : ""}
-              <button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры T1–T8 ${state.examplesOpen ? "▴" : "▾"}</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры<span class="desk-only"> T1-T8</span> ${state.examplesOpen ? "▴" : "▾"}</button>
               <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobPickElem">${ICONS.crosshair}<span>Элемент</span></button>
-              <span style="font-size:11.5px;color:var(--text-muted)" id="modeBadgeText">Режим: ${esc(getModeBadgeText())}</span>
+              <span class="composer-mode-badge" style="font-size:11.5px;color:var(--text-muted)" id="modeBadgeText">Режим: ${esc(getModeBadgeText())}</span>
             </div>
             <form class="composer-bar" id="composerForm">
-              <span style="color:var(--text-muted)">${ICONS.clip}</span>
-              <input id="composerInput" value="${esc(state.composerText)}" placeholder="Напишите, что изменить на сайте..." ${state.busy ? "disabled" : ""} />
+              <span class="composer-clip" style="color:var(--text-muted)">${ICONS.clip}</span>
+              <textarea id="composerInput" rows="1" placeholder="Что изменить?" ${state.busy ? "disabled" : ""}>${esc(state.composerText)}</textarea>
               ${window.NMVoice ? window.NMVoice.renderButtonHtml("btnComposerMic", "Голосовой ввод в чат") : ""}
               <button type="submit" class="send-btn" ${state.busy ? "disabled" : ""} aria-label="Отправить">${ICONS.send}</button>
             </form>
@@ -3751,7 +4071,7 @@
       <div class="shell shell-mobile-ready" data-scroll-key="shell">
         ${renderMobileTopbar(false)}
         ${renderStandardSidebar("nav")}
-        <main class="page-main" data-scroll-key="page-main-profile">
+        <main class="page-main page-main-has-sticky-bar" data-scroll-key="page-main-profile">
           <div class="page-head">
             <div>
               <div style="display:flex;align-items:center;gap:8px"><button type="button" class="btn btn-outline btn-xs mobile-menu-btn" id="btnMobileMenu" aria-label="Открыть меню">☰ Меню</button><h1>Профиль</h1></div>
@@ -3803,9 +4123,9 @@
                 </div>
               </div>
             </section>
-            <div class="settings-actions">
-              <button type="button" class="btn btn-outline" id="btnCancelSettings">Отменить</button>
-              <button type="button" class="btn btn-green" id="btnSaveSettings">Сохранить профиль</button>
+            <div class="settings-actions settings-save-bar ${isSettingsDirty() ? "is-dirty" : ""}">
+              <button type="button" class="btn btn-outline" id="btnCancelSettings" ${!isSettingsDirty() || state.busy ? "disabled" : ""}>Отменить</button>
+              <button type="button" class="btn btn-green" id="btnSaveSettings" ${!isSettingsDirty() || state.busy ? "disabled" : ""}>Сохранить профиль</button>
             </div>
           </div>
         </main>
@@ -3829,7 +4149,7 @@
       <div class="shell shell-mobile-ready" data-scroll-key="shell">
         ${renderMobileTopbar(false)}
         ${renderStandardSidebar("nav")}
-        <main class="page-main" data-scroll-key="page-main-settings">
+        <main class="page-main page-main-has-sticky-bar" data-scroll-key="page-main-settings">
           <div class="page-head">
             <div>
               <div style="display:flex;align-items:center;gap:8px"><button type="button" class="btn btn-outline btn-xs mobile-menu-btn" id="btnMobileMenu" aria-label="Открыть меню">☰ Меню</button><h1>Настройки</h1></div>
@@ -3918,9 +4238,9 @@
               </div>
             </section>
 
-            <div class="settings-footer">
-              <button type="button" class="btn btn-outline" id="btnCancelSettings">Отменить</button>
-              <button type="button" class="btn btn-green" id="btnSaveSettings">Сохранить изменения</button>
+            <div class="settings-footer settings-save-bar ${isSettingsDirty() ? "is-dirty" : ""}">
+              <button type="button" class="btn btn-outline" id="btnCancelSettings" ${!isSettingsDirty() || state.busy ? "disabled" : ""}>Отменить</button>
+              <button type="button" class="btn btn-green" id="btnSaveSettings" ${!isSettingsDirty() || state.busy ? "disabled" : ""}>Сохранить изменения</button>
             </div>
           </div>
         </main>
@@ -4003,10 +4323,7 @@
               <button type="button" class="btn btn-outline btn-xs" id="mobOpenReport">${ICONS.chart}<span>Отчёт</span></button>
               <button type="button" class="btn btn-outline btn-xs" id="mobOpenApi">${ICONS.code}<span>API</span></button>
             </div>
-            <div class="mobile-drawer-user">
-              <button type="button" class="btn btn-outline btn-xs" data-nav="profile">${ICONS.user}<span>Профиль</span></button>
-              <button type="button" class="btn btn-danger-outline btn-xs" id="mobLogoutBtn">${ICONS.logout}<span>Выйти</span></button>
-            </div>
+
           </div>
         </div>
       </div>
@@ -4658,10 +4975,10 @@
     }
 
     document.querySelectorAll('[data-profile-action="switch"]').forEach((el) => {
-      el.onclick = () => { performLogout(); };
+      el.onclick = () => guardUnsavedSettings(() => { performLogout(); });
     });
     document.querySelectorAll('[data-profile-action="logout"]').forEach((el) => {
-      el.onclick = () => { performLogout(); };
+      el.onclick = () => guardUnsavedSettings(() => { performLogout(); });
     });
 
     // Navigation buttons
@@ -4837,6 +5154,8 @@
     const btnCurVer = document.getElementById("btnCurrentVersionRow");
     if (btnCurVer) btnCurVer.onclick = openVersionTreeModal;
 
+    const btnTaskCard = document.getElementById("btnOpenTaskCard");
+    if (btnTaskCard) btnTaskCard.onclick = () => openTaskCardModal(getActiveTask());
     const btnAudit = document.getElementById("btnOpenAudit");
     if (btnAudit) btnAudit.onclick = () => openAuditModal(getActiveTask());
     const btnPublish = document.getElementById("btnPublishRepository");
@@ -4858,7 +5177,33 @@
     // Composer
     const compInput = document.getElementById("composerInput");
     if (compInput) {
-      compInput.oninput = (e) => { state.composerText = e.target.value; };
+      const autoResizeComposer = () => {
+        compInput.style.height = "auto";
+        compInput.style.height = Math.min(compInput.scrollHeight, 96) + "px";
+      };
+      autoResizeComposer();
+      compInput.oninput = (e) => {
+        state.composerText = e.target.value;
+        autoResizeComposer();
+      };
+      compInput.onkeydown = (e) => {
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          const form = document.getElementById("composerForm");
+          if (form) form.requestSubmit();
+        }
+      };
+      compInput.onfocus = () => {
+        if (window.innerWidth <= 768) document.body.classList.add("mob-kbd-open");
+      };
+      compInput.onblur = () => {
+        setTimeout(() => {
+          const ae = document.activeElement;
+          if (!ae || (ae.tagName !== "INPUT" && ae.tagName !== "TEXTAREA")) {
+            document.body.classList.remove("mob-kbd-open");
+          }
+        }, 120);
+      };
     }
     const btnComposerMic = document.getElementById("btnComposerMic");
     const compInpForMic = document.getElementById("composerInput");
@@ -4904,10 +5249,7 @@
       }
       const cardForm = document.getElementById("cardEditForm");
       if (cardForm) {
-        cardForm.onsubmit = (e) => {
-          e.preventDefault();
-          handleSaveCardEditor(task, cardForm);
-        };
+        bindCardEditorForm(cardForm, task);
       }
 
       document.querySelectorAll("[data-q-input]").forEach((inp) => {
@@ -5121,9 +5463,9 @@
     if ((state.route === "settings" || state.route === "profile") && state.settingsDraft) {
       const d = state.settingsDraft;
       const setName = document.getElementById("setName");
-      if (setName) setName.oninput = (e) => { d.name = e.target.value; };
+      if (setName) setName.oninput = (e) => { d.name = e.target.value; syncSettingsSaveBar(); };
       const setEmail = document.getElementById("setEmail");
-      if (setEmail) setEmail.oninput = (e) => { d.email = e.target.value; };
+      if (setEmail) setEmail.oninput = (e) => { d.email = e.target.value; syncSettingsSaveBar(); };
       const setAvatar = document.getElementById("setAvatarFile");
       if (setAvatar) {
         setAvatar.onchange = (e) => {
@@ -5187,22 +5529,24 @@
           document.querySelectorAll("[data-theme-pick]").forEach((b) => {
             b.classList.toggle("active", b.getAttribute("data-theme-pick") === d.theme);
           });
+          syncSettingsSaveBar();
         };
       });
       const setPW = document.getElementById("setPreviewWidth");
-      if (setPW) setPW.onchange = (e) => { d.previewWidth = e.target.value; };
+      if (setPW) setPW.onchange = (e) => { d.previewWidth = e.target.value; syncSettingsSaveBar(); };
       document.querySelectorAll("[data-tab-pick]").forEach((btn) => {
         btn.onclick = () => {
           d.previewTab = btn.getAttribute("data-tab-pick");
           document.querySelectorAll("[data-tab-pick]").forEach((b) => {
             b.classList.toggle("active", b.getAttribute("data-tab-pick") === d.previewTab);
           });
+          syncSettingsSaveBar();
         };
       });
       const nReady = document.getElementById("setNotifyReady");
-      if (nReady) nReady.onchange = (e) => { d.notifyAgentReady = e.target.checked; };
+      if (nReady) nReady.onchange = (e) => { d.notifyAgentReady = e.target.checked; syncSettingsSaveBar(); };
       const nPend = document.getElementById("setNotifyPending");
-      if (nPend) nPend.onchange = (e) => { d.notifyPendingTasks = e.target.checked; };
+      if (nPend) nPend.onchange = (e) => { d.notifyPendingTasks = e.target.checked; syncSettingsSaveBar(); };
 
       const btnCancel = document.getElementById("btnCancelSettings");
       if (btnCancel) {
@@ -5216,43 +5560,17 @@
       const btnSave = document.getElementById("btnSaveSettings");
       if (btnSave) {
         btnSave.onclick = async () => {
-          const nextSettings = {
-            language: "ru",
-            theme: d.theme,
-            previewWidth: d.previewWidth,
-            previewTab: d.previewTab,
-            notifyAgentReady: Boolean(d.notifyAgentReady),
-            notifyPendingTasks: Boolean(d.notifyPendingTasks),
-            onboarded: Boolean(state.onboarded),
-          };
-          try {
-            const res = await api("/api/me", {
-              method: "PATCH",
-              body: JSON.stringify({
-                name: String(d.name || "").trim(),
-                avatar_data: d.avatar || "",
-                settings: nextSettings,
-              }),
-            });
-            if (res && res.user) {
-              setProfileFromUser(res.user);
-            }
-            if (state.profile) {
-              saveAvatarPref(state.profile.id, state.profile.avatar || "");
-            }
-            state.settings = nextSettings;
-            state.previewWidth = state.settings.previewWidth;
-            state.previewTab = state.settings.previewTab;
-            saveJson(localStorage, STORAGE_SETTINGS, state.settings);
-            applyTheme(state.settings.theme);
-            state.settingsDraft = null;
-            toast("Настройки сохранены в базе данных", "success");
+          if (!isSettingsDirty()) return;
+          btnSave.disabled = true;
+          const ok = await saveSettingsDraft();
+          if (ok) {
             render({ preserveScroll: true });
-          } catch (e) {
-            toast(e.message || "Не удалось сохранить настройки", "error");
+          } else {
+            syncSettingsSaveBar();
           }
         };
       }
+      syncSettingsSaveBar();
     }
   }
 

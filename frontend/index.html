@@ -2,9 +2,26 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#f4f7ff" />
   <title>Notamedia AI: Агент правок сайтов</title>
+  <script>
+    (function () {
+      try {
+        var raw = localStorage.getItem("nm_settings_v1");
+        var cfg = raw ? JSON.parse(raw) : null;
+        var pref = (cfg && cfg.theme) || localStorage.getItem("nm_theme_v1") || "light";
+        var resolved = pref;
+        if (resolved === "system") {
+          resolved = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        }
+        if (resolved !== "dark" && resolved !== "light") resolved = "light";
+        document.documentElement.setAttribute("data-theme", resolved);
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute("content", resolved === "dark" ? "#0b1120" : "#f4f7ff");
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
