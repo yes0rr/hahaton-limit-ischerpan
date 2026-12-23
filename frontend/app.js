@@ -3514,7 +3514,42 @@
           </div>
 
           <div class="settings-wrap">
-${extractedProfileCard}
+            <section class="settings-card">
+              <div class="settings-card-head">
+                <div class="settings-card-ico">${ICONS.user}</div>
+                <div>
+                  <h3>Профиль и вход</h3>
+                  <p>Имя, аватар и настройки сохраняются в базе данных на сервере.</p>
+                </div>
+              </div>
+              <div class="profile-grid">
+                <div class="profile-avatar-col">
+                  ${d.avatar ? `<div class="avatar lg"><img src="${esc(d.avatar)}" alt="" /></div>` : `<div class="avatar lg">${esc(initials(d.name))}</div>`}
+                  <label class="btn btn-outline btn-xs" style="cursor:pointer">
+                    Изменить фото
+                    <input type="file" id="setAvatarFile" accept="image/*" class="hidden" />
+                  </label>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:10px">
+                  <div class="field" style="margin:0">
+                    <label for="setName">Имя</label>
+                    <input id="setName" class="input" value="${esc(d.name)}" placeholder="Ваше имя" />
+                  </div>
+                  <div class="field" style="margin:0">
+                    <label for="setEmail">Электронная почта</label>
+                    <input id="setEmail" type="email" class="input" value="${esc(d.email)}" readonly />
+                  </div>
+                  <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
+                    <div style="font-size:12.5px;font-weight:700">Смена пароля</div>
+                    <div class="setting-row-inline">
+                      <input id="setCurPass" type="password" class="input" placeholder="Текущий пароль" autocomplete="current-password" />
+                      <input id="setNewPass" type="password" class="input" placeholder="Новый пароль (от 8 символов)" autocomplete="new-password" />
+                      <button type="button" class="btn btn-outline btn-sm" id="btnChangePassword">Обновить пароль</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
             <div class="settings-actions">
               <button type="button" class="btn btn-outline" id="btnCancelSettings">Отменить</button>
               <button type="button" class="btn btn-green" id="btnSaveSettings">Сохранить профиль</button>
