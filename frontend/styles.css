@@ -4222,3 +4222,37 @@ body.mobile-drawer-open {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Смена пароля в профиле: поля столбиком, ошибки внутри формы */
+.pw-change {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pw-change .field { margin: 0 0 6px; }
+.pw-change .input.is-invalid { border-color: var(--red); }
+.pw-change .field-error {
+  margin-top: 5px;
+  color: var(--red);
+  font-size: 12.5px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.pw-change .pw-msg {
+  margin: 2px 0 8px;
+  overflow-wrap: anywhere;
+}
+.pw-change .pw-success {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--green-soft, rgba(0, 152, 102, 0.1));
+  color: var(--green-text);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.pw-change #btnChangePassword { align-self: flex-start; }
+@media (max-width: 768px) {
+  .pw-change .input { font-size: 16px; min-height: 44px; }
+  .pw-change .eye-btn { min-width: 44px; min-height: 44px; }
+  .pw-change #btnChangePassword { align-self: stretch; min-height: 44px; }
+}

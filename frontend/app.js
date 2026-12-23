@@ -4061,11 +4061,16 @@
         avatar: (state.profile && state.profile.avatar) || "",
         curPass: "",
         newPass: "",
+        newPass2: "",
         showCurPass: false,
         showNewPass: false,
+        showNewPass2: false,
+        pwErr: {},
+        pwSuccess: "",
       };
     }
     const d = state.settingsDraft;
+    const pwErr = d.pwErr || {};
     return `
       <div class="shell shell-mobile-ready" data-scroll-key="shell">
         ${renderMobileTopbar(false)}
@@ -4107,16 +4112,36 @@
                   </div>
                   <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
                     <div style="font-size:12.5px;font-weight:700">Смена пароля</div>
-                    <div class="setting-row-inline">
-                      <div class="input-wrap">
-                        <input id="setCurPass" type="${d.showCurPass ? "text" : "password"}" class="input with-eye" placeholder="Текущий пароль" autocomplete="current-password" value="${esc(d.curPass || "")}" />
-                        <button type="button" class="eye-btn" id="toggleCurPass" aria-pressed="${d.showCurPass ? "true" : "false"}" aria-label="${d.showCurPass ? "Скрыть текущий пароль" : "Показать текущий пароль"}">${d.showCurPass ? ICONS.eyeOff : ICONS.eye}</button>
+                    <div class="pw-change">
+                      <div class="field">
+                        <label for="setCurPass">Текущий пароль</label>
+                        <div class="input-wrap">
+                          <input id="setCurPass" type="${d.showCurPass ? "text" : "password"}" class="input with-eye${pwErr.cur ? " is-invalid" : ""}" placeholder="Введите текущий пароль" autocomplete="current-password" value="${esc(d.curPass || "")}" ${pwErr.cur ? 'aria-invalid="true" aria-describedby="pwErrCur"' : ""} />
+                          <button type="button" class="eye-btn" id="toggleCurPass" aria-pressed="${d.showCurPass ? "true" : "false"}" aria-label="${d.showCurPass ? "Скрыть текущий пароль" : "Показать текущий пароль"}">${d.showCurPass ? ICONS.eyeOff : ICONS.eye}</button>
+                        </div>
+                        ${pwErr.cur ? `<div class="field-error" id="pwErrCur">${esc(pwErr.cur)}</div>` : ""}
                       </div>
-                      <div class="input-wrap">
-                        <input id="setNewPass" type="${d.showNewPass ? "text" : "password"}" class="input with-eye" placeholder="Новый пароль (от 8 символов)" autocomplete="new-password" value="${esc(d.newPass || "")}" />
-                        <button type="button" class="eye-btn" id="toggleNewPass" aria-pressed="${d.showNewPass ? "true" : "false"}" aria-label="${d.showNewPass ? "Скрыть новый пароль" : "Показать новый пароль"}">${d.showNewPass ? ICONS.eyeOff : ICONS.eye}</button>
+                      <div class="field">
+                        <label for="setNewPass">Новый пароль</label>
+                        <div class="input-wrap">
+                          <input id="setNewPass" type="${d.showNewPass ? "text" : "password"}" class="input with-eye${pwErr.new ? " is-invalid" : ""}" placeholder="Не менее 8 символов" autocomplete="new-password" value="${esc(d.newPass || "")}" ${pwErr.new ? 'aria-invalid="true" aria-describedby="pwErrNew"' : ""} />
+                          <button type="button" class="eye-btn" id="toggleNewPass" aria-pressed="${d.showNewPass ? "true" : "false"}" aria-label="${d.showNewPass ? "Скрыть новый пароль" : "Показать новый пароль"}">${d.showNewPass ? ICONS.eyeOff : ICONS.eye}</button>
+                        </div>
+                        ${pwErr.new ? `<div class="field-error" id="pwErrNew">${esc(pwErr.new)}</div>` : ""}
                       </div>
-                      <button type="button" class="btn btn-outline btn-sm" id="btnChangePassword">Обновить пароль</button>
+                      <div class="field">
+                        <label for="setNewPass2">Подтвердите новый пароль</label>
+                        <div class="input-wrap">
+                          <input id="setNewPass2" type="${d.showNewPass2 ? "text" : "password"}" class="input with-eye${pwErr.new2 ? " is-invalid" : ""}" placeholder="Введите новый пароль ещё раз" autocomplete="new-password" value="${esc(d.newPass2 || "")}" ${pwErr.new2 ? 'aria-invalid="true" aria-describedby="pwErrNew2"' : ""} />
+                          <button type="button" class="eye-btn" id="toggleNewPass2" aria-pressed="${d.showNewPass2 ? "true" : "false"}" aria-label="${d.showNewPass2 ? "Скрыть подтверждение пароля" : "Показать подтверждение пароля"}">${d.showNewPass2 ? ICONS.eyeOff : ICONS.eye}</button>
+                        </div>
+                        ${pwErr.new2 ? `<div class="field-error" id="pwErrNew2">${esc(pwErr.new2)}</div>` : ""}
+                      </div>
+                      <div id="pwFormMsg" aria-live="polite">
+                        ${pwErr.form ? `<div class="form-error pw-msg" role="alert">${esc(pwErr.form)}</div>` : ""}
+                        ${d.pwSuccess && !pwErr.form ? `<div class="pw-success pw-msg" role="status">${esc(d.pwSuccess)}</div>` : ""}
+                      </div>
+                      <button type="button" class="btn btn-outline" id="btnChangePassword">Обновить пароль</button>
                     </div>
                   </div>
                 </div>
@@ -5475,30 +5500,73 @@
           reader.readAsDataURL(file);
         };
       }
-      const curPassInp = document.getElementById("setCurPass");
-      if (curPassInp) curPassInp.oninput = (e) => { d.curPass = e.target.value; };
-      const newPassInp = document.getElementById("setNewPass");
-      if (newPassInp) newPassInp.oninput = (e) => { d.newPass = e.target.value; };
-      bindPasswordToggle("setCurPass", "toggleCurPass", (show) => { d.showCurPass = show; }, {
-        show: "Показать текущий пароль",
-        hide: "Скрыть текущий пароль",
+      const pwFields = {
+        cur: { input: "setCurPass", toggle: "toggleCurPass", err: "pwErrCur", key: "curPass", show: "showCurPass", label: "текущий пароль" },
+        new: { input: "setNewPass", toggle: "toggleNewPass", err: "pwErrNew", key: "newPass", show: "showNewPass", label: "новый пароль" },
+        new2: { input: "setNewPass2", toggle: "toggleNewPass2", err: "pwErrNew2", key: "newPass2", show: "showNewPass2", label: "подтверждение пароля" },
+      };
+      const clearPwFieldError = (name) => {
+        if (!d.pwErr) d.pwErr = {};
+        const hadField = !!d.pwErr[name];
+        const hadForm = !!d.pwErr.form;
+        delete d.pwErr[name];
+        delete d.pwErr.form;
+        const f = pwFields[name];
+        const errEl = document.getElementById(f.err);
+        if (hadField && errEl) errEl.remove();
+        const inp = document.getElementById(f.input);
+        if (inp) { inp.classList.remove("is-invalid"); inp.removeAttribute("aria-invalid"); inp.removeAttribute("aria-describedby"); }
+        if ((hadForm || d.pwSuccess)) {
+          d.pwSuccess = "";
+          const m = document.getElementById("pwFormMsg");
+          if (m) m.innerHTML = "";
+        }
+      };
+      Object.keys(pwFields).forEach((name) => {
+        const f = pwFields[name];
+        const el = document.getElementById(f.input);
+        if (el) el.oninput = (e) => { d[f.key] = e.target.value; clearPwFieldError(name); };
+        bindPasswordToggle(f.input, f.toggle, (show) => { d[f.show] = show; }, {
+          show: `Показать ${f.label}`,
+          hide: `Скрыть ${f.label}`,
+        });
       });
-      bindPasswordToggle("setNewPass", "toggleNewPass", (show) => { d.showNewPass = show; }, {
-        show: "Показать новый пароль",
-        hide: "Скрыть новый пароль",
-      });
+
+      const showPwErrors = (errors) => {
+        d.pwErr = errors;
+        d.pwSuccess = "";
+        render({ preserveScroll: true });
+        const first = ["cur", "new", "new2"].find((n) => errors[n]);
+        const target = document.getElementById(first ? pwFields[first].input : "btnChangePassword");
+        if (target) { try { target.focus({ preventScroll: true }); } catch {} }
+      };
 
       const btnPass = document.getElementById("btnChangePassword");
       if (btnPass) {
         btnPass.onclick = async () => {
-          const curEl = document.getElementById("setCurPass");
-          const newEl = document.getElementById("setNewPass");
-          const curPw = curEl ? curEl.value : "";
-          const newPw = newEl ? newEl.value : "";
-          if (!curPw || !newPw) {
-            toast("Введите текущий и новый пароль", "error");
+          const val = (name) => {
+            const el = document.getElementById(pwFields[name].input);
+            return el ? el.value : (d[pwFields[name].key] || "");
+          };
+          const curPw = val("cur");
+          const newPw = val("new");
+          const newPw2 = val("new2");
+          d.curPass = curPw;
+          d.newPass = newPw;
+          d.newPass2 = newPw2;
+          const errors = {};
+          if (!curPw) errors.cur = "Введите текущий пароль.";
+          if (!newPw) errors.new = "Введите новый пароль.";
+          else if (newPw.length < 8) errors.new = "Пароль должен содержать не менее 8 символов.";
+          else if (newPw.length > 128) errors.new = "Пароль не должен превышать 128 символов.";
+          else if (curPw && newPw === curPw) errors.new = "Новый пароль должен отличаться от текущего.";
+          if (!newPw2) errors.new2 = "Повторите новый пароль.";
+          else if (newPw && newPw2 !== newPw) errors.new2 = "Пароли не совпадают.";
+          if (Object.keys(errors).length) {
+            showPwErrors(errors);
             return;
           }
+          btnPass.disabled = true;
           try {
             await api("/api/me", {
               method: "PATCH",
@@ -5506,17 +5574,21 @@
             });
             d.curPass = "";
             d.newPass = "";
+            d.newPass2 = "";
             d.showCurPass = false;
             d.showNewPass = false;
-            if (curEl) { curEl.value = ""; curEl.type = "password"; }
-            if (newEl) { newEl.value = ""; newEl.type = "password"; }
-            const tCur = document.getElementById("toggleCurPass");
-            if (tCur) { tCur.innerHTML = ICONS.eye; tCur.setAttribute("aria-pressed", "false"); tCur.setAttribute("aria-label", "Показать текущий пароль"); }
-            const tNew = document.getElementById("toggleNewPass");
-            if (tNew) { tNew.innerHTML = ICONS.eye; tNew.setAttribute("aria-pressed", "false"); tNew.setAttribute("aria-label", "Показать новый пароль"); }
-            toast("Пароль обновлён", "success");
+            d.showNewPass2 = false;
+            d.pwErr = {};
+            d.pwSuccess = "Пароль обновлён.";
+            render({ preserveScroll: true });
           } catch (e) {
-            toast(e.message || "Не удалось обновить пароль", "error");
+            const msg = (e && e.message) || "Не удалось обновить пароль.";
+            if (msg.indexOf("Текущий пароль") !== -1) showPwErrors({ cur: msg });
+            else if (msg.indexOf("Пароль") === 0) showPwErrors({ new: msg });
+            else showPwErrors({ form: msg });
+          } finally {
+            const b = document.getElementById("btnChangePassword");
+            if (b) b.disabled = false;
           }
         };
       }
