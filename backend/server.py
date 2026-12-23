@@ -7,6 +7,7 @@ import secrets
 import sys
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from email.parser import BytesParser
@@ -512,6 +513,10 @@ class AppHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _send_internal_error(self):
+        traceback.print_exc(file=sys.stderr)
+        return self._send_json({"error": "Внутренняя ошибка сервера. Попробуйте ещё раз."}, 500)
+
     def _is_https_request(self) -> bool:
         proto = self.headers.get("X-Forwarded-Proto", "")
         if proto:
@@ -841,8 +846,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return self._send_json({"error": e.message, **e.extra}, e.status)
         except GitOpError as e:
             return self._send_json({"error": e.message, "conflicts": e.conflicts}, e.status)
-        except Exception as e:
-            return self._send_json({"error": str(e)}, 500)
+        except Exception:
+            return self._send_internal_error()
 
     def do_PATCH(self):
         parsed = urlparse(self.path)
@@ -930,79 +935,75 @@ class AppHandler(BaseHTTPRequestHandler):
             self.send_error(404, "Not found")
         except _HttpError as e:
             return self._send_json({"error": e.message, **e.extra}, e.status)
-        except Exception as e:
-            return self._send_json({"error": str(e)}, 500)
+        except Exception:
+            return self._send_internal_error()
 
     def do_DELETE(self):
-        user = self._require_auth()
-        if not user:
-            return
-        actor = self._actor_label(user)
-        uid = user["id"]
-        parts = urlparse(self.path).path.strip("/").split("/")
-        if len(parts) != 3 or parts[0] != "api" or parts[1] not in {"tasks", "sites"} or not parts[2].isdigit():
-            return self.send_error(404, "Not found")
-        if parts[1] == "sites":
-            site_id = int(parts[2])
-            target_site = next((site for site in visible_sites(uid) if site["id"] == site_id), None)
-            if not target_site:
-                return self._send_json({"error": "Сайт не найден."}, 404)
+        try:
+            user = self._require_auth()
+            if not user:
+                return
+            actor = self._actor_label(user)
+            uid = user["id"]
+            parts = urlparse(self.path).path.strip("/").split("/")
+            if len(parts) != 3 or parts[0] != "api" or parts[1] not in {"tasks", "sites"} or not parts[2].isdigit():
+                return self.send_error(404, "Not found")
+            if parts[1] == "sites":
+                site_id = int(parts[2])
+                target_site = next((site for site in visible_sites(uid) if site["id"] == site_id), None)
+                if not target_site:
+                    return self._send_json({"error": "Сайт не найден."}, 404)
+                conn = get_conn()
+                try:
+                    running = conn.execute(
+                        "SELECT id FROM tasks WHERE site_id = ? AND status = 'in_progress'", (site_id,)
+                    ).fetchone()
+                    if running:
+                        return self._send_json({"error": "Дождитесь завершения работы агента на этом сайте."}, 409)
+                finally:
+                    conn.close()
+                archive_site(site_id, user_id=uid)
+                add_site_audit(
+                    site_id,
+                    "site_archived",
+                    actor,
+                    f"Сайт #{site_id} («{target_site['name']}») скрыт пользователем {actor}.",
+                    {"site_id": site_id, "site_name": target_site["name"]},
+                    user_id=uid,
+                )
+                return self._send_json({"ok": True})
+            task_id = int(parts[2])
+            task = get_task_detail(task_id)
+            if not task:
+                return self._send_json({"error": "Правка не найдена."}, 404)
+            require_site_access(user, task["site_id"])
+            if task["status"] == "in_progress":
+                return self._send_json({"error": "Нельзя удалить правку, пока агент сейчас над ней работает."}, 409)
             conn = get_conn()
             try:
-                running = conn.execute(
-                    "SELECT id FROM tasks WHERE site_id = ? AND status = 'in_progress'", (site_id,)
-                ).fetchone()
-                if running:
-                    return self._send_json({"error": "Дождитесь завершения работы агента на этом сайте."}, 409)
+                with conn:
+                    # Связанные attempts, attempt_files, task_questions и audit_log удаляются через ON DELETE CASCADE
+                    deleted = conn.execute(
+                        "DELETE FROM tasks WHERE id = ? AND status != 'in_progress' RETURNING id",
+                        (task_id,),
+                    ).fetchone()
             finally:
                 conn.close()
-            archive_site(site_id, user_id=uid)
+            if not deleted:
+                return self._send_json({"error": "Правка не найдена или агент сейчас над ней работает."}, 409)
             add_site_audit(
-                site_id,
-                "site_archived",
+                task["site_id"],
+                "task_deleted",
                 actor,
-                f"Сайт #{site_id} («{target_site['name']}») скрыт пользователем {actor}.",
-                {"site_id": site_id, "site_name": target_site["name"]},
+                f"Правка #{task_id} («{task['title']}») удалена пользователем {actor}.",
+                {"task_id": task_id, "title": task["title"], "previous_status": task["status"]},
                 user_id=uid,
             )
             return self._send_json({"ok": True})
-        task_id = int(parts[2])
-        task = get_task_detail(task_id)
-        if not task:
-            return self._send_json({"error": "Правка не найдена."}, 404)
-        try:
-            require_site_access(user, task["site_id"])
-        except _HttpError as error:
-            return self._send_json({"error": error.message}, error.status)
-        if task["status"] == "in_progress":
-            return self._send_json({"error": "Нельзя удалить правку, пока агент сейчас над ней работает."}, 409)
-        conn = get_conn()
-        try:
-            with conn:
-                deleted = conn.execute(
-                    "DELETE FROM tasks WHERE id = ? AND status != 'in_progress' RETURNING id",
-                    (task_id,),
-                ).fetchone()
-                if deleted:
-                    att_ids = [r[0] for r in conn.execute("SELECT id FROM attempts WHERE task_id = ?", (task_id,)).fetchall()]
-                    for aid in att_ids:
-                        conn.execute("DELETE FROM attempt_files WHERE attempt_id = ?", (aid,))
-                    conn.execute("DELETE FROM task_questions WHERE task_id = ?", (task_id,))
-                    conn.execute("DELETE FROM attempts WHERE task_id = ?", (task_id,))
-                    conn.execute("DELETE FROM audit_log WHERE task_id = ?", (task_id,))
-        finally:
-            conn.close()
-        if not deleted:
-            return self._send_json({"error": "Правка не найдена или агент сейчас над ней работает."}, 409)
-        add_site_audit(
-            task["site_id"],
-            "task_deleted",
-            actor,
-            f"Правка #{task_id} («{task['title']}») удалена пользователем {actor}.",
-            {"task_id": task_id, "title": task["title"], "previous_status": task["status"]},
-            user_id=uid,
-        )
-        return self._send_json({"ok": True})
+        except _HttpError as e:
+            return self._send_json({"error": e.message, **e.extra}, e.status)
+        except Exception:
+            return self._send_internal_error()
 
     def do_PUT(self):
         parsed = urlparse(self.path)
@@ -1167,8 +1168,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return self._send_json({"error": f"Блокировка песочницы: {e}"}, 400)
         except ValueError as e:
             return self._send_json({"error": str(e)}, 400)
-        except Exception as e:
-            return self._send_json({"error": str(e)}, 500)
+        except Exception:
+            return self._send_internal_error()
 
     def do_POST(self):
         parsed = urlparse(self.path)
@@ -1983,8 +1984,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return self._send_json({"error": f"Блокировка песочницы: {e}"}, 400)
         except ValueError as e:
             return self._send_json({"error": str(e)}, 400)
-        except Exception as e:
-            return self._send_json({"error": str(e)}, 500)
+        except Exception:
+            return self._send_internal_error()
 
         self.send_error(404, "Not found")
 
