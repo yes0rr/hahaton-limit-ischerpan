@@ -2958,11 +2958,59 @@
     }
   }
 
+  function collectQuestionAnswers(task, extraText = "") {
+    const questions = Array.isArray(task && task.unresolved_critical_questions) ? task.unresolved_critical_questions : [];
+    if (!questions.length) return [];
+    const values = questions.map((_, index) => {
+      const domInp = document.querySelector(`[data-q-input="${index}"]`);
+      const raw = domInp ? domInp.value : (state.questionDrafts[task.id + ":" + index] || state.answerDrafts[task.id]?.[index] || "");
+      return String(raw || "").trim();
+    });
+    const extra = String(extraText || "").trim();
+    if (extra) {
+      const firstEmpty = values.findIndex((v) => !v);
+      if (firstEmpty !== -1) {
+        values[firstEmpty] = extra;
+      } else {
+        values[values.length - 1] = values[values.length - 1] + " " + extra;
+      }
+    }
+    return questions.map((question, index) => ({
+      question,
+      answer: values[index],
+    })).filter((item) => item.answer);
+  }
+
+  function clearTaskQuestionDrafts(taskId) {
+    const prefix = taskId + ":";
+    Object.keys(state.questionDrafts).forEach((k) => {
+      if (k.startsWith(prefix)) delete state.questionDrafts[k];
+    });
+    delete state.answerDrafts[taskId];
+  }
+
   async function handleSendComposer() {
     let text = state.composerText.trim();
     const picked = state.pickedElement;
     const site = getActiveSite();
-    if ((!text && !picked) || !site || state.busy) return;
+    if (!site || state.busy) return;
+
+    const activeTask = getActiveTask();
+    const hasOpenQuestions = Boolean(
+      activeTask &&
+      Array.isArray(activeTask.unresolved_critical_questions) &&
+      activeTask.unresolved_critical_questions.length > 0 &&
+      (activeTask.status === "draft" || activeTask.status === "confirmed")
+    );
+    if (hasOpenQuestions && !picked) {
+      const filledInInputs = collectQuestionAnswers(activeTask, "");
+      if (filledInInputs.length > 0) {
+        await handleSubmitQuestionAnswers(activeTask, text);
+        return;
+      }
+    }
+
+    if (!text && !picked) return;
     if (picked) {
       const refLine = formatElementReferenceLine(picked);
       if (!text) {
@@ -3238,24 +3286,31 @@
     });
   }
 
-  async function handleResolveQuestion(task, qIndex, answerText) {
-    const question = task.unresolved_critical_questions?.[qIndex];
-    if (!question || !answerText.trim()) {
-      toast("Введите ответ на уточняющий вопрос", "error");
+  async function handleSubmitQuestionAnswers(task, extraComposerText = "") {
+    if (!task || state.busy) return;
+    const answers = collectQuestionAnswers(task, extraComposerText);
+    if (!answers.length) {
+      toast("Введите ответ хотя бы на один уточняющий вопрос", "error");
+      const firstInp = document.querySelector("[data-q-input]");
+      if (firstInp) firstInp.focus();
       return;
     }
-    const answers = task.unresolved_critical_questions.map((item, index) => ({
-      question: item,
-      answer: (state.answerDrafts[task.id]?.[index] || "").trim(),
-    })).filter((item) => item.answer);
+    const consumedComposer = Boolean(String(extraComposerText || "").trim());
     await withBusy("Учитываю ответы в карточке...", async () => {
       await api(`/api/tasks/${task.id}/answer`, {
         method: "POST",
         body: JSON.stringify({ ...buildApiPayload(), answers }),
       });
-      delete state.answerDrafts[task.id];
+      clearTaskQuestionDrafts(task.id);
+      if (consumedComposer) state.composerText = "";
       await loadServerState(state.activeSiteId, task.id);
-      toast("Карточка обновлена с учётом ответа", "success");
+      const updated = getActiveTask();
+      const left = Array.isArray(updated && updated.unresolved_critical_questions) ? updated.unresolved_critical_questions.length : 0;
+      if (left > 0) {
+        toast(`Ответы учтены, но агент задал ещё уточнения (${left})`, "info");
+      } else {
+        toast("Карточка обновлена с учётом ответов", "success");
+      }
     });
   }
 
@@ -3919,6 +3974,7 @@
         </div>
       `;
     } else if (attempts.length === 0 || task.status === "draft" || task.status === "confirmed") {
+      const answeredCount = Array.isArray(task.answers) ? task.answers.length : 0;
       const questionsHtml = unresolved.map((q, idx) => {
         const draftVal = state.questionDrafts[task.id + ":" + idx] || "";
         return `
@@ -3926,14 +3982,18 @@
           <div style="flex:1">
             <div style="font-weight:600;margin-bottom:6px">${idx + 1}. ${esc(q)}</div>
             <div style="display:flex;gap:6px;align-items:center">
-              <input class="input" style="height:32px;font-size:12.5px;flex:1" data-q-input="${idx}" value="${esc(draftVal)}" placeholder="Ответ заказчика..." />
+              <input class="input" style="height:32px;font-size:12.5px;flex:1" data-q-input="${idx}" value="${esc(draftVal)}" placeholder="Ответ заказчика..." ${state.busy ? "disabled" : ""} />
               ${window.NMVoice ? window.NMVoice.renderButtonHtml('data-q-mic="' + idx + '"', "Голосовой ввод ответа", "sm") : ""}
-              <button type="button" class="btn btn-blue btn-xs" data-q-resolve="${idx}" ${state.busy ? "disabled" : ""}>Ответить</button>
             </div>
           </div>
         </div>
       `;
-      }).join("");
+      }).join("") + (unresolved.length > 0 ? `
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+          <button type="button" class="btn btn-blue btn-sm" id="btnSubmitAllAnswers" ${state.busy ? "disabled" : ""}>Отправить ответы</button>
+          <span style="font-size:12px;color:var(--text-muted)">Заполните ответы выше и нажмите кнопку или отправку внизу</span>
+        </div>
+      ` : "");
 
       const cardEditorHtml = editOpen ? renderCardEditorHtml(task, "cardEditForm", true) : "";
 
@@ -3957,7 +4017,7 @@
 
               ${unresolved.length > 0 ? `
                 <div class="alert-box warn">
-                  <b>Передача агенту остановлена.</b> Нужно уточнить у заказчика (${unresolved.length}):
+                  <b>Передача агенту остановлена.</b> ${answeredCount > 0 ? `Прошлые ответы учтены, но агенту всё ещё нужно уточнить (${unresolved.length}):` : `Нужно уточнить у заказчика (${unresolved.length}):`}
                 </div>
                 ${questionsHtml}
               ` : (task.title ? `
@@ -5592,27 +5652,42 @@
         bindCardEditorForm(cardForm, task);
       }
 
-      document.querySelectorAll("[data-q-input]").forEach((inp) => {
+      const qInputs = Array.from(document.querySelectorAll("[data-q-input]"));
+      qInputs.forEach((inp) => {
         const idx = Number(inp.getAttribute("data-q-input"));
         inp.onfocus = () => { state.lastFocusedQuestion = { taskId: task.id, idx }; };
-        inp.oninput = (e) => { state.questionDrafts[task.id + ":" + idx] = e.target.value; state.answerDrafts[task.id] ||= {}; state.answerDrafts[task.id][idx] = e.target.value; };
+        inp.oninput = (e) => {
+          state.questionDrafts[task.id + ":" + idx] = e.target.value;
+          state.answerDrafts[task.id] ||= {};
+          state.answerDrafts[task.id][idx] = e.target.value;
+        };
+        inp.onkeydown = (e) => {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            const nextEmpty = qInputs.find((el) => Number(el.getAttribute("data-q-input")) > idx && !el.value.trim());
+            if (nextEmpty) {
+              nextEmpty.focus();
+            } else {
+              handleSubmitQuestionAnswers(task);
+            }
+          }
+        };
       });
       document.querySelectorAll("[data-q-mic]").forEach((mBtn) => {
         const idx = Number(mBtn.getAttribute("data-q-mic"));
         const inp = document.querySelector(`[data-q-input="${idx}"]`);
         if (inp && window.NMVoice) {
-          window.NMVoice.attach(mBtn, inp, (val) => { state.questionDrafts[task.id + ":" + idx] = val; });
+          window.NMVoice.attach(mBtn, inp, (val) => {
+            state.questionDrafts[task.id + ":" + idx] = val;
+            state.answerDrafts[task.id] ||= {};
+            state.answerDrafts[task.id][idx] = val;
+          });
         }
       });
-      document.querySelectorAll("[data-q-resolve]").forEach((btn) => {
-        btn.onclick = () => {
-          const idx = Number(btn.getAttribute("data-q-resolve"));
-          const inp = document.querySelector(`[data-q-input="${idx}"]`);
-          const ans = inp ? inp.value.trim() : "";
-          delete state.questionDrafts[task.id + ":" + idx];
-          handleResolveQuestion(task, idx, ans);
-        };
-      });
+      const btnSubmitAll = document.getElementById("btnSubmitAllAnswers");
+      if (btnSubmitAll) {
+        btnSubmitAll.onclick = () => handleSubmitQuestionAnswers(task);
+      }
 
       const lastAtt = task.attempts && task.attempts.length ? task.attempts[task.attempts.length - 1] : null;
       const btnAcc = document.getElementById("btnAcceptAttempt");
