@@ -75,6 +75,7 @@ from backend.git_ops import (
     ensure_workspace_initialized,
     get_git_log,
     get_version_tree,
+    is_commit_ancestor,
     merge_fork_to_main,
     reset_demo_workspace,
     restore_commit_version,
@@ -977,17 +978,58 @@ class AppHandler(BaseHTTPRequestHandler):
                     commit_hash = str(body.get("commit_hash", "")).strip()
                     if not commit_hash:
                         return self._send_json({"error": "Укажите хэш версии для восстановления."}, 400)
-                    tree = restore_commit_version(slug, commit_hash)
+                    tree, meta = restore_commit_version(slug, commit_hash)
                     _invalidate_git_cache(slug)
+                    if meta.get("already_current"):
+                        return self._send_json(
+                            {
+                                "ok": True,
+                                "already_current": True,
+                                "message": "Текущая версия сайта уже совпадает с выбранной.",
+                                "restored_to": meta.get("restored_to", commit_hash),
+                                "new_head": meta.get("new_head", ""),
+                                "rolled_back_tasks": [],
+                                "version_tree": tree,
+                            }
+                        )
+                    # Синхронизируем статусы принятых задач: задачи, чьи коммиты не входят в восстановленную версию, переводим в rolled_back
+                    rolled_back_ids = []
+                    for t_item in list_tasks(site_id=site_id_int, include_details=False):
+                        if t_item.get("status") == "accepted":
+                            t_hash = str(t_item.get("accepted_commit_hash") or "").strip()
+                            if t_hash and not is_commit_ancestor(slug, t_hash, commit_hash):
+                                update_task_fields(t_item["id"], {"status": "rolled_back"})
+                                add_audit(
+                                    t_item["id"],
+                                    "task_rolled_back",
+                                    actor,
+                                    f"Правка снята при восстановлении версии {meta.get('restored_to', commit_hash)} (новый коммит {meta.get('new_head', '')}).",
+                                    user_id=uid,
+                                )
+                                rolled_back_ids.append(t_item["id"])
+                    rb_note = f" Снято принятых задач: {len(rolled_back_ids)}." if rolled_back_ids else ""
                     add_site_audit(
                         site_id_int,
                         "version_restore",
                         actor,
-                        f"Восстановлена версия сайта {commit_hash} (создан новый коммит поверх текущей ветки).",
-                        {"commit_hash": commit_hash},
+                        f"Восстановлена версия сайта {meta.get('restored_to', commit_hash)} (новый коммит {meta.get('new_head', '')}).{rb_note}",
+                        {
+                            "commit_hash": meta.get("restored_to", commit_hash),
+                            "new_head": meta.get("new_head", ""),
+                            "rolled_back_tasks": rolled_back_ids,
+                        },
                         user_id=uid,
                     )
-                    return self._send_json({"ok": True, "version_tree": tree})
+                    return self._send_json(
+                        {
+                            "ok": True,
+                            "already_current": False,
+                            "restored_to": meta.get("restored_to", commit_hash),
+                            "new_head": meta.get("new_head", ""),
+                            "rolled_back_tasks": rolled_back_ids,
+                            "version_tree": tree,
+                        }
+                    )
 
             # Создать новое сообщение в выбранном сайте
             if path == "/api/tasks":
@@ -1309,22 +1351,11 @@ class AppHandler(BaseHTTPRequestHandler):
                         return self._send_json(updated)
 
                 if action == "rollback":
+                    if task["status"] == "rolled_back":
+                        return self._send_json({"error": "Эта правка уже откачена."}, 409)
                     _ensure_transition(task["status"], "rolled_back")
                     commit_hash, before_snap = get_task_rollback_data(task_id)
-                    vt = get_version_tree(site_slug=slug)
-                    cur_head = vt.get("current_head", "")
-                    if commit_hash and cur_head and commit_hash != cur_head and not body.get("force"):
-                        return self._send_json(
-                            {
-                                "error": (
-                                    f"Нельзя безопасно откатить старую правку ({commit_hash}): поверх неё уже "
-                                    f"приняты более новые изменения (текущая версия: {cur_head}). "
-                                    "Откройте «Версии», чтобы явно выбрать нужную версию или создать форк."
-                                )
-                            },
-                            409,
-                        )
-                    # Даже при force=True делаем безопасный git revert, который при конфликте вернёт 409 и не затрёт чужие коммиты
+                    # Безопасный git revert: если более новые правки не пересекаются, откат проходит чисто; при конфликте вернёт 409 без потери чужих правок
                     revert_hash = rollback_task_change(
                         task_id, task["title"], commit_hash, before_snap, site_slug=slug
                     )

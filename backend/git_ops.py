@@ -117,6 +117,23 @@ def _commit_exists(ws: Path, commit_hash: str) -> bool:
     return res.returncode == 0
 
 
+def _is_ancestor(ws: Path, ancestor: str, descendant: str = "HEAD") -> bool:
+    res = _run_git(["merge-base", "--is-ancestor", ancestor, descendant], ws)
+    return res.returncode == 0
+
+
+def is_commit_ancestor(site_slug: str, ancestor_hash: str, target_ref: str = "HEAD") -> bool:
+    ensure_workspace_initialized(site_slug)
+    ws = get_site_workspace_dir(site_slug)
+    clean_anc = validate_commit_hash(ancestor_hash)
+    clean_tgt = validate_commit_hash(target_ref, allow_head=True)
+    if not _commit_exists(ws, clean_anc):
+        return False
+    if clean_tgt != "HEAD" and not _commit_exists(ws, clean_tgt):
+        return False
+    return _is_ancestor(ws, clean_anc, clean_tgt)
+
+
 def _ensure_clean_worktree(ws: Path) -> None:
     st = _run_git(["status", "--porcelain"], ws)
     if st.returncode == 0 and (st.stdout or "").strip():
@@ -294,21 +311,48 @@ def rollback_task_change(
     ws = get_site_workspace_dir(site_slug)
     _ensure_clean_worktree(ws)
 
+    cur_branch = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], ws).stdout.strip() or "main"
+
     if commit_hash:
         clean_hash = validate_commit_hash(commit_hash)
         if not _commit_exists(ws, clean_hash):
             raise GitOpError(f"Коммит {clean_hash} не найден в истории версий.", status=404)
-        rev_res = _run_git(["revert", "--no-edit", clean_hash], ws)
+        if not _is_ancestor(ws, clean_hash, "HEAD"):
+            raise GitOpError(
+                f"Правка ({clean_hash}) не входит в текущую ветку «{cur_branch}». "
+                "Переключитесь на ветку, где она была принята.",
+                status=409,
+            )
+
+        rev_res = _run_git(["revert", "--no-commit", clean_hash], ws)
         if rev_res.returncode == 0:
+            # Проверяем, есть ли реальные изменения для отката
+            diff_cached = _run_git(["diff", "--cached", "--quiet"], ws)
+            if diff_cached.returncode == 0:
+                _run_git(["reset", "--merge", "HEAD"], ws)
+                raise GitOpError(
+                    "Изменения этой правки уже отсутствуют на сайте (вероятно, они были отменены ранее или при восстановлении версии).",
+                    status=409,
+                )
+            msg = f"[Откат правки #{task_id}] {title}".strip()
+            cm = _run_git(["commit", "-m", msg], ws)
+            if cm.returncode != 0:
+                _run_git(["reset", "--merge", "HEAD"], ws)
+                raise GitOpError("Не удалось зафиксировать коммит отката в git.", status=500)
             rev = _run_git(["rev-parse", "--short", "HEAD"], ws)
             return rev.stdout.strip()
+
         # Откат конфликтует с более новыми правками: отменяем revert и НЕ затираем историю
         diff_u = _run_git(["diff", "--name-only", "--diff-filter=U"], ws)
         conflicts = [line.strip() for line in (diff_u.stdout or "").splitlines() if line.strip()]
         _run_git(["revert", "--abort"], ws)
+        st_after = _run_git(["status", "--porcelain"], ws)
+        if (st_after.stdout or "").strip():
+            _run_git(["reset", "--hard", "HEAD"], ws)
+        files_part = f" ({', '.join(conflicts)})" if conflicts else ""
         raise GitOpError(
-            "Невозможно безопасно откатить правку: поверх неё есть более новые изменения в тех же местах. "
-            "Откройте «Версии» и явно выберите нужную версию.",
+            f"Нельзя безопасно откатить правку #{task_id}: поверх неё есть более новые изменения в тех же местах{files_part}. "
+            "Откройте «Версии» и выберите нужную версию явно.",
             status=409,
             conflicts=conflicts,
         )
@@ -321,7 +365,7 @@ def rollback_task_change(
         written.append(fname)
     if written:
         _run_git(["add", "--", *written], ws)
-        _run_git(["commit", "-m", f"[Rollback Task #{task_id}] {title}"], ws)
+        _run_git(["commit", "-m", f"[Откат правки #{task_id}] {title}".strip()], ws)
     rev = _run_git(["rev-parse", "--short", "HEAD"], ws)
     return rev.stdout.strip()
 
@@ -362,6 +406,10 @@ def get_version_tree(site_slug: str = PRIMARY_SITE_SLUG, limit: int = 30) -> dic
 
     cur_branch = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], ws).stdout.strip() or "main"
     cur_head = _run_git(["rev-parse", "--short", "HEAD"], ws).stdout.strip()
+    head_tree = _run_git(["rev-parse", "HEAD^{tree}"], ws).stdout.strip()
+
+    on_branch_res = _run_git(["rev-list", f"-n{max(limit * 3, 60)}", "HEAD"], ws)
+    on_branch_hashes = {line.strip() for line in (on_branch_res.stdout or "").splitlines() if line.strip()}
 
     br_res = _run_git(["branch", "--format=%(refname:short)|%(objectname:short)|%(HEAD)"], ws)
     branches = []
@@ -381,22 +429,28 @@ def get_version_tree(site_slug: str = PRIMARY_SITE_SLUG, limit: int = 30) -> dic
         [
             "log",
             "--all",
-            "--topo-order",
+            "--date-order",
             f"-n{limit}",
-            "--pretty=format:%H|%h|%P|%ad|%s|%D",
+            "--pretty=format:%H|%h|%T|%P|%ad|%s|%D",
             "--date=format:%Y-%m-%d %H:%M",
         ],
         ws,
     )
     commits = []
     for line in (log_res.stdout or "").splitlines():
-        parts = line.split("|", 5)
-        if len(parts) < 5:
+        parts = line.split("|", 6)
+        if len(parts) < 6:
             continue
-        full_h, short_h, parents_str, dt, msg = parts[:5]
-        refs_str = parts[5] if len(parts) > 5 else ""
+        full_h, short_h, tree_h, parents_str, dt, msg = parts[:6]
+        refs_str = parts[6] if len(parts) > 6 else ""
         parents = [p[:7] for p in parents_str.split() if p]
         refs = [r.strip() for r in refs_str.split(",") if r.strip()]
+        branch_labels = []
+        for r in refs:
+            if r.startswith("HEAD -> "):
+                branch_labels.append(r[len("HEAD -> "):].strip())
+            elif r != "HEAD" and not r.startswith("tag: "):
+                branch_labels.append(r)
         commits.append(
             {
                 "full_hash": full_h,
@@ -405,9 +459,15 @@ def get_version_tree(site_slug: str = PRIMARY_SITE_SLUG, limit: int = 30) -> dic
                 "date": dt,
                 "message": msg,
                 "refs": refs,
+                "branch_labels": branch_labels,
                 "is_head": short_h == cur_head,
+                "is_current_tree": bool(head_tree and tree_h == head_tree),
+                "on_current_branch": full_h in on_branch_hashes,
+                "is_merge": len(parents) > 1,
             }
         )
+
+    commits.sort(key=lambda c: (0 if c["is_head"] else (1 if c["on_current_branch"] else 2)))
 
     return {
         "current_branch": cur_branch,
@@ -494,8 +554,9 @@ def merge_fork_to_main(site_slug: str, fork_branch: str) -> dict:
     return get_version_tree(site_slug)
 
 
-def restore_commit_version(site_slug: str, commit_hash: str) -> dict:
-    """Безопасно восстанавливает файлы сайта к состоянию любого коммита в дереве (новым коммитом)."""
+def restore_commit_version(site_slug: str, commit_hash: str) -> Tuple[dict, dict]:
+    """Безопасно восстанавливает файлы сайта к состоянию любого коммита в дереве (новым коммитом).
+    Возвращает (version_tree, meta). Если содержимое уже совпадает с HEAD, новый пустой коммит не создаётся."""
     ensure_workspace_initialized(site_slug)
     ws = get_site_workspace_dir(site_slug)
     clean_hash = validate_commit_hash(commit_hash)
@@ -503,11 +564,37 @@ def restore_commit_version(site_slug: str, commit_hash: str) -> dict:
         raise GitOpError(f"Версия {clean_hash} не найдена в истории.", status=404)
     _ensure_clean_worktree(ws)
 
-    chk = _run_git(["checkout", clean_hash, "--", "."], ws)
-    if chk.returncode != 0:
+    cur_head = _run_git(["rev-parse", "--short", "HEAD"], ws).stdout.strip()
+    target_short = _run_git(["rev-parse", "--short", clean_hash], ws).stdout.strip() or clean_hash
+    target_subj = _run_git(["log", "-1", "--pretty=format:%s", clean_hash], ws).stdout.strip()
+    target_tree = _run_git(["rev-parse", f"{clean_hash}^{{tree}}"], ws).stdout.strip()
+    head_tree = _run_git(["rev-parse", "HEAD^{tree}"], ws).stdout.strip()
+
+    if target_tree and head_tree and target_tree == head_tree:
+        return get_version_tree(site_slug), {
+            "already_current": True,
+            "restored_to": target_short,
+            "new_head": cur_head,
+            "target_message": target_subj,
+        }
+
+    # read-tree --reset -u приводит индекс и рабочую папку в точное соответствие с clean_hash (включая удаление лишних файлов)
+    rt = _run_git(["read-tree", "--reset", "-u", clean_hash], ws)
+    if rt.returncode != 0:
+        _run_git(["reset", "--hard", "HEAD"], ws)
         raise GitOpError(f"Не удалось восстановить версию {clean_hash}.", status=400)
-    _run_git(["add", "--", "."], ws)
-    res = _run_git(["commit", "-m", f"Восстановлена версия {clean_hash}"], ws)
+
+    short_label = (target_subj[:50] + "...") if len(target_subj) > 50 else target_subj
+    cm_msg = f"Восстановлена версия {target_short}" + (f" ({short_label})" if short_label else "")
+    res = _run_git(["commit", "-m", cm_msg], ws)
     if res.returncode != 0 and "nothing to commit" not in (res.stdout + res.stderr).lower():
+        _run_git(["reset", "--hard", "HEAD"], ws)
         raise GitOpError("Не удалось зафиксировать восстановленную версию.", status=500)
-    return get_version_tree(site_slug)
+
+    new_head = _run_git(["rev-parse", "--short", "HEAD"], ws).stdout.strip()
+    return get_version_tree(site_slug), {
+        "already_current": False,
+        "restored_to": target_short,
+        "new_head": new_head,
+        "target_message": target_subj,
+    }

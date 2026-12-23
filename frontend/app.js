@@ -911,30 +911,49 @@
       </div>
     `).join("");
 
-    const cmHtml = commits.map((c) => `
+    const cmHtml = commits.map((c) => {
+      const bLabels = Array.isArray(c.branch_labels) ? c.branch_labels : [];
+      const branchMeta = bLabels.length
+        ? ` <span style="color:var(--text-muted);font-size:11.5px">[${esc(bLabels.join(", "))}]</span>`
+        : "";
+      const otherBranchTag = c.on_current_branch === false
+        ? ' <span style="color:var(--text-muted);font-size:11.5px">· другая ветка</span>'
+        : "";
+      let actionHtml = "";
+      if (c.is_head) {
+        actionHtml = '<span class="status-badge live">Текущая</span>';
+      } else if (c.is_current_tree) {
+        actionHtml = '<span style="color:var(--text-muted);font-size:11.5px">Совпадает с текущей</span>';
+      } else {
+        actionHtml = `<button type="button" class="btn btn-outline btn-xs" data-restore="${esc(c.hash)}" data-restore-msg="${esc(c.message || "")}">Восстановить</button>`;
+      }
+      return `
       <div class="audit-item" style="display:flex;align-items:center;justify-content:space-between;gap:10px">
         <div style="min-width:0">
           <div style="font-weight:700;font-size:12.5px">
-            <code>${esc(c.hash)}</code> · ${esc(c.date || "")}
-            ${c.is_head ? ' <span class="status-badge live">HEAD</span>' : ""}
+            <code>${esc(c.hash)}</code> · ${esc(c.date || "")}${branchMeta}${otherBranchTag}
           </div>
           <div style="font-size:12.5px;color:var(--text-secondary)">${esc(c.message || "")}</div>
         </div>
-        ${!c.is_head ? `<button type="button" class="btn btn-outline btn-xs" data-restore="${esc(c.hash)}">Восстановить</button>` : ""}
+        <div style="flex-shrink:0">${actionHtml}</div>
       </div>
-    `).join("");
+    `;
+    }).join("");
 
     openModal({
-      title: "Дерево версий и ветки: " + site.name,
+      title: "Версии и ветки: " + site.name,
       wide: true,
       bodyHtml: `
+        <div class="alert-box info" style="margin-bottom:8px;font-size:12.5px">
+          Текущая ветка: <b>${esc(vt.current_branch || "main")}</b> · Текущая версия: <code>${esc(vt.current_head || "—")}</code>
+        </div>
         <div style="display:flex;gap:8px;align-items:center">
           <input id="newForkName" class="input" placeholder="Имя новой ветки (форка), например exp-1" />
           <button type="button" class="btn btn-blue btn-sm" id="createForkBtn">Создать форк</button>
         </div>
         <div style="font-weight:700">Ветки</div>
         ${brHtml || '<div style="color:var(--text-muted)">Нет веток</div>'}
-        <div style="font-weight:700">История коммитов</div>
+        <div style="font-weight:700">История версий</div>
         ${cmHtml || '<div style="color:var(--text-muted)">Нет коммитов</div>'}
       `,
       footHtml: `
@@ -947,9 +966,10 @@
           const name = document.getElementById("newForkName").value.trim() || "experiment";
           closeModal();
           await withBusy("Создаю форк...", async () => {
-            await api(`/api/sites/${site.id}/fork`, { method: "POST", body: JSON.stringify({ name, base_ref: "HEAD" }) });
+            const res = await api(`/api/sites/${site.id}/fork`, { method: "POST", body: JSON.stringify({ name, base_ref: "HEAD" }) });
+            previewHtmlCache.clear();
             await loadServerState(site.id, state.activeTaskId);
-            toast("Создана ветка " + name, "success");
+            toast("Создана ветка " + (res.branch || name), "success");
           });
         };
         document.getElementById("resetDemoFromTree").onclick = () => {
@@ -962,30 +982,80 @@
             closeModal();
             await withBusy("Переключаю ветку...", async () => {
               await api(`/api/sites/${site.id}/checkout`, { method: "POST", body: JSON.stringify({ branch }) });
+              previewHtmlCache.clear();
+              state.previewTab = "before";
               await loadServerState(site.id, state.activeTaskId);
-              toast("Ветка: " + branch, "success");
+              toast("Переключено на ветку " + branch, "success");
             });
           };
         });
         root.querySelectorAll("[data-merge]").forEach((btn) => {
-          btn.onclick = async () => {
+          btn.onclick = () => {
             const branch = btn.getAttribute("data-merge");
-            closeModal();
-            await withBusy("Вливаю форк в main...", async () => {
-              await api(`/api/sites/${site.id}/merge-fork`, { method: "POST", body: JSON.stringify({ branch }) });
-              await loadServerState(site.id, state.activeTaskId);
-              toast("Ветка влита в main", "success");
+            openModal({
+              title: "Влить ветку в main?",
+              bodyHtml: `
+                <div style="font-size:13.5px;line-height:1.5">
+                  Изменения из ветки <b>${esc(branch)}</b> будут влиты в основную ветку <b>main</b>.
+                  Если возникнут конфликты в файлах, слияние отменится без потери данных.
+                </div>
+              `,
+              footHtml: `
+                <button type="button" class="btn btn-outline btn-sm" id="cancelMergeBtn">Отмена</button>
+                <button type="button" class="btn btn-green btn-sm" id="confirmMergeBtn">Влить в main</button>
+              `,
+              onMount: () => {
+                document.getElementById("cancelMergeBtn").onclick = () => openVersionTreeModal();
+                document.getElementById("confirmMergeBtn").onclick = async () => {
+                  closeModal();
+                  await withBusy("Вливаю форк в main...", async () => {
+                    await api(`/api/sites/${site.id}/merge-fork`, { method: "POST", body: JSON.stringify({ branch }) });
+                    previewHtmlCache.clear();
+                    state.previewTab = "before";
+                    await loadServerState(site.id, state.activeTaskId);
+                    toast("Ветка " + branch + " влита в main", "success");
+                  });
+                };
+              },
             });
           };
         });
         root.querySelectorAll("[data-restore]").forEach((btn) => {
-          btn.onclick = async () => {
+          btn.onclick = () => {
             const commitHash = btn.getAttribute("data-restore");
-            closeModal();
-            await withBusy("Восстанавливаю версию...", async () => {
-              await api(`/api/sites/${site.id}/restore`, { method: "POST", body: JSON.stringify({ commit_hash: commitHash }) });
-              await loadServerState(site.id, state.activeTaskId);
-              toast("Восстановлена версия " + commitHash, "success");
+            const commitMsg = btn.getAttribute("data-restore-msg") || "";
+            openModal({
+              title: "Восстановить версию " + commitHash + "?",
+              bodyHtml: `
+                <div style="font-size:13.5px;line-height:1.5">
+                  <div style="margin-bottom:8px"><b>Версия:</b> <code>${esc(commitHash)}</code> ${commitMsg ? "· " + esc(commitMsg) : ""}</div>
+                  Файлы сайта вернутся к состоянию этой версии новым коммитом поверх текущей ветки (история не потеряется).
+                  Принятые после неё задачи получат статус «Откачено».
+                </div>
+              `,
+              footHtml: `
+                <button type="button" class="btn btn-outline btn-sm" id="cancelRestoreBtn">Отмена</button>
+                <button type="button" class="btn btn-blue btn-sm" id="confirmRestoreBtn">Восстановить</button>
+              `,
+              onMount: () => {
+                document.getElementById("cancelRestoreBtn").onclick = () => openVersionTreeModal();
+                document.getElementById("confirmRestoreBtn").onclick = async () => {
+                  closeModal();
+                  await withBusy("Восстанавливаю версию...", async () => {
+                    const res = await api(`/api/sites/${site.id}/restore`, { method: "POST", body: JSON.stringify({ commit_hash: commitHash }) });
+                    previewHtmlCache.clear();
+                    state.previewTab = "before";
+                    await loadServerState(site.id, state.activeTaskId);
+                    if (res && res.already_current) {
+                      toast(res.message || "Текущая версия уже совпадает с выбранной", "info");
+                    } else {
+                      const rbCount = Array.isArray(res && res.rolled_back_tasks) ? res.rolled_back_tasks.length : 0;
+                      const suffix = rbCount > 0 ? ` (откачено задач: ${rbCount})` : "";
+                      toast("Восстановлена версия " + commitHash + suffix, "success");
+                    }
+                  });
+                };
+              },
             });
           };
         });
@@ -1371,9 +1441,12 @@
     const stagingUrl = lastAtt
       ? lastAtt.staging_url_prefix + "/" + encodeURIComponent(state.previewFile) + "?v=" + state.previewNonce
       : liveUrl;
+    const showLiveOnAfter = Boolean(
+      task && (task.status === "accepted" || task.status === "rolled_back" || task.status === "declined")
+    );
     const activeUrl = state.previewTab === "before"
       ? liveUrl
-      : (task && task.status === "accepted" ? liveUrl : stagingUrl);
+      : (showLiveOnAfter ? liveUrl : stagingUrl);
     return { liveUrl, stagingUrl, activeUrl };
   }
 
@@ -1831,13 +1904,38 @@
   }
 
   async function handleRollbackTask(task) {
-    await withBusy("Откатываю принятую правку...", async () => {
-      await api(`/api/tasks/${task.id}/rollback`, {
-        method: "POST",
-        body: JSON.stringify({}),
-      });
-      await loadServerState(state.activeSiteId, task.id);
-      toast("Правка откачена, сайт восстановлен", "success");
+    if (!task) return;
+    const hashNote = task.accepted_commit_hash ? ` (версия <code>${esc(task.accepted_commit_hash)}</code>)` : "";
+    openModal({
+      title: "Откатить принятую правку?",
+      bodyHtml: `
+        <div style="font-size:13.5px;line-height:1.5">
+          <div style="margin-bottom:8px"><b>Задача:</b> ${esc(task.title || ("#" + task.id))}${hashNote}</div>
+          Изменения этой задачи будут отменены на живом сайте новым коммитом.
+          Если позже были приняты непересекающиеся правки в других местах, они сохранятся.
+          При конфликте откат остановится без потери данных.
+        </div>
+      `,
+      footHtml: `
+        <button type="button" class="btn btn-outline btn-sm" id="cancelRollbackBtn">Отмена</button>
+        <button type="button" class="btn btn-danger-outline btn-sm" id="confirmRollbackBtn">Откатить правку</button>
+      `,
+      onMount: () => {
+        document.getElementById("cancelRollbackBtn").onclick = closeModal;
+        document.getElementById("confirmRollbackBtn").onclick = async () => {
+          closeModal();
+          await withBusy("Откатываю принятую правку...", async () => {
+            await api(`/api/tasks/${task.id}/rollback`, {
+              method: "POST",
+              body: JSON.stringify({}),
+            });
+            previewHtmlCache.clear();
+            state.previewTab = "before";
+            await loadServerState(state.activeSiteId, task.id);
+            toast("Правка откачена, живая версия сайта обновлена", "success");
+          });
+        };
+      },
     });
   }
 
@@ -2214,7 +2312,7 @@
       actionsHtml = `
         <div class="proposal-actions">
           <button type="button" class="btn btn-outline" id="btnRollbackTask" ${state.busy ? "disabled" : ""}>${ICONS.rollback}<span>Откатить</span></button>
-          <div class="rollback-hint">Вернуть последнюю<br/>принятую версию</div>
+          <div class="rollback-hint">Отменить эту правку<br/>на живом сайте${task.accepted_commit_hash ? ` (${esc(task.accepted_commit_hash)})` : ""}</div>
         </div>
       `;
     }
@@ -2430,14 +2528,21 @@
     const stagingUrl = lastAtt
       ? `${lastAtt.staging_url_prefix}/${encodeURIComponent(state.previewFile)}?v=${state.previewNonce}`
       : liveUrl;
-    const iframeSrc = state.previewTab === "before" ? liveUrl : (task && task.status === "accepted" ? liveUrl : stagingUrl);
+    const showLiveOnAfterWs = Boolean(
+      task && (task.status === "accepted" || task.status === "rolled_back" || task.status === "declined")
+    );
+    const iframeSrc = state.previewTab === "before" ? liveUrl : (showLiveOnAfterWs ? liveUrl : stagingUrl);
+    const vtInfo = state.versionTree || {};
+    const verSuffix = vtInfo.current_head
+      ? ` (${vtInfo.current_branch || "main"} · ${vtInfo.current_head})`
+      : "";
 
-    let previewFootText = "Живая версия сайта";
+    let previewFootText = "Живая версия сайта" + verSuffix;
     if (task) {
-      if (task.status === "accepted") previewFootText = "Принято · применено к сайту";
-      else if (task.status === "rolled_back") previewFootText = "Откачено · возвращена прошлая версия";
-      else if (task.status === "declined") previewFootText = "Отказ · сайт не изменялся";
-      else if (lastAtt) previewFootText = "Черновик · не применён к сайту";
+      if (task.status === "accepted") previewFootText = "Принято · живая версия" + verSuffix;
+      else if (task.status === "rolled_back") previewFootText = "Откачено · живая версия" + verSuffix;
+      else if (task.status === "declined") previewFootText = "Отказ · сайт не изменялся" + verSuffix;
+      else if (lastAtt && state.previewTab === "after") previewFootText = "Черновик · не применён к сайту";
     }
 
     const railSitesHtml = state.sites.map((s) => `
@@ -2513,7 +2618,7 @@
                   <span class="task-row-name">Текущая версия</span>
                 </span>
                 <span class="task-row-sub">
-                  <span class="task-row-desc">Живая версия сайта</span>
+                  <span class="task-row-desc">${vtInfo.current_head ? esc((vtInfo.current_branch || "main") + " · " + vtInfo.current_head) : "Живая версия сайта"}</span>
                   <span class="status-badge live">живая</span>
                 </span>
               </span>

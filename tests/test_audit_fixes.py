@@ -389,5 +389,164 @@ class AuditFixesTest(unittest.TestCase):
         self.assertIn("Открыть карточку", live_html)
         self.assertNotIn("Подробнее", live_html)
 
+    def _make_and_accept_manual(self, msg: str, page: str, files_dict: dict):
+        st, t = self.client.request("POST", "/api/tasks", {"site_id": 1, "source_message": msg, "in_chat": True})
+        self.assertEqual(st, 201, f"create task failed: {st} {t}")
+        st_u, _ = self.client.request("PUT", f"/api/tasks/{t['id']}", {
+            "title": msg[:48],
+            "page": page,
+            "files": list(files_dict.keys()),
+            "change": msg,
+            "expected_result": "OK",
+            "acceptance_checks": ["OK"],
+            "human_confirmed": True,
+        })
+        self.assertEqual(st_u, 200)
+        st_m, m = self.client.request(
+            "POST",
+            f"/api/tasks/{t['id']}/manual-submit",
+            {"raw_response": json.dumps({"summary": msg, "files": files_dict}, ensure_ascii=False)},
+        )
+        self.assertEqual(st_m, 200, f"manual run failed: {st_m} {m}")
+        st_a, a = self.client.request("POST", f"/api/tasks/{t['id']}/attempts/1/accept", {})
+        self.assertEqual(st_a, 200, f"accept failed: {st_a} {a}")
+        return a
+
+    def test_13_rollback_older_non_conflicting_task_preserves_later_edits(self):
+        self.client.request("POST", "/api/sites/1/checkout", {"branch": "main"})
+        _, orig_about = self.client.request("GET", "/site/s/open-city/live/about.html")
+        t_a = self._make_and_accept_manual(
+            "Изменить about.html для теста отката",
+            "about.html",
+            {"about.html": "<!doctype html><html><body><h1>ROLLBACK_A_MARKER</h1></body></html>"},
+        )
+        t_b = self._make_and_accept_manual(
+            "Изменить signup.html для теста отката",
+            "signup.html",
+            {"signup.html": "<!doctype html><html><body><h1>KEEP_B_MARKER</h1></body></html>"},
+        )
+
+        # Откатываем более раннюю задачу A (другой файл -> не конфликтует с B)
+        st_rb, rb = self.client.request("POST", f"/api/tasks/{t_a['id']}/rollback", {})
+        self.assertEqual(st_rb, 200, f"Expected 200 clean rollback, got {st_rb} {rb}")
+        self.assertEqual(rb["status"], "rolled_back")
+
+        # about.html вернулся, а signup.html сохранил правку B
+        _, live_about = self.client.request("GET", "/site/s/open-city/live/about.html")
+        _, live_signup = self.client.request("GET", "/site/s/open-city/live/signup.html")
+        self.assertNotIn("ROLLBACK_A_MARKER", live_about)
+        self.assertEqual(live_about, orig_about)
+        self.assertIn("KEEP_B_MARKER", live_signup)
+
+        # Коммит отката на русском языке
+        _, st_after = self.client.request("GET", "/api/state?site_id=1")
+        top_commit = st_after["version_tree"]["commits"][0]
+        self.assertIn("Откат правки", top_commit["message"])
+        self.assertNotIn("Revert", top_commit["message"])
+
+        # Повторный откат той же задачи -> 409
+        st_dup, dup = self.client.request("POST", f"/api/tasks/{t_a['id']}/rollback", {})
+        self.assertEqual(st_dup, 409)
+        self.assertIn("уже откачена", dup.get("error", "").lower())
+
+        # Убираем за собой задачу B
+        st_rb_b, _ = self.client.request("POST", f"/api/tasks/{t_b['id']}/rollback", {})
+        self.assertEqual(st_rb_b, 200)
+
+    def test_14_rollback_conflicting_older_task_returns_409_and_preserves_later_edits(self):
+        self.client.request("POST", "/api/sites/1/checkout", {"branch": "main"})
+        t1 = self._make_and_accept_manual(
+            "Правка lesson v1",
+            "lesson.html",
+            {"lesson.html": "<!doctype html><html><body><h1>LESSON_V1</h1></body></html>"},
+        )
+        t2 = self._make_and_accept_manual(
+            "Правка lesson v2 поверх v1",
+            "lesson.html",
+            {"lesson.html": "<!doctype html><html><body><h1>LESSON_V2</h1></body></html>"},
+        )
+
+        # Откат старой t1 конфликтует с t2 -> 409, v2 сохраняется
+        st_rb, rb = self.client.request("POST", f"/api/tasks/{t1['id']}/rollback", {})
+        self.assertEqual(st_rb, 409, f"Expected 409 conflict, got {st_rb} {rb}")
+        self.assertIn("lesson.html", rb.get("conflicts", []))
+
+        _, live_lesson = self.client.request("GET", "/site/s/open-city/live/lesson.html")
+        self.assertIn("LESSON_V2", live_lesson)
+
+        # Проверяем, что рабочий репозиторий остался чистым: откат t2 проходит без ошибок
+        st_rb2, _ = self.client.request("POST", f"/api/tasks/{t2['id']}/rollback", {})
+        self.assertEqual(st_rb2, 200)
+        st_rb1, _ = self.client.request("POST", f"/api/tasks/{t1['id']}/rollback", {})
+        self.assertEqual(st_rb1, 200)
+
+    def test_15_restore_version_syncs_task_statuses_and_skips_duplicate_restore(self):
+        self.client.request("POST", "/api/sites/1/checkout", {"branch": "main"})
+        _, st0 = self.client.request("GET", "/api/state?site_id=1")
+        h0 = st0["version_tree"]["current_head"]
+
+        t1 = self._make_and_accept_manual(
+            "Восстановление: правка about",
+            "about.html",
+            {"about.html": "<!doctype html><html><body><h1>RESTORE_TEST_1</h1></body></html>"},
+        )
+        t2 = self._make_and_accept_manual(
+            "Восстановление: правка signup",
+            "signup.html",
+            {"signup.html": "<!doctype html><html><body><h1>RESTORE_TEST_2</h1></body></html>"},
+        )
+
+        # Восстанавливаем версию h0 -> обе принятые после неё задачи должны стать rolled_back
+        st_res, res = self.client.request("POST", "/api/sites/1/restore", {"commit_hash": h0})
+        self.assertEqual(st_res, 200, f"restore failed: {st_res} {res}")
+        self.assertFalse(res.get("already_current"))
+        self.assertIn(t1["id"], res.get("rolled_back_tasks", []))
+        self.assertIn(t2["id"], res.get("rolled_back_tasks", []))
+        new_head = res["new_head"]
+
+        _, st1 = self.client.request("GET", "/api/state?site_id=1")
+        tasks_by_id = {t["id"]: t for t in st1["tasks"]}
+        self.assertEqual(tasks_by_id[t1["id"]]["status"], "rolled_back")
+        self.assertEqual(tasks_by_id[t2["id"]]["status"], "rolled_back")
+
+        # Повторное восстановление h0 не создаёт лишний пустой коммит
+        st_dup, res_dup = self.client.request("POST", "/api/sites/1/restore", {"commit_hash": h0})
+        self.assertEqual(st_dup, 200)
+        self.assertTrue(res_dup.get("already_current"))
+        self.assertEqual(res_dup["version_tree"]["current_head"], new_head)
+
+        # В дереве версий есть метаданные для UI (is_current_tree, on_current_branch, branch_labels)
+        top_c = res_dup["version_tree"]["commits"][0]
+        self.assertIn("is_current_tree", top_c)
+        self.assertIn("on_current_branch", top_c)
+        self.assertIn("branch_labels", top_c)
+
+    def test_16_rollback_task_from_other_branch_returns_409_clear_message(self):
+        self.client.request("POST", "/api/sites/1/checkout", {"branch": "main"})
+        _, st0 = self.client.request("GET", "/api/state?site_id=1")
+        h0 = st0["version_tree"]["current_head"]
+
+        t_main = self._make_and_accept_manual(
+            "Правка только в main",
+            "about.html",
+            {"about.html": "<!doctype html><html><body><h1>MAIN_ONLY_MARKER</h1></body></html>"},
+        )
+        # Создаём форк от h0 (там нет коммита t_main)
+        st_fk, fk = self.client.request("POST", "/api/sites/1/fork", {"name": "branch-check", "base_ref": h0})
+        self.assertEqual(st_fk, 200)
+
+        # Пробуем откатить t_main, находясь в форке -> 409 с понятным текстом про ветку
+        st_rb, rb = self.client.request("POST", f"/api/tasks/{t_main['id']}/rollback", {})
+        self.assertEqual(st_rb, 409, f"Expected 409 on wrong branch, got {st_rb} {rb}")
+        self.assertIn("ветк", rb.get("error", "").lower())
+
+        # Возвращаемся в main и чисто откатываем t_main
+        st_sw, _ = self.client.request("POST", "/api/sites/1/checkout", {"branch": "main"})
+        self.assertEqual(st_sw, 200)
+        st_rb_ok, rb_ok = self.client.request("POST", f"/api/tasks/{t_main['id']}/rollback", {})
+        self.assertEqual(st_rb_ok, 200, f"Expected 200 on main, got {st_rb_ok} {rb_ok}")
+        self.assertEqual(rb_ok["status"], "rolled_back")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
