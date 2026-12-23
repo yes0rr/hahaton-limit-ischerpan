@@ -108,6 +108,9 @@ class RepositoryTest(unittest.TestCase):
             "https://127.0.0.1/a/b",
             "https://localhost/a/b",
             "https://internal.local/a/b",
+            "https://127.0.0.1.nip.io/a/b",
+            "https://10-0-0-1.sslip.io/a/b",
+            "https://site.localtest.me/a/b",
             "git@github.com:a/b.git",
         ):
             with self.assertRaises(repository.RepositoryError):
@@ -188,6 +191,63 @@ class RepositoryTest(unittest.TestCase):
                 repository._resolve_site_root(repo_dir, "")
             self.assertEqual(ctx.exception.code, "multiple_sites_found")
             self.assertEqual(ctx.exception.detected_paths, ["alpha", "beta"])
+
+    def test_dns_ssrf_blocks_private_and_loopback_ips(self):
+        import socket
+        for bad_ip, family in (
+            ("127.0.0.1", socket.AF_INET),
+            ("10.0.0.5", socket.AF_INET),
+            ("192.168.1.10", socket.AF_INET),
+            ("169.254.169.254", socket.AF_INET),
+            ("::1", socket.AF_INET6),
+            ("::ffff:127.0.0.1", socket.AF_INET6),
+        ):
+            fake_info = [(family, socket.SOCK_STREAM, 6, "", (bad_ip, 443))]
+            with patch.object(repository.socket, "getaddrinfo", return_value=fake_info):
+                with self.assertRaises(repository.RepositoryError) as ctx:
+                    repository._assert_public_dns("https://evil.example/a/b.git")
+                self.assertEqual(ctx.exception.code, "forbidden_host")
+
+        ok_info = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("140.82.121.4", 443))]
+        with patch.object(repository.socket, "getaddrinfo", return_value=ok_info):
+            repository._assert_public_dns("https://github.com/Ket4uppp/zerno-i-par-demo.git")
+
+    def test_download_size_watchdog_and_free_disk_guard(self):
+        from collections import namedtuple
+        DiskUsage = namedtuple("DiskUsage", ["total", "used", "free"])
+        with patch.object(repository.shutil, "disk_usage", return_value=DiskUsage(10**9, 9 * 10**8, 50 * 1024 * 1024)):
+            with self.assertRaises(repository.RepositoryError) as ctx:
+                repository._check_free_disk_space(self.root)
+            self.assertEqual(ctx.exception.code, "insufficient_disk_space")
+            self.assertEqual(ctx.exception.status, 507)
+
+        with tempfile.TemporaryDirectory() as d:
+            mon = Path(d)
+            (mon / "big.bin").write_bytes(b"x" * 2048)
+
+            class FakeProc:
+                def __init__(self):
+                    self.killed = False
+                    self.returncode = -9
+                    import io
+                    self.stdout = io.BytesIO(b"")
+                    self.stderr = io.BytesIO(b"")
+
+                def poll(self):
+                    return -9 if self.killed else None
+
+                def kill(self):
+                    self.killed = True
+
+                def wait(self, timeout=None):
+                    return self.returncode
+
+            fake = FakeProc()
+            with patch.object(repository.subprocess, "Popen", return_value=fake):
+                with self.assertRaises(repository.RepositoryError) as ctx:
+                    repository._run_git_monitored(["clone"], mon, {}, 5, mon, max_bytes=1024)
+            self.assertTrue(fake.killed)
+            self.assertEqual(ctx.exception.code, "repo_too_large")
 
     def test_demo_editor_and_clarifier_work_on_repository_site(self):
         from backend import llm_service

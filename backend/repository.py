@@ -6,11 +6,13 @@ import json
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -28,6 +30,13 @@ _PREFERRED_STATIC_DIRS = (
 )
 _SKIP_SCAN_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".next", ".nuxt", ".cache"}
 _MAX_REPO_BYTES = 100 * 1024 * 1024
+_MAX_DOWNLOAD_BYTES = 120 * 1024 * 1024
+_MIN_FREE_DISK_BYTES = 250 * 1024 * 1024
+_FORBIDDEN_HOST_SUFFIXES = (
+    ".localhost", ".local", ".internal", ".invalid", ".lan", ".home",
+    ".nip.io", ".sslip.io", ".xip.io", ".localtest.me", ".lvh.me", ".vcap.me",
+)
+_NETWORK_GIT_COMMANDS = {"clone", "fetch", "ls-remote", "push"}
 
 _locks = {}
 _locks_guard = threading.Lock()
@@ -80,7 +89,7 @@ def write_metadata(path, info):
 
 def _is_forbidden_host(host):
     low = (host or "").strip().lower().rstrip(".")
-    if not low or low == "localhost" or low.endswith((".localhost", ".local", ".internal", ".invalid", ".lan", ".home")):
+    if not low or low == "localhost" or low.endswith(_FORBIDDEN_HOST_SUFFIXES):
         return True
     try:
         ipaddress.ip_address(low.strip("[]"))
@@ -88,6 +97,107 @@ def _is_forbidden_host(host):
     except ValueError:
         pass
     return not _HOST_RE.fullmatch(low)
+
+
+def _is_public_ip(addr):
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return (
+        addr.is_global
+        and not addr.is_private
+        and not addr.is_loopback
+        and not addr.is_link_local
+        and not addr.is_multicast
+        and not addr.is_reserved
+        and not addr.is_unspecified
+    )
+
+
+def _assert_public_dns(url):
+    host = (urlsplit(url).hostname or "").strip().lower().rstrip(".")
+    if _is_forbidden_host(host):
+        raise RepositoryError(
+            "Недопустимый хост репозитория. Укажите публичный домен Git-хостинга.",
+            400,
+            code="forbidden_host",
+            reason="Локальные адреса, IP-адреса и внутренние домены заблокированы из соображений безопасности.",
+            hint="Используйте публичный домен Git-хостинга (github.com, gitverse.ru, gitlab.com и др.).",
+        )
+    try:
+        infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    except OSError as error:
+        raise RepositoryError(
+            "Не удалось определить IP-адрес хоста репозитория (DNS).",
+            502,
+            code="network_error",
+            reason=f"Домен «{host}» не разрешается по DNS с сервера панели.",
+            hint="Проверьте правильность домена в ссылке и доступность DNS на сервере.",
+        ) from error
+    resolved = []
+    for family, _, _, _, sockaddr in infos:
+        if family in (socket.AF_INET, socket.AF_INET6) and sockaddr:
+            resolved.append(sockaddr[0])
+    if not resolved:
+        raise RepositoryError(
+            "Не удалось определить IP-адрес хоста репозитория.",
+            502,
+            code="network_error",
+            hint="Проверьте правильность домена в ссылке.",
+        )
+    for ip_str in resolved:
+        try:
+            addr = ipaddress.ip_address(ip_str.split("%", 1)[0])
+        except ValueError as error:
+            raise RepositoryError(
+                "Некорректный IP-адрес хоста репозитория.",
+                400,
+                code="forbidden_host",
+            ) from error
+        if not _is_public_ip(addr):
+            raise RepositoryError(
+                "Адрес репозитория ведёт на локальную или внутреннюю сеть и заблокирован.",
+                400,
+                code="forbidden_host",
+                reason=f"Домен «{host}» разрешается во внутренний или непубличный IP-адрес.",
+                hint="Подключайте только публичные Git-хостинги в интернете (например, github.com, gitverse.ru, gitlab.com).",
+            )
+
+
+def _dir_size_bytes(root):
+    total = 0
+    stack = [Path(root)]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(Path(entry.path))
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
+def _check_free_disk_space(path):
+    try:
+        usage = shutil.disk_usage(path)
+    except OSError:
+        return
+    if usage.free < _MIN_FREE_DISK_BYTES:
+        raise RepositoryError(
+            "На сервере недостаточно свободного места для загрузки репозитория.",
+            507,
+            code="insufficient_disk_space",
+            reason="Свободное место на диске сервера ниже безопасного порога (250 МБ).",
+            hint="Освободите место на диске сервера или удалите неиспользуемые сайты и повторите попытку.",
+        )
 
 
 def _clean_repo_segments(segments):
@@ -382,19 +492,105 @@ def _extract_requested_branch(args):
     return ""
 
 
-def git(args, cwd, url, token="", timeout=90):
-    requested_branch = _extract_requested_branch(args)
+def _run_git_monitored(args, cwd, env, timeout, monitor_dir, max_bytes):
+    proc = subprocess.Popen(
+        ["git", *args],
+        cwd=str(cwd),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    out_chunks = []
+    err_chunks = []
+
+    def _drain(stream, bucket):
+        try:
+            while True:
+                chunk = stream.read(8192)
+                if not chunk:
+                    break
+                bucket.append(chunk)
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    deadline = time.monotonic() + timeout
+    size_exceeded = False
+    timed_out = False
     try:
-        result = subprocess.run(
-            ["git", *args],
-            cwd=str(cwd),
-            env=_environment(url, token),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
+        while proc.poll() is None:
+            if monitor_dir is not None and max_bytes is not None and _dir_size_bytes(monitor_dir) > max_bytes:
+                size_exceeded = True
+                proc.kill()
+                break
+            if time.monotonic() > deadline:
+                timed_out = True
+                proc.kill()
+                break
+            time.sleep(0.2)
+    finally:
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+        t_out.join(timeout=2)
+        t_err.join(timeout=2)
+
+    if size_exceeded:
+        raise RepositoryError(
+            "Размер репозитория превышает лимит 100 МБ — загрузка остановлена.",
+            400,
+            code="repo_too_large",
+            reason="Объём загружаемых данных превысил допустимый лимит ещё во время скачивания.",
+            hint="Удалите тяжёлые видео/архивы или папку node_modules из репозитория либо вынесите статический сайт в отдельный репозиторий до 100 МБ.",
         )
+    if timed_out:
+        raise subprocess.TimeoutExpired(["git", *args], timeout)
+
+    stdout = b"".join(out_chunks).decode("utf-8", errors="replace")
+    stderr = b"".join(err_chunks).decode("utf-8", errors="replace")
+    return subprocess.CompletedProcess(["git", *args], proc.returncode, stdout, stderr)
+
+
+def git(args, cwd, url, token="", timeout=90):
+    subcmd = args[0] if args else ""
+    requested_branch = _extract_requested_branch(args)
+    if subcmd in _NETWORK_GIT_COMMANDS:
+        _assert_public_dns(url)
+    monitor_dir = None
+    max_bytes = None
+    if subcmd == "clone":
+        _check_free_disk_space(cwd)
+        monitor_dir = Path(cwd)
+        max_bytes = _MAX_DOWNLOAD_BYTES
+    elif subcmd == "fetch":
+        _check_free_disk_space(cwd)
+        monitor_dir = Path(cwd)
+        max_bytes = _dir_size_bytes(cwd) + _MAX_DOWNLOAD_BYTES
+
+    env = _environment(url, token)
+    try:
+        if monitor_dir is not None:
+            result = _run_git_monitored(args, cwd, env, timeout, monitor_dir, max_bytes)
+        else:
+            result = subprocess.run(
+                ["git", *args],
+                cwd=str(cwd),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+            )
     except subprocess.TimeoutExpired as error:
         raise RepositoryError(
             "Превышено время ожидания ответа от Git-репозитория.",
@@ -412,7 +608,7 @@ def git(args, cwd, url, token="", timeout=90):
             hint="Убедитесь, что Git установлен на сервере и доступен в переменной PATH.",
         ) from error
     if result.returncode:
-        _safe_log_git_error(args[0] if args else "git", result.stderr or result.stdout, token=token)
+        _safe_log_git_error(subcmd or "git", result.stderr or result.stdout, token=token)
         raise _classify_git_error(
             (result.stdout or "") + "\n" + (result.stderr or ""),
             token_used=bool(token),
