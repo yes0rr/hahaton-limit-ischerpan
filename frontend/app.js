@@ -298,6 +298,66 @@
   };
 
   state.previewWidth = state.settings.previewWidth || "375";
+
+  const AUTH_ROUTES = new Set(["login", "register"]);
+  const APP_ROUTES = new Set(["workspace", "sites", "profile", "settings"]);
+
+  function parseHashRoute() {
+    const raw = (window.location.hash || "").replace(/^#\/?/, "").split("?")[0].trim().toLowerCase();
+    if (AUTH_ROUTES.has(raw) || APP_ROUTES.has(raw)) return raw;
+    return "";
+  }
+
+  function setHashRoute(routeName, replace = false) {
+    const targetHash = "#/" + routeName;
+    if (window.location.hash === targetHash) return;
+    if (replace && window.history && typeof window.history.replaceState === "function") {
+      window.history.replaceState(null, "", targetHash);
+    } else {
+      window.location.hash = targetHash;
+    }
+  }
+
+  function applyHashRoute(opts = {}) {
+    const h = parseHashRoute();
+    if (!state.profile) {
+      const target = h === "register" ? "register" : "login";
+      state.authTab = target;
+      if (h !== target) setHashRoute(target, true);
+      return;
+    }
+    if (APP_ROUTES.has(h)) {
+      if (state.route !== h) state.settingsDraft = null;
+      state.route = h;
+    } else {
+      state.route = "workspace";
+      setHashRoute("workspace", true);
+    }
+    if (opts.renderNow) render();
+  }
+
+  function navigateTo(target, opts = {}) {
+    if (AUTH_ROUTES.has(target)) {
+      state.authTab = target;
+      state.authError = "";
+      setHashRoute(target, Boolean(opts.replace));
+      render();
+      return;
+    }
+    if (APP_ROUTES.has(target)) {
+      state.profileMenuOpen = false;
+      state.mobileDrawerOpen = false;
+      if (state.route !== target) state.settingsDraft = null;
+      state.route = target;
+      setHashRoute(target, Boolean(opts.replace));
+      render();
+    }
+  }
+
+  window.addEventListener("hashchange", () => {
+    if (!state.authChecked) return;
+    applyHashRoute({ renderNow: true });
+  });
   state.previewTab = state.settings.previewTab || "after";
 
   // ===== THEME =====
@@ -2718,6 +2778,7 @@
       <div class="profile-menu ${fromRail ? "from-rail" : ""}">
         <button type="button" class="menu-item" data-nav="workspace">${ICONS.home}<span>Обзор</span></button>
         <button type="button" class="menu-item" data-nav="sites">${ICONS.layers}<span>Мои сайты</span></button>
+        <button type="button" class="menu-item" data-nav="profile">${ICONS.user}<span>Профиль</span></button>
         <button type="button" class="menu-item" data-nav="settings">${ICONS.settings}<span>Настройки</span></button>
         <button type="button" class="menu-item" id="menuSwitchProfile">${ICONS.user}<span>Сменить профиль</span></button>
         <button type="button" class="menu-item danger" id="menuLogout">${ICONS.logout}<span>Выйти</span></button>
@@ -2773,6 +2834,7 @@
           <nav class="nav-list">
             <button type="button" class="nav-item ${state.route === "workspace" ? "active" : ""}" data-nav="workspace">${ICONS.home}<span>Обзор</span></button>
             <button type="button" class="nav-item ${state.route === "sites" ? "active" : ""}" data-nav="sites">${ICONS.layers}<span>Мои сайты</span></button>
+            <button type="button" class="nav-item ${state.route === "profile" ? "active" : ""}" data-nav="profile">${ICONS.user}<span>Профиль</span></button>
             <button type="button" class="nav-item ${state.route === "settings" ? "active" : ""}" data-nav="settings">${ICONS.settings}<span>Настройки</span></button>
           </nav>
         `}
@@ -3220,6 +3282,7 @@
           <div class="rail-sites">${railSitesHtml}</div>
           <div class="rail-bottom">
             <button type="button" class="rail-ico-btn" data-nav="sites" title="Мои сайты">${ICONS.layers}</button>
+            <button type="button" class="rail-ico-btn" data-nav="profile" title="Профиль">${ICONS.user}</button>
             <button type="button" class="rail-ico-btn" data-nav="settings" title="Настройки">${ICONS.settings}</button>
           </div>
         </nav>
@@ -3425,6 +3488,41 @@
     `;
   }
 
+  // ===== RENDER: PROFILE =====
+  function renderProfile() {
+    if (!state.settingsDraft) {
+      state.settingsDraft = {
+        ...state.settings,
+        name: (state.profile && state.profile.name) || "",
+        email: (state.profile && state.profile.email) || "",
+        avatar: (state.profile && state.profile.avatar) || "",
+      };
+    }
+    const d = state.settingsDraft;
+    return `
+      <div class="shell">
+        ${renderStandardSidebar("nav")}
+        <main class="page-main">
+          <div class="page-head">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px"><button type="button" class="btn btn-outline btn-xs mobile-menu-btn" id="btnMobileMenu" aria-label="Открыть меню">☰ Меню</button><h1>Профиль</h1></div>
+              <p>Данные аккаунта, аватар и безопасность входа</p>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" data-nav="settings">Настройки панели</button>
+          </div>
+
+          <div class="settings-wrap">
+${extractedProfileCard}
+            <div class="settings-actions">
+              <button type="button" class="btn btn-outline" id="btnCancelSettings">Отменить</button>
+              <button type="button" class="btn btn-green" id="btnSaveSettings">Сохранить профиль</button>
+            </div>
+          </div>
+        </main>
+      </div>
+    `;
+  }
+
   // ===== RENDER: SETTINGS (Mockup 5) =====
   function renderSettings() {
     if (!state.settingsDraft) {
@@ -3448,43 +3546,6 @@
           </div>
 
           <div class="settings-wrap">
-            <section class="settings-card">
-              <div class="settings-card-head">
-                <div class="settings-card-ico">${ICONS.user}</div>
-                <div>
-                  <h3>Профиль и вход</h3>
-                  <p>Имя, аватар и настройки сохраняются в базе данных на сервере.</p>
-                </div>
-              </div>
-              <div class="profile-grid">
-                <div class="profile-avatar-col">
-                  ${d.avatar ? `<div class="avatar lg"><img src="${esc(d.avatar)}" alt="" /></div>` : `<div class="avatar lg">${esc(initials(d.name))}</div>`}
-                  <label class="btn btn-outline btn-xs" style="cursor:pointer">
-                    Изменить фото
-                    <input type="file" id="setAvatarFile" accept="image/*" class="hidden" />
-                  </label>
-                </div>
-                <div style="display:flex;flex-direction:column;gap:10px">
-                  <div class="field" style="margin:0">
-                    <label for="setName">Имя</label>
-                    <input id="setName" class="input" value="${esc(d.name)}" placeholder="Ваше имя" />
-                  </div>
-                  <div class="field" style="margin:0">
-                    <label for="setEmail">Электронная почта</label>
-                    <input id="setEmail" type="email" class="input" value="${esc(d.email)}" readonly />
-                  </div>
-                  <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
-                    <div style="font-size:12.5px;font-weight:700">Смена пароля</div>
-                    <div class="setting-row-inline">
-                      <input id="setCurPass" type="password" class="input" placeholder="Текущий пароль" autocomplete="current-password" />
-                      <input id="setNewPass" type="password" class="input" placeholder="Новый пароль (от 8 символов)" autocomplete="new-password" />
-                      <button type="button" class="btn btn-outline btn-sm" id="btnChangePassword">Обновить пароль</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </section>
-
             <section class="settings-card">
               <div class="settings-card-head">
                 <div class="settings-card-ico">${ICONS.layers}</div>
@@ -3683,6 +3744,8 @@
 
     if (state.route === "sites") {
       app.innerHTML = renderMySites() + renderMobileDrawer();
+    } else if (state.route === "profile") {
+      app.innerHTML = renderProfile() + renderMobileDrawer();
     } else if (state.route === "settings") {
       app.innerHTML = renderSettings() + renderMobileDrawer();
     } else {
@@ -3701,7 +3764,9 @@
       state.onboarded = false;
       localStorage.removeItem(STORAGE_ONBOARDED);
     }
-    state.route = "workspace";
+    const requestedHash = parseHashRoute();
+    state.route = APP_ROUTES.has(requestedHash) ? requestedHash : "workspace";
+    setHashRoute(state.route, true);
     try {
       await loadServerState();
     } catch (e) {
@@ -3725,6 +3790,7 @@
     sessionStorage.removeItem(SESSION_API_CFG);
     state.authTab = "login";
     state.authError = "";
+    setHashRoute("login", true);
     render();
   }
 
@@ -3742,8 +3808,8 @@
     };
     const tabLogin = document.getElementById("tabLogin");
     const tabReg = document.getElementById("tabRegister");
-    if (tabLogin) tabLogin.onclick = () => { state.authTab = "login"; state.authError = ""; render(); };
-    if (tabReg) tabReg.onclick = () => { state.authTab = "register"; state.authError = ""; render(); };
+    if (tabLogin) tabLogin.onclick = () => navigateTo("login");
+    if (tabReg) tabReg.onclick = () => navigateTo("register");
 
     const nameInp = document.getElementById("authName");
     if (nameInp) nameInp.oninput = (e) => { state.authFormName = e.target.value; };
@@ -3920,10 +3986,7 @@
     document.querySelectorAll("[data-nav]").forEach((el) => {
       el.onclick = () => {
         const target = el.getAttribute("data-nav");
-        state.profileMenuOpen = false;
-        state.settingsDraft = null;
-        state.route = target;
-        render();
+        navigateTo(target);
       };
     });
 
@@ -4342,7 +4405,7 @@
     }
 
     // Settings page events
-    if (state.route === "settings" && state.settingsDraft) {
+    if ((state.route === "settings" || state.route === "profile") && state.settingsDraft) {
       const d = state.settingsDraft;
       const setName = document.getElementById("setName");
       if (setName) setName.oninput = (e) => { d.name = e.target.value; };
@@ -4477,14 +4540,17 @@
       if (me && me.user) {
         setProfileFromUser(me.user);
         state.authChecked = true;
+        applyHashRoute();
         await loadServerState();
       } else {
         state.profile = null;
         state.authChecked = true;
+        applyHashRoute();
       }
     } catch (e) {
       state.profile = null;
       state.authChecked = true;
+      applyHashRoute();
       if (e && e.status && e.status !== 401) {
         toast("Не удалось подключиться к серверу: " + e.message, "error");
       }
