@@ -10,6 +10,9 @@
 """
 
 import json
+import logging
+
+logger = logging.getLogger(__name__)
 import math
 import re
 import time
@@ -243,7 +246,7 @@ def _try_llm_json(
     model = ollama_agent.normalize_model(cfg.get("LLM_MODEL"))
     # Для локального Ollama используем /api/chat с think=False и строгой JSON-схемой
     ollama_url = ollama_agent.endpoint(base_url)
-    if ollama_url and ("localhost:11434" in ollama_url or "127.0.0.1:11434" in ollama_url):
+    if ollama_url and ollama_agent.is_local_ollama_url(ollama_url):
         attempts = [
             (system_prompt, user_prompt, temperature),
             (
@@ -1211,11 +1214,11 @@ def get_constructor_ai_status(
         return dict(res)
 
     low_base = base_url.lower()
-    is_local_ollama = "localhost:11434" in low_base or "127.0.0.1:11434" in low_base
+    is_local_ollama = ollama_agent.is_local_ollama_url(low_base)
     is_local_http = "localhost" in low_base or "127.0.0.1" in low_base
 
     if is_local_ollama:
-        probe_url = ollama_agent.tags_endpoint(base_url) or "http://127.0.0.1:11434/api/tags"
+        probe_url = ollama_agent.tags_endpoint(base_url) or f"{ollama_agent.DEFAULT_OLLAMA_ORIGIN}/api/tags"
         alive = _probe_http_alive(probe_url, timeout=1.5)
         res = {
             "ok": True,
@@ -1246,7 +1249,7 @@ def get_constructor_ai_status(
             "provider": "none",
             "model": model,
             "label": "ИИ не подключён (режим шаблонов)",
-            "reason": "Поддерживается только локальная Ollama (http://127.0.0.1:11434)",
+            "reason": f"Поддерживается только локальная Ollama ({ollama_agent.DEFAULT_OLLAMA_ORIGIN})",
         }
 
     _AI_STATUS_CACHE[cache_key] = (now, res)
@@ -1324,7 +1327,7 @@ def _call_llm_raw(
     api_key = cfg.get("LLM_API_KEY", "").strip() or "ollama"
 
     ollama_url = ollama_agent.endpoint(base_url)
-    if ollama_url and ("localhost:11434" in ollama_url or "127.0.0.1:11434" in ollama_url):
+    if ollama_url and ollama_agent.is_local_ollama_url(ollama_url):
         payload = {
             "model": model,
             "stream": False,
@@ -1427,8 +1430,8 @@ def _try_llm_json_with_repair(
             parsed = _extract_json_block(first_text)
             if isinstance(parsed, dict) and not _looks_like_echo(parsed):
                 return parsed, ""
-        except Exception:
-            pass
+        except (ValueError, TypeError, KeyError) as exc:
+            logger.debug("Первый ответ конструктора не разобран как JSON: %s", exc)
 
     repair_prompt = (
         f"Твой прошлый ответ не является валидным JSON.\n"

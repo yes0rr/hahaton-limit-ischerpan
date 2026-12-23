@@ -5,7 +5,7 @@ import re
 import secrets
 import threading
 import time
-from http.cookies import SimpleCookie
+from http.cookies import CookieError, SimpleCookie
 from typing import Dict, List, Tuple
 
 SESSION_COOKIE_NAME = "nm_session"
@@ -102,7 +102,7 @@ def verify_password(password: str, stored_hash: str) -> bool:
             dklen=len(expected),
             maxmem=max(_SCRYPT_MAXMEM, 128 * r * n * 2),
         )
-    except Exception:
+    except (ValueError, TypeError):
         return False
     return hmac.compare_digest(dk, expected)
 
@@ -122,7 +122,7 @@ def parse_session_cookie(cookie_header: str) -> str:
     jar = SimpleCookie()
     try:
         jar.load(cookie_header)
-    except Exception:
+    except (CookieError, ValueError, TypeError):
         return ""
     morsel = jar.get(SESSION_COOKIE_NAME)
     if not morsel:

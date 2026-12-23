@@ -3,11 +3,14 @@
 import http.client
 import base64
 import json
+import logging
 import os
 import re
-from http.cookies import SimpleCookie
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urljoin, urlsplit
+
+logger = logging.getLogger(__name__)
 
 
 MAX_BODY = 12 * 1024 * 1024
@@ -235,7 +238,7 @@ class Gateway(BaseHTTPRequestHandler):
         cookie = SimpleCookie()
         try:
             cookie.load(self.headers.get("Cookie", ""))
-        except Exception:
+        except (CookieError, ValueError, TypeError):
             cookie = SimpleCookie()
         demo = cookie.get("nm_demo_mode")
         use_demo = demo is not None and demo.value == "1"
@@ -268,7 +271,8 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", gateway_port), Gateway)
     server.backend_port = backend_port
     server.demo_port = int(os.environ.get("PANEL_DEMO_PORT", "8002"))
-    print(f"Panel proxy is listening at {server.server_address} -> 127.0.0.1:{backend_port}", flush=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
+    logger.info("Panel proxy is listening at %s -> 127.0.0.1:%s", server.server_address, backend_port)
     server.serve_forever()
 
 

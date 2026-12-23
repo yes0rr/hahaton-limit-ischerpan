@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import logging
+
+logger = logging.getLogger(__name__)
 import os
 import threading
 import time
@@ -189,7 +192,7 @@ def preload_model_async() -> None:
                 flush=True,
             )
         except Exception as exc:
-            print(f"[voice] Прогрев Whisper пропущен: {exc}", flush=True)
+            logger.warning("[voice] Прогрев Whisper пропущен: %s", exc)
 
     threading.Thread(target=_worker, name="whisper-preload", daemon=True).start()
 

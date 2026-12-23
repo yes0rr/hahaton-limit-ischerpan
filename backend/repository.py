@@ -3,6 +3,9 @@
 import base64
 import ipaddress
 import json
+import logging
+
+logger = logging.getLogger(__name__)
 import os
 import re
 import shutil
@@ -384,7 +387,7 @@ def _safe_log_git_error(subcommand, stderr_text, token=""):
     cleaned = re.sub(r"Basic\s+[A-Za-z0-9+/=]+", "Basic ***", cleaned, flags=re.I)
     first_lines = " | ".join(line.strip() for line in cleaned.splitlines()[:4] if line.strip())
     if first_lines:
-        print(f"[repository.git] {subcommand} failed: {first_lines[:400]}", file=sys.stderr, flush=True)
+        logger.warning("[repository.git] %s failed: %s", subcommand, first_lines[:400])
 
 
 def _classify_git_error(raw_output, *, token_used=False, requested_branch=""):

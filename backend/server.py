@@ -1,5 +1,8 @@
 import hashlib
 import json
+import logging
+
+logger = logging.getLogger(__name__)
 import mimetypes
 import os
 import re
@@ -868,6 +871,8 @@ class AppHandler(BaseHTTPRequestHandler):
             self.send_error(404, "Not found")
         except _HttpError as e:
             return self._send_json({"error": e.message, **e.extra}, e.status)
+        except SandboxViolation as e:
+            return self._send_json({"error": str(e)}, 404)
         except GitOpError as e:
             return self._send_json({"error": e.message, "conflicts": e.conflicts}, e.status)
         except Exception:
@@ -1806,7 +1811,7 @@ class AppHandler(BaseHTTPRequestHandler):
                                     cancel_ev=cancel_ev,
                                 )
                             except Exception:
-                                pass
+                                logger.exception("Необработанная ошибка в фоновом потоке агента для задачи #%s", task_id)
 
                         t_worker = threading.Thread(target=_bg_worker, daemon=True)
                         t_worker.start()
@@ -1978,7 +1983,8 @@ def main():
         allow_reuse_address = True
 
     server = _AppServer(("127.0.0.1", port), AppHandler)
-    print(f"Notamedia AI Guard prototype running at http://127.0.0.1:{port}", flush=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
+    logger.info("Notamedia AI Guard prototype running at http://127.0.0.1:%s", port)
     server.serve_forever()
 
 

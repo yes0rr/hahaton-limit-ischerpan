@@ -1,5 +1,6 @@
 import ast
 import json
+import logging
 import os
 import re
 import urllib.error
@@ -10,7 +11,9 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import ollama_agent
 from .sandbox import PRIMARY_SITE_SLUG, ROOT_DIR, get_site_allowed_files, read_workspace_files
 
-DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
+logger = logging.getLogger(__name__)
+DEFAULT_OLLAMA_ORIGIN = ollama_agent.DEFAULT_OLLAMA_ORIGIN
+DEFAULT_OLLAMA_BASE_URL = ollama_agent.DEFAULT_OLLAMA_BASE_URL
 DEFAULT_OLLAMA_MODEL = ollama_agent.DEFAULT_OLLAMA_MODEL
 
 
@@ -138,8 +141,8 @@ def _parse_editor_response(text: str, fallback_filename: str = "index.html") -> 
                 "summary": obj.get("summary") or "Правка подготовлена языковой моделью",
                 "files": obj["files"],
             }
-    except Exception:
-        pass
+    except (ValueError, TypeError, KeyError) as exc:
+        logger.debug("Ответ модели не разобран как JSON-блок, пробуем фолбэк: %s", exc)
 
     # Последний фолбэк: ```html ... ```
     m_code = re.search(r"```(html|css|js|javascript)\s*\n(.*?)```", text, flags=re.S | re.I)
@@ -166,7 +169,7 @@ def _call_openai_compat(
     ollama_url = ollama_agent.endpoint(base_url)
     if not ollama_url:
         raise ollama_agent.AgentError(
-            "ИИ работает только через локальную Ollama (http://127.0.0.1:11434, модель qwen3:4b)."
+            f"ИИ работает только через локальную Ollama ({DEFAULT_OLLAMA_ORIGIN}, модель {DEFAULT_OLLAMA_MODEL})."
         )
 
     clean_model = _normalize_ollama_model(model)
@@ -207,7 +210,7 @@ def _call_openai_compat(
                 "Qwen в Ollama не успел ответить за 85 сек. Нажмите «Повторить» или упростите запрос."
             ) from e
         raise ollama_agent.AgentError(
-            "Локальная Ollama (http://127.0.0.1:11434) недоступна. Запустите Ollama с моделью qwen3:4b и повторите запрос."
+            f"Локальная Ollama ({DEFAULT_OLLAMA_ORIGIN}) недоступна. Запустите Ollama с моделью {DEFAULT_OLLAMA_MODEL} и повторите запрос."
         ) from e
     except Exception as e:
         if "timed out" in str(e).lower():
@@ -240,7 +243,7 @@ def clarify_task(
             files = read_workspace_files(site_slug=site_slug)
             return ollama_agent.plan(cfg, task, files)
         raise ollama_agent.AgentError(
-            "ИИ работает только через локальную Ollama (http://127.0.0.1:11434, модель qwen3:4b)."
+            f"ИИ работает только через локальную Ollama ({DEFAULT_OLLAMA_ORIGIN}, модель {DEFAULT_OLLAMA_MODEL})."
         )
 
     # Умный Демо-агент-уточнитель (работает без ключа и покрывает T1–T8 на демо-сайте + любые подключённые репозитории)
@@ -846,7 +849,7 @@ def run_editor_agent(
         if ollama_agent.endpoint(cfg["LLM_BASE_URL"]):
             return ollama_agent.edit_site(cfg, task, workspace_files, rejection_comment)
         raise ollama_agent.AgentError(
-            "ИИ работает только через локальную Ollama (http://127.0.0.1:11434, модель qwen3:4b)."
+            f"ИИ работает только через локальную Ollama ({DEFAULT_OLLAMA_ORIGIN}, модель {DEFAULT_OLLAMA_MODEL})."
         )
 
     # ДЕМО-АГЕНТ (полностью рабочий локальный исполнитель по T1-T8 на демо-сайте и произвольным задачам на любых репозиториях)
@@ -1132,8 +1135,8 @@ def run_reviewer_agent(
                 notes = res.get("notes", [])
                 if notes:
                     return notes
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Удалённый агент-проверяющий недоступен, используем локальный разбор: %s", exc)
 
     # Локальный Агент-проверяющий (анализирует diff построчно)
     notes: List[Dict[str, str]] = []
