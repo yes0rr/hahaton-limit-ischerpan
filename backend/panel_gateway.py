@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 import re
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -82,7 +83,7 @@ class Gateway(BaseHTTPRequestHandler):
             raise ValueError("Request is too large")
         return self.rfile.read(length) if length > 0 else b""
 
-    def proxy(self, preview: bool):
+    def proxy(self, preview: bool, backend_port: int, mode_cookie=None):
         try:
             body = self.read_body(MAX_BODY) if self.command in {"POST", "PUT", "PATCH", "DELETE"} else None
         except ValueError:
@@ -95,7 +96,6 @@ class Gateway(BaseHTTPRequestHandler):
             if val is not None:
                 req_headers[name] = val
 
-        backend_port = self.server.backend_port
         connection = http.client.HTTPConnection("127.0.0.1", backend_port, timeout=205)
         try:
             connection.request(
@@ -121,7 +121,10 @@ class Gateway(BaseHTTPRequestHandler):
             connection.close()
 
         if preview and status == 200 and mime.startswith("text/html"):
-            content = self.inline_preview_assets(content, req_headers.get("Cookie"))
+            content = self.inline_preview_assets(content, req_headers.get("Cookie"), backend_port)
+
+        if mode_cookie and 200 <= status < 300:
+            set_cookies.append(mode_cookie)
 
         self.write_response(
             status,
@@ -132,7 +135,7 @@ class Gateway(BaseHTTPRequestHandler):
             preview=preview,
         )
 
-    def inline_preview_assets(self, content: bytes, cookie_header=None) -> bytes:
+    def inline_preview_assets(self, content: bytes, cookie_header=None, backend_port=None) -> bytes:
         # A sandboxed page has an opaque origin, so its asset requests do not carry
         # the session cookie. Embed local assets from the same workspace.
         try:
@@ -147,7 +150,7 @@ class Gateway(BaseHTTPRequestHandler):
         ):
             if not re.search(pattern, page, re.I):
                 continue
-            connection = http.client.HTTPConnection("127.0.0.1", self.server.backend_port, timeout=10)
+            connection = http.client.HTTPConnection("127.0.0.1", backend_port or self.server.backend_port, timeout=10)
             try:
                 connection.request("GET", directory + "/" + filename, headers=asset_headers)
                 response = connection.getresponse()
@@ -177,7 +180,24 @@ class Gateway(BaseHTTPRequestHandler):
         if not safe and sec_fetch and sec_fetch != "same-origin":
             self.json_response(403, {"error": "Откройте панель в браузере"})
             return
-        self.proxy(preview=path.startswith("/site/"))
+        cookie = SimpleCookie()
+        try:
+            cookie.load(self.headers.get("Cookie", ""))
+        except Exception:
+            cookie = SimpleCookie()
+        demo = cookie.get("nm_demo_mode")
+        use_demo = demo is not None and demo.value == "1"
+        marker = None
+        if path == "/api/demo-login" and self.command == "POST":
+            use_demo = True
+            marker = "nm_demo_mode=1; Path=/; Max-Age=604800; Secure; HttpOnly; SameSite=Lax"
+        elif path in {"/api/login", "/api/register"} and self.command == "POST":
+            use_demo = False
+            marker = "nm_demo_mode=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"
+        elif path == "/api/logout" and self.command == "POST":
+            marker = "nm_demo_mode=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"
+        port = self.server.demo_port if use_demo else self.server.backend_port
+        self.proxy(preview=path.startswith("/site/"), backend_port=port, mode_cookie=marker)
 
     do_GET = dispatch
     do_HEAD = dispatch
@@ -193,6 +213,7 @@ def main():
     gateway_port = int(os.environ.get("PANEL_GATEWAY_PORT", 18081))
     server = ThreadingHTTPServer(("127.0.0.1", gateway_port), Gateway)
     server.backend_port = backend_port
+    server.demo_port = int(os.environ.get("PANEL_DEMO_PORT", 8002))
     print(f"Panel proxy is listening at {server.server_address} -> 127.0.0.1:{backend_port}", flush=True)
     server.serve_forever()
 

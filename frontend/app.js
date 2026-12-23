@@ -2140,6 +2140,8 @@
               <button type="submit" class="btn btn-green btn-full" ${state.authSubmitting ? "disabled" : ""}>${state.authSubmitting ? "Подождите..." : (isReg ? "Создать аккаунт" : "Войти")}</button>
             </form>
 
+            ${!isReg ? '<button type="button" class="btn btn-outline btn-full" id="btnGuestLogin">Войти в демо</button><p class="auth-lead demo-login-note">Откроется общая учебная копия сайта «Центр „Открытый город“».</p>' : ""}
+
             <div class="auth-divider">или продолжить с</div>
             <div class="oauth-grid">
               <button type="button" class="btn btn-outline" id="oauthGoogle">${ICONS.google}<span>Google</span></button>
@@ -3138,6 +3140,17 @@
   }
 
   function bindAuthEvents() {
+    const guest = document.getElementById("btnGuestLogin");
+    if (guest) guest.onclick = async () => {
+      try {
+        const result = await api("/api/demo-login", { method: "POST", body: "{}", skipAuthRedirect: true });
+        state.onboarded = true;
+        await completeServerAuth(result.user);
+      } catch (error) {
+        state.authError = error.message || "Не удалось открыть демо.";
+        render();
+      }
+    };
     const tabLogin = document.getElementById("tabLogin");
     const tabReg = document.getElementById("tabRegister");
     if (tabLogin) tabLogin.onclick = () => { state.authTab = "login"; state.authError = ""; render(); };

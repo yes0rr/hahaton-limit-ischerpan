@@ -3,6 +3,7 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import sys
 import threading
 import time
@@ -927,6 +928,18 @@ class AppHandler(BaseHTTPRequestHandler):
 
         try:
             # Маршруты авторизации (доступны без сессии)
+            if path == "/api/demo-login" and os.environ.get("ENABLE_DEMO_LOGIN") == "1":
+                email = "demo@notamedia.invalid"
+                user = get_user_by_email(email)
+                if not user:
+                    user = create_user(email, "Демо-аккаунт", hash_password(secrets.token_urlsafe(32)))
+                    user = user or get_user_by_email(email)
+                if not user:
+                    return self._send_json({"error": "Не удалось открыть демо-аккаунт."}, 503)
+                raw_token, token_hash = generate_session_token()
+                create_session(user["id"], token_hash, ttl_seconds=SESSION_TTL_SECONDS)
+                cookie = build_session_cookie(raw_token, secure=self._is_https_request(), max_age=SESSION_TTL_SECONDS)
+                return self._send_json({"user": self._public_user(user)}, 200, extra_headers=[("Set-Cookie", cookie)])
             if path == "/api/logout":
                 raw_token = parse_session_cookie(self.headers.get("Cookie", ""))
                 if raw_token:
