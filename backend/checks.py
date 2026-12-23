@@ -63,7 +63,7 @@ def run_auto_checks(
 
     # 1. Песочница
     allowed_set = set(get_site_allowed_files(task.get("site_slug", PRIMARY_SITE_SLUG)))
-    all_allowed = all(f in allowed_set for f in proposed_files.keys())
+    all_allowed = all(f in allowed_set for f in proposed_files)
     results.append(
         {
             "id": "sandbox_only",

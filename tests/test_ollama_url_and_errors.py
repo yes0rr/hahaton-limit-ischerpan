@@ -1,3 +1,4 @@
+from typing import ClassVar
 import http.client
 import io
 import json
@@ -20,7 +21,7 @@ import backend.server as srv_mod
 
 class _FakeOllamaHandler(BaseHTTPRequestHandler):
     mode = "ok"
-    requests = []
+    requests: ClassVar[list] = []
 
     def log_message(self, format, *args):
         pass

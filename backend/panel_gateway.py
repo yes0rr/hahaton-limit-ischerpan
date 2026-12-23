@@ -178,7 +178,7 @@ class Gateway(BaseHTTPRequestHandler):
             if not result:
                 return m.group(0)
             data, mime, _ = result
-            if not (mime.startswith("image/") or mime.startswith("font/") or mime in {"application/font-woff", "application/vnd.ms-fontobject"}):
+            if not (mime.startswith(("image/", "font/")) or mime in {"application/font-woff", "application/vnd.ms-fontobject"}):
                 return m.group(0)
             return 'url("data:' + mime + ';base64,' + base64.b64encode(data).decode("ascii") + '")'
 

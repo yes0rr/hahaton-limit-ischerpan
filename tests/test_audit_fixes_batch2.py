@@ -144,7 +144,7 @@ class AuditFixesBatch2Test(unittest.TestCase):
 
     def test_03_demo_login_preserves_settings_and_system_theme(self):
         c = ApiClient(self.base_url)
-        st1, d1 = c.request("POST", "/api/demo-login", {})
+        st1, _d1 = c.request("POST", "/api/demo-login", {})
         self.assertEqual(st1, 200)
         st_p, patched = c.request(
             "PATCH",

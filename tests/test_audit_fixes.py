@@ -7,7 +7,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 import urllib.error
@@ -109,10 +108,10 @@ class AuditFixesTest(unittest.TestCase):
             self.assertIn(k, ids, f"Missing preset {k}")
 
     def test_02_k1_k2_put_task_validation_and_whitelist(self):
-        st, data = self.client.request("GET", "/api/state")
+        _st, data = self.client.request("GET", "/api/state")
         tid = data["tasks"][0]["id"]
         # К-1: невалидный статус не должен ронять сервер
-        st1, r1 = self.client.request("PUT", f"/api/tasks/{tid}", {"status": "INVALID_STATUS"})
+        st1, _r1 = self.client.request("PUT", f"/api/tasks/{tid}", {"status": "INVALID_STATUS"})
         self.assertEqual(st1, 400)
         # К-2: запрет прямого accepted / accepted_commit_hash / path traversal
         st2, _ = self.client.request("PUT", f"/api/tasks/{tid}", {"status": "accepted"})
@@ -199,7 +198,7 @@ class AuditFixesTest(unittest.TestCase):
         self.client.request("POST", f"/api/tasks/{tid}/clarify", {"mode": "demo"})
         self.client.request("PUT", f"/api/tasks/{tid}", {"human_confirmed": True})
         # Вызываем с недоступным LLM_BASE_URL -> должна вернуться ошибка, но статус вернуться в confirmed!
-        st_err, err_res = self.client.request(
+        st_err, _err_res = self.client.request(
             "POST",
             f"/api/tasks/{tid}/run-agent",
             {
@@ -533,7 +532,7 @@ class AuditFixesTest(unittest.TestCase):
             {"about.html": "<!doctype html><html><body><h1>MAIN_ONLY_MARKER</h1></body></html>"},
         )
         # Создаём форк от h0 (там нет коммита t_main)
-        st_fk, fk = self.client.request("POST", "/api/sites/1/fork", {"name": "branch-check", "base_ref": h0})
+        st_fk, _fk = self.client.request("POST", "/api/sites/1/fork", {"name": "branch-check", "base_ref": h0})
         self.assertEqual(st_fk, 200)
 
         # Пробуем откатить t_main, находясь в форке -> 409 с понятным текстом про ветку

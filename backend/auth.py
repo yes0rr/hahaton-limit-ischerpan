@@ -187,9 +187,7 @@ def check_login_rate_limit(client_ip: str, email_lower: str) -> bool:
             return False
         if email_key and len(_prune(_failed_logins_email, email_key, cutoff)) >= _RATE_LIMIT_MAX_FAILS:
             return False
-        if len(_prune(_failed_logins_ip, ip_key, cutoff)) >= _RATE_LIMIT_IP_MAX_FAILS:
-            return False
-        return True
+        return not len(_prune(_failed_logins_ip, ip_key, cutoff)) >= _RATE_LIMIT_IP_MAX_FAILS
 
 
 def record_login_failure(client_ip: str, email_lower: str) -> None:
@@ -252,9 +250,7 @@ def check_password_change_rate_limit(client_ip: str, user_id: int) -> bool:
         _sweep_stale_buckets(now, cutoff)
         if len(_prune(_failed_pw_change_user, user_id, cutoff)) >= _PW_CHANGE_LIMIT_MAX:
             return False
-        if len(_prune(_failed_pw_change_ip, ip_key, cutoff)) >= _PW_CHANGE_IP_LIMIT_MAX:
-            return False
-        return True
+        return not len(_prune(_failed_pw_change_ip, ip_key, cutoff)) >= _PW_CHANGE_IP_LIMIT_MAX
 
 
 def record_password_change_failure(client_ip: str, user_id: int) -> None:

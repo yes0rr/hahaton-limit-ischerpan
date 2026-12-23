@@ -1,3 +1,4 @@
+from typing import ClassVar
 import http.client
 import json
 import os
@@ -16,7 +17,7 @@ import backend.constructor_ai as cai_mod
 
 
 class _MockOpenAIHandler(BaseHTTPRequestHandler):
-    responses = []
+    responses: ClassVar[list] = []
     calls = 0
 
     def log_message(self, format, *args):

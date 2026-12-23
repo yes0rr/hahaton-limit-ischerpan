@@ -22,9 +22,9 @@ if str(ROOT_DIR) not in sys.path:
 
 os.environ.setdefault("VOICE_PRELOAD", "0")
 
-from backend import db as backend_db  # noqa: E402
-from backend import server as backend_server  # noqa: E402
-from backend import speech as backend_speech  # noqa: E402
+from backend import db as backend_db
+from backend import server as backend_server
+from backend import speech as backend_speech
 
 
 class VoiceEndpointTest(unittest.TestCase):

@@ -86,7 +86,6 @@ from backend.db import (
     list_site_audit,
     list_sites,
     list_tasks,
-    reset_db,
     save_constructor_draft,
     seed_preset_messages,
     update_attempt_decision,
@@ -103,7 +102,6 @@ from backend.git_ops import (
     get_version_tree,
     is_commit_ancestor,
     merge_fork_to_main,
-    reset_demo_workspace,
     restore_commit_version,
     rollback_task_change,
     switch_branch,
@@ -234,7 +232,7 @@ def _get_git_cached(slug: str):
     return glog, vtree
 
 
-def _invalidate_git_cache(slug: str = None):
+def _invalidate_git_cache(slug: str | None = None):
     if slug:
         _GIT_CACHE.pop(slug, None)
     else:
@@ -242,7 +240,7 @@ def _invalidate_git_cache(slug: str = None):
 
 
 class _HttpError(Exception):
-    def __init__(self, message: str, status: int = 400, extra: dict = None):
+    def __init__(self, message: str, status: int = 400, extra: dict | None = None):
         super().__init__(message)
         self.message = message
         self.status = status
@@ -725,7 +723,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     return self._send_file(safe_asset(root, rel_asset))
 
             # 2. Обратная совместимость для основного сайта (требует авторизации)
-            if path == "/site/live" or path == "/site/live/" or path.startswith("/site/live/") or path.startswith("/site/staging/"):
+            if path in ("/site/live", "/site/live/") or path.startswith(("/site/live/", "/site/staging/")):
                 user = self._require_auth()
                 if not user:
                     return
@@ -1076,7 +1074,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 body = self._read_json_body()
 
                 # Запрещаем прямую запись служебных полей (коммиты, снапшоты, исходное сообщение)
-                forbidden = [k for k in body.keys() if k not in _PUT_EDITABLE_FIELDS]
+                forbidden = [k for k in body if k not in _PUT_EDITABLE_FIELDS]
                 if forbidden:
                     return self._send_json(
                         {"error": f"Поля {', '.join(forbidden)} нельзя изменять напрямую через PUT /api/tasks/:id."},

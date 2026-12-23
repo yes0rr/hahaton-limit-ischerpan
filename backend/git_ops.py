@@ -59,14 +59,7 @@ def validate_branch_name(branch_name: str) -> str:
     if not cleaned:
         raise GitOpError("Укажите название ветки.", status=400)
     if (
-        cleaned.startswith("-")
-        or cleaned.startswith("/")
-        or cleaned.endswith("/")
-        or cleaned.endswith(".lock")
-        or ".." in cleaned
-        or "//" in cleaned
-        or "@{" in cleaned
-        or not _BRANCH_RE.match(cleaned)
+        cleaned.startswith(("-", "/")) or cleaned.endswith(("/", ".lock")) or ".." in cleaned or "//" in cleaned or "@{" in cleaned or not _BRANCH_RE.match(cleaned)
     ):
         raise GitOpError(
             "Недопустимое название ветки. Используйте латинские буквы, цифры, дефис, подчёркивание или «/».",

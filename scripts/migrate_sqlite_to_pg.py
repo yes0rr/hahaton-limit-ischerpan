@@ -33,7 +33,7 @@ SERIAL_TABLES = (
 
 
 def _row_val(row: sqlite3.Row, key: str, default):
-    return row[key] if key in row.keys() and row[key] is not None else default
+    return row[key] if key in row and row[key] is not None else default
 
 
 def _has_table(conn: sqlite3.Connection, name: str) -> bool:
@@ -54,7 +54,7 @@ def _fetch_all(conn: sqlite3.Connection, table: str, order_by: str = "id ASC"):
 def migrate(sqlite_path: Path, pg_url: str, truncate: bool = False) -> dict:
     if not sqlite_path.exists():
         raise FileNotFoundError(f"Файл SQLite не найден: {sqlite_path}")
-    if not (pg_url.startswith("postgresql://") or pg_url.startswith("postgres://")):
+    if not pg_url.startswith(("postgresql://", "postgres://")):
         raise ValueError("Укажите корректный DATABASE_URL, начинающийся с postgresql://")
 
     os.environ["DATABASE_URL"] = pg_url

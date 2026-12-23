@@ -19,7 +19,7 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 from backend import ollama_agent
-from backend.llm_service import _call_openai_compat, _extract_json_block, load_env_config, model_config
+from backend.llm_service import _call_openai_compat, _extract_json_block, model_config
 
 # Разрешённые типы блоков для генерации и добавления
 ALLOWED_BLOCK_TYPES = {
@@ -130,9 +130,7 @@ def _contrast_ratio(fg: str, bg: str) -> Optional[float]:
 def _can_try_llm(cfg: Dict[str, str]) -> bool:
     """Проверяем, задан ли локальный адрес Ollama."""
     base = cfg.get("LLM_BASE_URL", "").strip().lower()
-    if "localhost" in base or "127.0.0.1" in base:
-        return True
-    return False
+    return bool("localhost" in base or "127.0.0.1" in base)
 
 
 CONSTRUCTOR_HINTS_SCHEMA: Dict[str, Any] = {
@@ -223,9 +221,7 @@ CONSTRUCTOR_ASK_SCHEMA: Dict[str, Any] = {
 def _is_valid_json_reply(parsed: Any, required_keys: Optional[Tuple[str, ...]]) -> bool:
     if not isinstance(parsed, dict):
         return False
-    if required_keys and not any(k in parsed for k in required_keys):
-        return False
-    return True
+    return not (required_keys and not any(k in parsed for k in required_keys))
 
 
 def _try_llm_json(
@@ -425,7 +421,6 @@ def _rule_based_page_hints(blocks_summary: List[Dict[str, Any]]) -> List[Dict[st
     has_contacts = False
     has_form = False
     has_cta = False
-    has_footer = False
 
     for idx, b in enumerate(blocks_summary[:40]):
         sel = str(b.get("selector") or "").strip()
@@ -437,7 +432,6 @@ def _rule_based_page_hints(blocks_summary: List[Dict[str, Any]]) -> List[Dict[st
         low_text = text.lower()
 
         if tag == "footer" or "footer" in sel:
-            has_footer = True
             if any(k in low_text for k in ("+7", "@", "тел", "контакт", "ул.", "пр.")):
                 has_contacts = True
         if tag == "form" or "form" in sel:
@@ -1830,7 +1824,7 @@ def _fallback_chat(message: str,
         fg = "#ffffff" if (not color_info or color_info[1]) else "#0f172a"
         targets = [s for s in (selected_elements or [selected]) if isinstance(s, dict) and s.get("selector")]
         raw_ops = []
-        for idx_t, tgt in enumerate(targets[:5]):
+        for tgt in targets[:5]:
             raw_ops.append({
                 "op": "update",
                 "target_selector": tgt["selector"],

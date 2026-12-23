@@ -2,17 +2,13 @@ import ast
 import json
 import os
 import re
-import ssl
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import uuid
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import ollama_agent
-from .sandbox import ALLOWED_FILES, PRIMARY_SITE_SLUG, ROOT_DIR, get_site_allowed_files, read_workspace_files
+from .sandbox import PRIMARY_SITE_SLUG, ROOT_DIR, get_site_allowed_files, read_workspace_files
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_OLLAMA_MODEL = ollama_agent.DEFAULT_OLLAMA_MODEL

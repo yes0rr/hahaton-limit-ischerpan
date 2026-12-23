@@ -625,9 +625,7 @@ def _is_uncompiled_source_html(index_file, repo):
         return False
     if _UNCOMPILED_SCRIPT_RE.search(content):
         return True
-    if "/@vite/client" in content or "%PUBLIC_URL%" in content:
-        return True
-    return False
+    return bool("/@vite/client" in content or "%PUBLIC_URL%" in content)
 
 
 def _detect_project_stack(repo):
@@ -871,7 +869,7 @@ def prepare_import(url, branch, site_path, token):
                 hint="Удалите символические ссылки/подмодули из репозитория (они заблокированы политикой безопасности песочницы) и повторите подключение.",
             )
         git(["checkout", "--force", branch], repo, url)
-        root, resolved_site_path, auto_detected = _resolve_site_root(repo, site_path)
+        _root, resolved_site_path, auto_detected = _resolve_site_root(repo, site_path)
         total = 0
         for path in repo.rglob("*"):
             if ".git" in path.relative_to(repo).parts:

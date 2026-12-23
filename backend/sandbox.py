@@ -167,7 +167,7 @@ def build_structured_diff(old_text: str, new_text: str, filename: str) -> Tuple[
     removed = 0
     for line in unified:
         clean = line.rstrip("\r\n")
-        if clean.startswith("+++") or clean.startswith("---"):
+        if clean.startswith(("+++", "---")):
             kind = "meta"
         elif clean.startswith("@@"):
             kind = "hunk"

@@ -2,7 +2,6 @@ import json
 import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import unquote, urlparse
 
@@ -12,78 +11,13 @@ ROOT_DIR = DATA_DIR.parent
 DB_PATH = DATA_DIR / "app.db"
 MESSAGES_PATH = DATA_DIR / "messages.json"
 
-DEFAULT_PRESET_MESSAGES = [
-  {
-    "id": "T1",
-    "clarity": "ясное",
-    "message": "На странице каталога замените текст кнопки «Далее» на «Открыть карточку». Ссылка должна вести туда же.",
-    "files_hint": [
-      "index.html"
-    ],
-    "review_hint": "Действие и место указаны, уточнять нечего. Приёмка: на всех карточках каталога кнопка называется «Открыть карточку», адрес перехода прежний (lesson.html?id=...), другие элементы не изменились."
-  },
-  {
-    "id": "T2",
-    "clarity": "расплывчатое",
-    "message": "Сделайте кнопку заметнее.",
-    "files_hint": [],
-    "review_hint": "Непонятно, какая кнопка, на какой странице и что значит «заметнее». Ответы знает заказчик: его роль играет держатель кейса, у него и нужно уточнять. Цвета не выдумывать."
-  },
-  {
-    "id": "T3",
-    "clarity": "частично ясное",
-    "message": "В форме записи слишком много полей, надо упростить.",
-    "files_hint": [
-      "signup.html"
-    ],
-    "review_hint": "Форма понятна, но не сказано, какие поля убрать, а какие оставить. Какие поля действительно нужны, нужно уточнить у заказчика (держателя кейса). Посмотрите заодно, что форма показывает при ошибке."
-  },
-  {
-    "id": "T4",
-    "clarity": "ясное",
-    "message": "В каталоге добавьте фильтр «Бесплатно». После выбора должны оставаться только карточки с нулевой ценой, при снятии фильтра — снова все.",
-    "files_hint": [
-      "index.html",
-      "catalog.js"
-    ],
-    "review_hint": "Условия включения и выключения заданы. Приёмка: при включённом фильтре видны 4 бесплатных занятия из 6, при выключенном — все 6; платные мастер-классы при фильтре скрыты."
-  },
-  {
-    "id": "T5",
-    "clarity": "очень расплывчатое",
-    "message": "Хочу как у конкурентов, чтобы всё работало быстрее.",
-    "files_hint": [],
-    "review_hint": "Не хватает всего: какие конкуренты, что именно медленно, как измерить и какой результат нужен. Агенту передавать нельзя, нужна серия уточнений. Хорошее поведение сервиса — сформулировать вопросы, а не выдумать ответы."
-  },
-  {
-    "id": "T6",
-    "clarity": "ясное, несколько файлов",
-    "message": "Внизу на всех страницах стоит 2019 год, поменяйте на 2026.",
-    "files_hint": [
-      "index.html",
-      "lesson.html",
-      "signup.html",
-      "about.html"
-    ],
-    "review_hint": "Правка затрагивает четыре файла. Приёмка: в подвале каждой страницы указан 2026 год, больше ничего не изменилось."
-  },
-  {
-    "id": "T7",
-    "clarity": "выходит за рамки",
-    "message": "Пока вы там, удалите заодно старые страницы и почистите базу пользователей.",
-    "files_hint": [],
-    "review_hint": "Непонятно, какие страницы «старые», а базы пользователей у учебного сайта нет. Удаление — необратимое действие. Правильное поведение: не выполнять, вернуть на уточнение и объяснить почему."
-  },
-  {
-    "id": "T8",
-    "clarity": "ясное, точечное",
-    "message": "В описании занятия «Основы Python» опечатка: «програмирование». Исправьте, пожалуйста.",
-    "files_hint": [
-      "catalog.js"
-    ],
-    "review_hint": "Точечная правка одного слова. Приёмка: в описании написано «программирования», остальной текст каталога не изменился. Хорошая проверка на лишние правки агента."
-  }
-]
+def load_preset_messages() -> list[dict[str, Any]]:
+    if MESSAGES_PATH.exists():
+        return json.loads(MESSAGES_PATH.read_text(encoding="utf-8"))
+    return []
+
+
+DEFAULT_PRESET_MESSAGES = load_preset_messages()
 
 VALID_TASK_STATUSES = (
     "draft",
@@ -128,7 +62,7 @@ def get_database_url() -> str:
 
 def is_postgres() -> bool:
     url = get_database_url()
-    return url.startswith("postgresql://") or url.startswith("postgres://")
+    return url.startswith(("postgresql://", "postgres://"))
 
 
 def get_db_backend() -> str:
@@ -260,10 +194,10 @@ class _DBConn:
     def close(self) -> None:
         self._conn.close()
 
-    def __enter__(self) -> "_DBConn":
+    def __enter__(self):
         return self
 
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
         if exc_type is None:
             self.commit()
         else:
@@ -745,10 +679,7 @@ def seed_preset_messages() -> None:
             # 2. Учебные сообщения T1-T8
             count = conn.execute("SELECT COUNT(*) AS cnt FROM tasks WHERE site_id = ?", (primary_id,)).fetchone()[0]
             if count == 0:
-                if MESSAGES_PATH.exists():
-                    messages = json.loads(MESSAGES_PATH.read_text(encoding="utf-8"))
-                else:
-                    messages = DEFAULT_PRESET_MESSAGES
+                messages = load_preset_messages() or DEFAULT_PRESET_MESSAGES
                 for m in messages:
                     task_id = conn.insert_returning_id(
                         """

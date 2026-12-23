@@ -141,11 +141,11 @@ def _get_or_load_model() -> tuple[Any, Dict[str, Any]]:
     cfg = load_voice_config()
     key = (cfg["model"], cfg["device"], cfg["compute_type"], cfg["cpu_threads"])
 
-    if _MODEL_INSTANCE is not None and _MODEL_KEY == key:
+    if _MODEL_INSTANCE is not None and key == _MODEL_KEY:
         return _MODEL_INSTANCE, cfg
 
     with _MODEL_LOCK:
-        if _MODEL_INSTANCE is not None and _MODEL_KEY == key:
+        if _MODEL_INSTANCE is not None and key == _MODEL_KEY:
             return _MODEL_INSTANCE, cfg
 
         _MODEL_LOADING = True
