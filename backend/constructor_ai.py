@@ -267,6 +267,7 @@ def _try_llm_json(
                 "model": model,
                 "stream": False,
                 "think": False,
+                "keep_alive": ollama_agent.OLLAMA_KEEP_ALIVE,
                 "format": response_format,
                 "options": {"temperature": temp, "num_predict": num_predict},
                 "messages": [

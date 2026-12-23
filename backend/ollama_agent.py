@@ -99,6 +99,7 @@ DEFAULT_OLLAMA_BASE_URL = f"{DEFAULT_OLLAMA_ORIGIN}/v1"
 LOCAL_OLLAMA_HOSTS = ("localhost", DEFAULT_OLLAMA_HOST)
 DEFAULT_OLLAMA_MODEL = "qwen3:4b"
 PLAN_NUM_PREDICT = 350
+OLLAMA_KEEP_ALIVE = "30m"
 
 
 def is_local_ollama_url(url: str) -> bool:
@@ -214,7 +215,7 @@ def chat(cfg, schema, system, data, *, predict, context=4096):
         "model": model_name,
         "stream": False,
         "think": False,
-        "keep_alive": "30m",
+        "keep_alive": OLLAMA_KEEP_ALIVE,
         "format": schema,
         "options": {"temperature": 0, "num_ctx": context, "num_predict": predict},
         "messages": [
