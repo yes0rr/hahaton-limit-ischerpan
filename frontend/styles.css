@@ -4280,11 +4280,28 @@ body.mobile-drawer-open {
   .preview-select { min-width: 0; width: 100%; }
 }
 @media (min-width: 1101px) {
-  .chat-col > .col-head { height: auto; min-height: 52px; padding-top: 6px; padding-bottom: 6px; }
+  .chat-col { container-type: inline-size; }
+  .chat-col > .col-head {
+    height: auto;
+    min-height: 52px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .chat-col > .col-head .col-head-left { flex: 1 1 190px; }
+  .chat-col > .col-head .col-head-actions {
+    flex: 0 1 auto;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
   .chat-col > .col-head .col-head-title {
     white-space: normal;
     overflow: visible;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+  }
+  @container (max-width: 600px) {
+    .chat-col > .col-head .col-head-left { flex-basis: 100%; }
   }
 }
 /* Wrap site details and actions before the site name becomes unreadable. */
