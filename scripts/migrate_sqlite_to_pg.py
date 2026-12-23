@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Перенос данных из SQLite (data/app.db) в PostgreSQL с сохранением id и сбросом sequence."""
+"""Перенос всех данных из SQLite (data/app.db) в PostgreSQL с сохранением id, идемпотентностью и сбросом sequence."""
 
 import argparse
 import os
@@ -14,8 +14,42 @@ if str(ROOT_DIR) not in sys.path:
 from backend.db import DB_PATH, get_conn, get_database_url, init_db  # noqa: E402
 
 
+ALL_TABLES_TRUNCATE = (
+    "attempt_files, task_questions, constructor_drafts, archived_sites, "
+    "site_audit_log, audit_log, attempts, tasks, sessions, sites, users"
+)
+
+SERIAL_TABLES = (
+    "users",
+    "sessions",
+    "sites",
+    "tasks",
+    "task_questions",
+    "attempts",
+    "attempt_files",
+    "audit_log",
+    "site_audit_log",
+    "constructor_drafts",
+)
+
+
 def _row_val(row: sqlite3.Row, key: str, default):
     return row[key] if key in row.keys() and row[key] is not None else default
+
+
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return bool(
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (name,),
+        ).fetchone()
+    )
+
+
+def _fetch_all(conn: sqlite3.Connection, table: str, order_by: str = "id ASC"):
+    if not _has_table(conn, table):
+        return []
+    return conn.execute(f"SELECT * FROM {table} ORDER BY {order_by}").fetchall()
 
 
 def migrate(sqlite_path: Path, pg_url: str, truncate: bool = False) -> dict:
@@ -33,43 +67,53 @@ def migrate(sqlite_path: Path, pg_url: str, truncate: bool = False) -> dict:
     dst = get_conn()
     try:
         with dst:
-            existing_users = dst.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-            existing_sites = dst.execute("SELECT COUNT(*) FROM sites").fetchone()[0]
-            existing_tasks = dst.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
-            if (existing_users > 0 or existing_sites > 0 or existing_tasks > 0) and not truncate:
-                raise RuntimeError(
-                    "В базе PostgreSQL уже есть данные. "
-                    "Запустите скрипт с флагом --truncate, чтобы очистить её перед переносом."
-                )
-
             if truncate:
-                dst.execute("TRUNCATE TABLE sessions, audit_log, attempts, tasks, sites, users RESTART IDENTITY CASCADE")
+                dst.execute(f"TRUNCATE TABLE {ALL_TABLES_TRUNCATE} RESTART IDENTITY CASCADE")
 
-            has_users_tbl = src.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users'"
-            ).fetchone()
-            users = src.execute("SELECT * FROM users ORDER BY id ASC").fetchall() if has_users_tbl else []
+            users = _fetch_all(src, "users")
             for r in users:
                 dst.execute(
                     """
-                    INSERT INTO users (id, email, name, password_hash, created_at)
-                    VALUES (?, ?, ?, ?, ?)
+                    INSERT INTO users (id, email, name, password_hash, avatar_data, settings_json, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (id) DO NOTHING
                     """,
                     (
                         r["id"],
                         str(r["email"]).strip().lower(),
                         r["name"],
                         r["password_hash"],
+                        _row_val(r, "avatar_data", ""),
+                        _row_val(r, "settings_json", "{}"),
                         r["created_at"],
                     ),
                 )
 
-            sites = src.execute("SELECT * FROM sites ORDER BY id ASC").fetchall()
+            sessions = _fetch_all(src, "sessions", order_by="id ASC")
+            for r in sessions:
+                dst.execute(
+                    """
+                    INSERT INTO sessions (id, token_hash, user_id, created_at, expires_at, last_seen_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (id) DO NOTHING
+                    """,
+                    (
+                        r["id"],
+                        r["token_hash"],
+                        r["user_id"],
+                        r["created_at"],
+                        r["expires_at"],
+                        _row_val(r, "last_seen_at", r["created_at"]),
+                    ),
+                )
+
+            sites = _fetch_all(src, "sites")
             for r in sites:
                 dst.execute(
                     """
                     INSERT INTO sites (id, slug, name, domain, description, is_primary, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (id) DO NOTHING
                     """,
                     (
                         r["id"],
@@ -82,7 +126,22 @@ def migrate(sqlite_path: Path, pg_url: str, truncate: bool = False) -> dict:
                     ),
                 )
 
-            tasks = src.execute("SELECT * FROM tasks ORDER BY id ASC").fetchall()
+            archived_sites = _fetch_all(src, "archived_sites", order_by="site_id ASC")
+            for r in archived_sites:
+                dst.execute(
+                    """
+                    INSERT INTO archived_sites (site_id, archived_by, archived_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT (site_id) DO NOTHING
+                    """,
+                    (
+                        r["site_id"],
+                        _row_val(r, "archived_by", None),
+                        _row_val(r, "archived_at", ""),
+                    ),
+                )
+
+            tasks = _fetch_all(src, "tasks")
             for r in tasks:
                 dst.execute(
                     """
@@ -93,6 +152,7 @@ def migrate(sqlite_path: Path, pg_url: str, truncate: bool = False) -> dict:
                         out_of_scope_warning, accepted_commit_hash, before_snapshot_json,
                         created_at, updated_at
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (id) DO NOTHING
                     """,
                     (
                         r["id"],
@@ -120,7 +180,29 @@ def migrate(sqlite_path: Path, pg_url: str, truncate: bool = False) -> dict:
                     ),
                 )
 
-            attempts = src.execute("SELECT * FROM attempts ORDER BY id ASC").fetchall()
+            task_questions = _fetch_all(src, "task_questions")
+            for r in task_questions:
+                dst.execute(
+                    """
+                    INSERT INTO task_questions (
+                        id, task_id, idx, question, is_critical, answer, answered_by, created_at, answered_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (id) DO NOTHING
+                    """,
+                    (
+                        r["id"],
+                        r["task_id"],
+                        _row_val(r, "idx", 0),
+                        r["question"],
+                        _row_val(r, "is_critical", 1),
+                        _row_val(r, "answer", ""),
+                        _row_val(r, "answered_by", None),
+                        r["created_at"],
+                        _row_val(r, "answered_at", ""),
+                    ),
+                )
+
+            attempts = _fetch_all(src, "attempts")
             for r in attempts:
                 dst.execute(
                     """
@@ -130,6 +212,7 @@ def migrate(sqlite_path: Path, pg_url: str, truncate: bool = False) -> dict:
                         diff_text, diff_files_json, auto_checks_json, reviewer_notes_json,
                         decision, comment, created_at, decided_at
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (id) DO NOTHING
                     """,
                     (
                         r["id"],
@@ -152,12 +235,33 @@ def migrate(sqlite_path: Path, pg_url: str, truncate: bool = False) -> dict:
                     ),
                 )
 
-            audit_logs = src.execute("SELECT * FROM audit_log ORDER BY id ASC").fetchall()
+            attempt_files = _fetch_all(src, "attempt_files")
+            for r in attempt_files:
+                dst.execute(
+                    """
+                    INSERT INTO attempt_files (
+                        id, attempt_id, path, content_before, content_after, applied_at, rolled_back_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (id) DO NOTHING
+                    """,
+                    (
+                        r["id"],
+                        r["attempt_id"],
+                        r["path"],
+                        _row_val(r, "content_before", ""),
+                        _row_val(r, "content_after", ""),
+                        _row_val(r, "applied_at", ""),
+                        _row_val(r, "rolled_back_at", ""),
+                    ),
+                )
+
+            audit_logs = _fetch_all(src, "audit_log")
             for r in audit_logs:
                 dst.execute(
                     """
                     INSERT INTO audit_log (id, task_id, user_id, event_type, actor, message, details_json, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (id) DO NOTHING
                     """,
                     (
                         r["id"],
@@ -171,8 +275,50 @@ def migrate(sqlite_path: Path, pg_url: str, truncate: bool = False) -> dict:
                     ),
                 )
 
+            site_audit_logs = _fetch_all(src, "site_audit_log")
+            for r in site_audit_logs:
+                dst.execute(
+                    """
+                    INSERT INTO site_audit_log (
+                        id, site_id, task_id, user_id, event_type, actor, message, details_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (id) DO NOTHING
+                    """,
+                    (
+                        r["id"],
+                        _row_val(r, "site_id", 1),
+                        _row_val(r, "task_id", None),
+                        _row_val(r, "user_id", None),
+                        r["event_type"],
+                        r["actor"],
+                        r["message"],
+                        _row_val(r, "details_json", "{}"),
+                        r["created_at"],
+                    ),
+                )
+
+            constructor_drafts = _fetch_all(src, "constructor_drafts")
+            for r in constructor_drafts:
+                dst.execute(
+                    """
+                    INSERT INTO constructor_drafts (
+                        id, site_id, user_id, page_file, changes_json, generated_page_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (id) DO NOTHING
+                    """,
+                    (
+                        r["id"],
+                        _row_val(r, "site_id", 1),
+                        r["user_id"],
+                        _row_val(r, "page_file", "index.html"),
+                        _row_val(r, "changes_json", "[]"),
+                        _row_val(r, "generated_page_json", "null"),
+                        r["updated_at"],
+                    ),
+                )
+
             # Сброс sequence для всех таблиц, чтобы новые INSERT не конфликтовали по id
-            for table in ("users", "sites", "tasks", "attempts", "audit_log"):
+            for table in SERIAL_TABLES:
                 dst.execute(
                     f"""
                     SELECT setval(
@@ -183,13 +329,20 @@ def migrate(sqlite_path: Path, pg_url: str, truncate: bool = False) -> dict:
                     """
                 )
 
-            return {
+            counts = {
                 "users": len(users),
+                "sessions": len(sessions),
                 "sites": len(sites),
+                "archived_sites": len(archived_sites),
                 "tasks": len(tasks),
+                "task_questions": len(task_questions),
                 "attempts": len(attempts),
+                "attempt_files": len(attempt_files),
                 "audit_log": len(audit_logs),
+                "site_audit_log": len(site_audit_logs),
+                "constructor_drafts": len(constructor_drafts),
             }
+            return counts
     finally:
         src.close()
         dst.close()
@@ -204,10 +357,8 @@ def main() -> None:
 
     pg_url = args.pg.strip() or get_database_url()
     counts = migrate(Path(args.sqlite), pg_url, truncate=args.truncate)
-    print(
-        f"Готово. Перенесено: users={counts['users']}, sites={counts['sites']}, "
-        f"tasks={counts['tasks']}, attempts={counts['attempts']}, audit_log={counts['audit_log']}."
-    )
+    summary = ", ".join(f"{k}={v}" for k, v in counts.items())
+    print(f"Готово. Перенесено: {summary}.")
 
 
 if __name__ == "__main__":
