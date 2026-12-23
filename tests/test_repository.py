@@ -100,10 +100,115 @@ class RepositoryTest(unittest.TestCase):
         self.assertIn("Remote", self.run_git(self.remote, "show", "main:web/index.html"))
 
     def test_reject_unsafe_addresses(self):
-        for url in ("http://github.com/a/b", "https://github.com@evil.test/a/b",
-                    "https://github.com/a/b?token=secret", "file:///tmp/site"):
+        for url in (
+            "http://github.com/a/b",
+            "https://github.com@evil.test/a/b",
+            "https://github.com/a/b?token=secret",
+            "file:///tmp/site",
+            "https://127.0.0.1/a/b",
+            "https://localhost/a/b",
+            "https://internal.local/a/b",
+            "git@github.com:a/b.git",
+        ):
             with self.assertRaises(repository.RepositoryError):
                 repository.normalize_url(url)
+
+    def test_any_public_git_host_and_browser_tree_urls(self):
+        self.assertEqual(
+            repository.normalize_url("https://gitlab.com/team/sub/my-site"),
+            "https://gitlab.com/team/sub/my-site.git",
+        )
+        self.assertEqual(
+            repository.normalize_url("https://codeberg.org/alice/landing/"),
+            "https://codeberg.org/alice/landing.git",
+        )
+        url, br, path = repository.parse_repository_input(
+            "https://github.com/Ket4uppp/zerno-i-par-demo/tree/main/docs", "", ""
+        )
+        self.assertEqual(url, "https://github.com/Ket4uppp/zerno-i-par-demo.git")
+        self.assertEqual(br, "main")
+        self.assertEqual(path, "docs")
+
+    def test_windows_sslbackend_configured(self):
+        with patch.object(repository.os, "name", "nt"):
+            env = repository._environment("https://github.com/Ket4uppp/zerno-i-par-demo.git", "")
+        pairs = {
+            env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"]
+            for i in range(int(env["GIT_CONFIG_COUNT"]))
+        }
+        self.assertEqual(pairs.get("http.sslbackend"), "schannel")
+        self.assertEqual(pairs.get("core.quotepath"), "false")
+
+    def test_git_error_diagnostics_have_reasons_and_hints(self):
+        e_branch = repository._classify_git_error("fatal: Remote branch foo not found in upstream origin", requested_branch="foo")
+        self.assertEqual(e_branch.code, "branch_not_found")
+        self.assertIn("foo", e_branch.reason)
+        self.assertTrue(e_branch.hint)
+
+        e_priv = repository._classify_git_error("fatal: could not read Username for 'https://github.com': terminal prompts disabled", token_used=False)
+        self.assertEqual(e_priv.code, "repo_private_or_not_found")
+        self.assertTrue(e_priv.hint)
+
+        e_ssl = repository._classify_git_error("fatal: SSL certificate problem: unable to get local issuer certificate")
+        self.assertEqual(e_ssl.code, "ssl_error")
+        self.assertTrue(e_ssl.hint)
+
+        e_net = repository._classify_git_error("fatal: unable to access 'https://github.com/a/b.git/': Could not resolve host: github.com")
+        self.assertEqual(e_net.code, "network_error")
+        self.assertTrue(e_net.hint)
+
+    def test_auto_detect_static_subfolder_and_build_required_diagnostics(self):
+        # 1. Auto-detects single static subfolder ("web") when site_path is empty
+        with tempfile.TemporaryDirectory() as d:
+            repo_dir = Path(d)
+            (repo_dir / "web").mkdir()
+            (repo_dir / "web" / "index.html").write_text("<html><body>Hi</body></html>", encoding="utf-8")
+            root, site_path, auto = repository._resolve_site_root(repo_dir, "")
+            self.assertEqual(site_path, "web")
+            self.assertTrue(auto)
+            self.assertEqual(root, (repo_dir / "web").resolve())
+
+        # 2. Detects Vite/React uncompiled template and explains how to build
+        with tempfile.TemporaryDirectory() as d:
+            repo_dir = Path(d)
+            (repo_dir / "package.json").write_text('{"devDependencies":{"vite":"^5.0.0"}}', encoding="utf-8")
+            (repo_dir / "index.html").write_text('<html><script type="module" src="/src/main.tsx"></script></html>', encoding="utf-8")
+            with self.assertRaises(repository.RepositoryError) as ctx:
+                repository._resolve_site_root(repo_dir, "")
+            self.assertEqual(ctx.exception.code, "build_required")
+            self.assertIn("npm run build", ctx.exception.hint)
+
+        # 3. Multiple candidate folders return clickable detected_paths
+        with tempfile.TemporaryDirectory() as d:
+            repo_dir = Path(d)
+            for sub in ("alpha", "beta"):
+                (repo_dir / sub).mkdir()
+                (repo_dir / sub / "index.html").write_text("<html></html>", encoding="utf-8")
+            with self.assertRaises(repository.RepositoryError) as ctx:
+                repository._resolve_site_root(repo_dir, "")
+            self.assertEqual(ctx.exception.code, "multiple_sites_found")
+            self.assertEqual(ctx.exception.detected_paths, ["alpha", "beta"])
+
+    def test_demo_editor_and_clarifier_work_on_repository_site(self):
+        from backend import llm_service
+        temp, info = repository.prepare_import("https://github.com/example/site", "main", "", "")
+        self.assertEqual(info["site_path"], "web")
+        self.assertTrue(info["auto_detected_path"])
+        repository.install_import("coffee-demo", temp, info, 7)
+
+        task = {
+            "id": 99,
+            "site_slug": "coffee-demo",
+            "source_message": 'Исправь опечатку: замени "First" на "Coffee" на главной странице',
+            "source_message_id": "",
+        }
+        card = llm_service.clarify_task(task, mode="demo")
+        self.assertEqual(card["files"], ["index.html"])
+        task.update(card)
+        ws_files = sandbox.read_workspace_files(site_slug="coffee-demo")
+        result = llm_service.run_editor_agent(task, ws_files, mode="demo")
+        self.assertIn("index.html", result["files"])
+        self.assertIn("Coffee", result["files"]["index.html"])
 
 
 if __name__ == "__main__":

@@ -24,7 +24,19 @@ ALLOWED_FILES = [
     "catalog.js",
 ]
 ALLOWED_SET = set(ALLOWED_FILES)
-ALLOWED_EXTS = {".html", ".css", ".js"}
+ALLOWED_EXTS = {".html", ".htm", ".css", ".js"}
+MAX_EDITABLE_FILE_BYTES = 512 * 1024
+PREVIEW_ASSET_EXTS = {
+    ".html", ".htm", ".css", ".js", ".mjs", ".json", ".webmanifest",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
+    ".woff", ".woff2", ".ttf", ".otf", ".eot", ".map", ".txt", ".xml",
+    ".mp4", ".webm", ".mp3", ".ogg", ".wav",
+}
+STAGING_COPY_EXTS = {
+    ".mjs", ".json", ".webmanifest",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
+    ".woff", ".woff2", ".ttf", ".otf", ".eot",
+}
 
 
 class SandboxViolation(Exception):
@@ -70,14 +82,14 @@ def get_site_allowed_files(site_slug: str = PRIMARY_SITE_SLUG) -> List[str]:
     for path in ws.rglob("*"):
         if (not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(ws.resolve())
                 or any(part.startswith(".") or part == "node_modules" for part in path.relative_to(ws).parts)
-                or path.suffix.lower() not in ALLOWED_EXTS or path.stat().st_size > 256 * 1024):
+                or path.suffix.lower() not in ALLOWED_EXTS or path.stat().st_size > MAX_EDITABLE_FILE_BYTES):
             continue
         try:
             path.read_text(encoding="utf-8")
         except (UnicodeError, OSError):
             continue
         files.append(path.relative_to(ws).as_posix())
-    files.sort()
+    files.sort(key=lambda p: (0 if p.lower() in {"index.html", "index.htm"} else (1 if p.lower().endswith((".html", ".htm")) else 2), p))
     return files or ["index.html", "styles.css"]
 
 
@@ -101,14 +113,23 @@ def validate_filename(filename: str, site_slug: str = PRIMARY_SITE_SLUG) -> str:
 
 
 def safe_asset(root: Path, filename: str) -> Path:
-    clean = str(filename or "").replace("\\", "/")
+    clean = str(filename or "").replace("\\", "/").strip("/")
+    if not clean:
+        clean = "index.html"
     parts = clean.split("/")
-    if (clean.startswith("/") or any(part in ("", ".", "..") or part.startswith(".") or ":" in part for part in parts)):
+    if (any(part in ("", ".", "..") or part.startswith(".") or ":" in part for part in parts)):
         raise SandboxViolation("Недопустимый путь к файлу сайта.")
     path = root.joinpath(*parts)
+    if path.is_dir():
+        for candidate_name in ("index.html", "index.htm"):
+            candidate = path / candidate_name
+            if candidate.is_file():
+                path = candidate
+                break
+    elif clean == "index.html" and not path.is_file() and (root / "index.htm").is_file():
+        path = root / "index.htm"
     if (not path.resolve().is_relative_to(root.resolve()) or any(p.is_symlink() for p in [path, *path.parents] if p != root)
-            or path.suffix.lower() not in {".html", ".css", ".js", ".json", ".png", ".jpg", ".jpeg", ".gif",
-                                          ".webp", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".map"}
+            or path.suffix.lower() not in PREVIEW_ASSET_EXTS
             or not path.is_file() or path.stat().st_size > 5 * 1024 * 1024):
         raise SandboxViolation("Файл сайта недоступен.")
     return path
@@ -193,9 +214,7 @@ def materialize_staging(
     base_files = read_workspace_files(site_slug=site_slug)
     workspace = get_site_workspace_dir(site_slug)
     for path in workspace.rglob("*"):
-        if not path.is_file() or path.suffix.lower() not in {
-            ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".json"
-        }:
+        if not path.is_file() or path.suffix.lower() not in STAGING_COPY_EXTS:
             continue
         name = path.relative_to(workspace).as_posix()
         try:

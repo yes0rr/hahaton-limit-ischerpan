@@ -669,14 +669,16 @@ class AppHandler(BaseHTTPRequestHandler):
                     if not match:
                         return self.send_error(404, "Site not found")
                     require_site_access(user, match["id"])
-                if len(parts) >= 3 and parts[1] == "live":
-                    return self._send_file(safe_asset(get_site_workspace_dir(parts[0]), "/".join(parts[2:])))
-                if len(parts) >= 5 and parts[1] == "staging" and parts[2].isdigit() and parts[3].isdigit():
+                if len(parts) >= 2 and parts[1] == "live":
+                    rel_asset = "/".join(parts[2:]) if len(parts) >= 3 else "index.html"
+                    return self._send_file(safe_asset(get_site_workspace_dir(parts[0]), rel_asset))
+                if len(parts) >= 4 and parts[1] == "staging" and parts[2].isdigit() and parts[3].isdigit():
                     task = get_task_detail(int(parts[2]))
                     if not task or task["site_id"] != match["id"]:
                         return self.send_error(404, "Task not found")
                     root = SITE_STAGING_DIR / f"task_{parts[2]}" / f"attempt_{parts[3]}"
-                    return self._send_file(safe_asset(root, "/".join(parts[4:])))
+                    rel_asset = "/".join(parts[4:]) if len(parts) >= 5 else "index.html"
+                    return self._send_file(safe_asset(root, rel_asset))
 
             # 2. Обратная совместимость для основного сайта (требует авторизации)
             if path == "/site/live" or path == "/site/live/" or path.startswith("/site/live/") or path.startswith("/site/staging/"):
@@ -1293,7 +1295,12 @@ class AppHandler(BaseHTTPRequestHandler):
                         if temp.exists():
                             remove_import(temp)
                         raise
-                    site["repository"] = {key: repo[key] for key in ("url", "branch", "site_path")}
+                    site["repository"] = {
+                        "url": repo["url"],
+                        "branch": repo["branch"],
+                        "site_path": repo["site_path"],
+                        "auto_detected_path": bool(repo.get("auto_detected_path")),
+                    }
                 else:
                     site = create_site(name=name, domain=domain)
                     create_starter_site_files(site["slug"], site["name"], site["domain"])
@@ -1909,7 +1916,7 @@ class AppHandler(BaseHTTPRequestHandler):
         except GitOpError as e:
             return self._send_json({"error": e.message, "conflicts": e.conflicts}, e.status)
         except RepositoryError as e:
-            return self._send_json({"error": str(e)}, e.status)
+            return self._send_json(e.to_dict(), e.status)
         except AgentError as e:
             return self._send_json({"error": str(e)}, 422)
         except SandboxViolation as e:

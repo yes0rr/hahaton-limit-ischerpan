@@ -1061,6 +1061,29 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .alert-box.info { background: var(--bg-active); color: var(--blue-text); }
 .alert-box.success { background: var(--bg-mint); color: var(--green-text); }
 
+.repo-diag-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  line-height: 1.45;
+  margin-bottom: 12px;
+}
+.repo-diag-title { font-weight: 700; font-size: 13.5px; }
+.repo-diag-reason, .repo-diag-hint { font-size: 13px; }
+.repo-diag-paths { margin-top: 4px; display: flex; flex-direction: column; gap: 6px; }
+.repo-diag-paths-label { font-size: 12px; font-weight: 600; }
+.repo-diag-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.repo-limits-details {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft, rgba(15, 23, 42, 0.03));
+  font-size: 12.5px;
+}
+.repo-limits-details summary { cursor: pointer; font-weight: 600; color: var(--text); }
+.repo-limits-list { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; color: var(--text-muted, #475569); }
+
 .question-item {
   display: flex;
   align-items: flex-start;
