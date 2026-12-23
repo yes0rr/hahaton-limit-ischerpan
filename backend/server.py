@@ -484,10 +484,10 @@ def visible_sites(user_id=None):
     return result
 
 
-def require_site_access(user, site_id):
+def require_site_access(user, site_id, allow_archived=False):
     site = get_site(site_id)
     if site:
-        if site["id"] in list_archived_site_ids():
+        if not allow_archived and site["id"] in list_archived_site_ids():
             raise _HttpError("Сайт не найден.", 404)
         repo = repository_metadata(site["slug"])
         if repo and repo.get("owner_user_id") != user["id"]:
@@ -744,7 +744,11 @@ class AppHandler(BaseHTTPRequestHandler):
                     if task:
                         require_site_access(user, task["site_id"])
                 if "site_id" in query:
-                    require_site_access(user, _parse_site_id(query["site_id"][0]))
+                    require_site_access(
+                        user,
+                        _parse_site_id(query["site_id"][0]),
+                        allow_archived=(path == "/api/audit"),
+                    )
 
             # 3. API: общее состояние
             if path == "/api/state":

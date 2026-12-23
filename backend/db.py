@@ -186,6 +186,10 @@ class _DBCursor:
     def lastrowid(self) -> Optional[int]:
         return getattr(self._cur, "lastrowid", None)
 
+    @property
+    def rowcount(self) -> int:
+        return int(getattr(self._cur, "rowcount", 0) or 0)
+
     def _wrap_row(self, row: Any) -> Any:
         if row is None:
             return None
