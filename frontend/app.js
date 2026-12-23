@@ -3393,9 +3393,6 @@
   function renderMobileBottomNav() {
     return `
       <nav class="mob-bottom-nav" aria-label="Основная навигация">
-        <button type="button" class="mob-nav-item ${state.route === "workspace" ? "active" : ""}" data-nav="workspace">
-          ${ICONS.home}<span>Рабочая зона</span>
-        </button>
         <button type="button" class="mob-nav-item ${state.route === "sites" ? "active" : ""}" data-nav="sites">
           ${ICONS.layers}<span>Мои сайты</span>
         </button>
@@ -3419,7 +3416,7 @@
             <div class="col-head-left">
               <button type="button" class="btn btn-outline btn-xs mobile-menu-btn" id="btnMobileMenu" aria-label="Открыть меню">☰ Меню</button>
               ${ICONS.monitor}
-              <div class="col-head-title">Рабочая зона</div>
+              <div class="col-head-title">Начало работы</div>
             </div>
           </div>
 
