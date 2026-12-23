@@ -1071,6 +1071,22 @@
       "      });",
       "      return;",
       "    }",
+      "    if (d.type === 'nm-builder:replace-page') {",
+      "      var blocks = d.page && Array.isArray(d.page.blocks) ? d.page.blocks : [];",
+      "      if (!blocks.length) return;",
+      "      pushUndo();",
+      "      var host = document.querySelector('main') || document.body;",
+      "      Array.from(host.children).forEach(function(ch) { if (!isUiNode(ch)) ch.remove(); });",
+      "      blocks.forEach(function(blk) { host.appendChild(createBlockNode(blk || {})); });",
+      "      if (d.page.page_title) { document.title = String(d.page.page_title); }",
+      "      reattachOverlays();",
+      "      selectedEl = null;",
+      "      selectedEls = [];",
+      "      hoveredEl = null;",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', { element: null, blocks: collectSummary(), undoCount: undoStack.length });",
+      "      return;",
+      "    }",
       "    if (d.type === 'nm-builder:add-block') {",
       "      pushUndo();",
       "      var node = createBlockNode(d.block || {});",
@@ -1588,7 +1604,10 @@
         method: "PUT",
         body: JSON.stringify({ site_id: bState.siteId, page_file: bState.pageFile, clear: true }),
       });
-    } catch (_) {}
+    } catch (e) {
+      hostApi.toast((e && e.message) || "Не удалось удалить черновик", "error");
+      return;
+    }
     bState.savedDraft = null;
     bState.draftNoticeDismissed = true;
     hostApi.toast("Черновик удалён", "info");
@@ -2323,6 +2342,8 @@
     },
     sync: function (opts) {
       const wasActive = bState.active;
+      const prevSiteId = bState.siteId;
+      const prevPage = bState.pageFile;
       bState.active = !!(opts && opts.active);
       bState.siteId = (opts && opts.siteId) || 1;
       bState.pageFile = (opts && opts.pageFile) || "index.html";
@@ -2334,7 +2355,7 @@
         renderPanel();
         return;
       }
-      const pageChanged = !wasActive;
+      const pageChanged = !wasActive || prevSiteId !== bState.siteId || prevPage !== bState.pageFile;
       renderPanel();
       if (pageChanged) {
         bState.savedDraft = null;

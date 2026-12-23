@@ -104,8 +104,7 @@
       language: "ru",
       theme: "light", // light | dark | system
       previewWidth: "375", // 375 | full
-      previewTab: "after",
-    previewFullscreen: false, // after | before
+      previewTab: "after", // after | before
       notifyAgentReady: true,
       notifyPendingTasks: true,
     };
@@ -328,6 +327,7 @@
     previewFile: "index.html",
     previewWidth: "375",
     previewTab: "after",
+    previewFullscreen: false,
     previewNonce: Date.now(),
 
     pickerActive: false,
@@ -1317,6 +1317,41 @@
     if (onMount) onMount(root);
   }
 
+  let activeContextMenuCleanup = null;
+  function openContextMenu(event, opts) {
+    event.preventDefault();
+    if (activeContextMenuCleanup) {
+      activeContextMenuCleanup();
+      activeContextMenuCleanup = null;
+    }
+    const existing = document.getElementById(opts.id);
+    if (existing) existing.remove();
+    const menu = document.createElement("div");
+    menu.id = opts.id;
+    menu.className = "picker-menu";
+    menu.setAttribute("role", "menu");
+    menu.style.left = Math.max(8, Math.min(event.clientX, window.innerWidth - 200)) + "px";
+    menu.style.top = Math.max(8, Math.min(event.clientY, window.innerHeight - 55)) + "px";
+    menu.innerHTML = `<button type="button" class="picker-menu-item" role="menuitem">${esc(opts.label)}</button>`;
+    document.body.appendChild(menu);
+    const cleanup = () => {
+      menu.remove();
+      document.removeEventListener("pointerdown", onPointerDown);
+      if (activeContextMenuCleanup === cleanup) activeContextMenuCleanup = null;
+    };
+    const onPointerDown = (e) => {
+      if (!menu.contains(e.target)) cleanup();
+    };
+    activeContextMenuCleanup = cleanup;
+    document.addEventListener("pointerdown", onPointerDown);
+    const btn = menu.querySelector("button");
+    btn.onclick = () => {
+      cleanup();
+      opts.onSelect();
+    };
+    btn.focus();
+  }
+
   function confirmAction({ title, message, confirmLabel, onConfirm, danger = true }) {
     openModal({
       title,
@@ -2041,10 +2076,10 @@
         <button type="button" class="btn btn-green btn-sm" id="submitManualRespBtn">Загрузить на проверку</button>
       `,
       onMount: () => {
-        document.getElementById("copyManualPromptBtn").onclick = () => {
+        document.getElementById("copyManualPromptBtn").onclick = async () => {
           const v = document.getElementById("manualPromptOut").value;
-          if (navigator.clipboard) navigator.clipboard.writeText(v).catch(() => {});
-          toast("Промпт скопирован", "success");
+          const ok = await copyTextReliable(v);
+          toast(ok ? "Промпт скопирован" : "Не удалось скопировать промпт", ok ? "success" : "error");
         };
         document.getElementById("submitManualRespBtn").onclick = async () => {
           const raw = document.getElementById("manualRespIn").value.trim();
@@ -2840,7 +2875,7 @@
       api,
       toast,
       ensureDemoSession: () => (isDemoSession() ? ensureDemoSession() : Promise.resolve(false)),
-      getApiConfig: () => buildApiPayload().api_config,
+      getApiConfig: () => loadApiConfig(),
       onExit: exitBuilderMode,
       onSendTask: handleBuilderSendTask,
     });
@@ -5104,7 +5139,7 @@
         state.mobileMenuOpen = false;
         state.mobilePreviewOpen = false;
         state.route = "workspace";
-        await loadServerState(sid, null);
+        await withBusy("Загружаю сайт...", () => loadServerState(sid, null));
       };
     });
     document.querySelectorAll("[data-mob-task]").forEach((el) => {
@@ -5242,29 +5277,11 @@
         await withBusy("Загружаю сайт...", () => loadServerState(sid));
       };
       el.oncontextmenu = (event) => {
-        event.preventDefault();
-        document.getElementById("siteContextMenu")?.remove();
-        const menu = document.createElement("div");
-        menu.id = "siteContextMenu";
-        menu.className = "picker-menu";
-        menu.setAttribute("role", "menu");
-        menu.style.left = Math.max(8, Math.min(event.clientX, window.innerWidth - 200)) + "px";
-        menu.style.top = Math.max(8, Math.min(event.clientY, window.innerHeight - 55)) + "px";
-        menu.innerHTML = '<button type="button" class="picker-menu-item" role="menuitem">Удалить сайт и чаты</button>';
-        document.body.appendChild(menu);
-        const close = (e) => {
-          if (!menu.contains(e.target)) {
-            menu.remove();
-            document.removeEventListener("pointerdown", close);
-          }
-        };
-        document.addEventListener("pointerdown", close);
-        menu.querySelector("button").onclick = () => {
-          menu.remove();
-          document.removeEventListener("pointerdown", close);
-          removeSite(Number(el.getAttribute("data-select-site")));
-        };
-        menu.querySelector("button").focus();
+        openContextMenu(event, {
+          id: "siteContextMenu",
+          label: "Удалить сайт и чаты",
+          onSelect: () => removeSite(Number(el.getAttribute("data-select-site"))),
+        });
       };
     });
     document.querySelectorAll("[data-open-site]").forEach((el) => {
@@ -5285,47 +5302,31 @@
         render();
       };
       el.oncontextmenu = (event) => {
-        event.preventDefault();
-        document.getElementById("taskContextMenu")?.remove();
         const taskId = Number(el.getAttribute("data-select-task"));
         const task = state.tasks.find((item) => item.id === taskId);
         if (!task) return;
-        const menu = document.createElement("div");
-        menu.id = "taskContextMenu";
-        menu.className = "picker-menu";
-        menu.setAttribute("role", "menu");
-        menu.style.left = Math.max(8, Math.min(event.clientX, window.innerWidth - 200)) + "px";
-        menu.style.top = Math.max(8, Math.min(event.clientY, window.innerHeight - 55)) + "px";
-        menu.innerHTML = '<button type="button" class="picker-menu-item" role="menuitem">Удалить правку</button>';
-        document.body.appendChild(menu);
-        const close = (e) => {
-          if (!menu.contains(e.target)) {
-            menu.remove();
-            document.removeEventListener("pointerdown", close);
-          }
-        };
-        document.addEventListener("pointerdown", close);
-        menu.querySelector("button").onclick = async () => {
-          menu.remove();
-          document.removeEventListener("pointerdown", close);
-          const taskName = task.title || task.source_message || "Без названия";
-          const warning = task.status === "accepted"
-            ? `Запись «${taskName}» и история её попыток будут удалены. Изменения на сайте сохранятся, откат через эту запись станет недоступен.`
-            : `Запись «${taskName}» и история её попыток будут удалены.`;
-          confirmAction({
-            title: "Удалить правку",
-            message: warning,
-            confirmLabel: "Удалить правку",
-            onConfirm: () => withBusy("Удаляю правку...", async () => {
-              await api(`/api/tasks/${taskId}`, { method: "DELETE" });
-              if (state.activeTaskId === taskId) state.activeTaskId = null;
-              delete state.answerDrafts[taskId];
-              await loadServerState(state.activeSiteId);
-              toast(`Правка «${taskName}» удалена`, "success");
-            }),
-          });
-        };
-        menu.querySelector("button").focus();
+        openContextMenu(event, {
+          id: "taskContextMenu",
+          label: "Удалить правку",
+          onSelect: () => {
+            const taskName = task.title || task.source_message || "Без названия";
+            const warning = task.status === "accepted"
+              ? `Запись «${taskName}» и история её попыток будут удалены. Изменения на сайте сохранятся, откат через эту запись станет недоступен.`
+              : `Запись «${taskName}» и история её попыток будут удалены.`;
+            confirmAction({
+              title: "Удалить правку",
+              message: warning,
+              confirmLabel: "Удалить правку",
+              onConfirm: () => withBusy("Удаляю правку...", async () => {
+                await api(`/api/tasks/${taskId}`, { method: "DELETE" });
+                if (state.activeTaskId === taskId) state.activeTaskId = null;
+                delete state.answerDrafts[taskId];
+                await loadServerState(state.activeSiteId);
+                toast(`Правка «${taskName}» удалена`, "success");
+              }),
+            });
+          },
+        });
       };
     });
 
@@ -5661,8 +5662,19 @@
         setAvatar.onchange = (e) => {
           const file = e.target.files && e.target.files[0];
           if (!file) return;
+          if (!file.type || !file.type.startsWith("image/")) {
+            toast("Выберите файл изображения", "error");
+            e.target.value = "";
+            return;
+          }
+          if (file.size > 2 * 1024 * 1024) {
+            toast("Размер изображения не должен превышать 2 МБ", "error");
+            e.target.value = "";
+            return;
+          }
           const reader = new FileReader();
           reader.onload = () => { d.avatar = String(reader.result || ""); render({ preserveScroll: true }); };
+          reader.onerror = () => { toast("Не удалось прочитать файл изображения", "error"); };
           reader.readAsDataURL(file);
         };
       }
