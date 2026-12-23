@@ -6,14 +6,22 @@
     ? window.crypto.randomUUID()
     : ("bd-" + Math.random().toString(36).slice(2) + Date.now().toString(36));
 
-  function esc(str) {
-    return String(str == null ? "" : str)
+  const utils = window.NMUtils || {};
+  const esc = utils.esc || function (str) {
+    return String(str === null || str === undefined ? "" : str)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
-  }
+  };
+  const boundedMapSet = utils.boundedMapSet || function (map, key, value, maxSize) {
+    if (map.has(key)) map.delete(key);
+    map.set(key, value);
+    while (map.size > (maxSize || 20)) map.delete(map.keys().next().value);
+  };
+  const trySetSelection = utils.trySetSelection || function (el, s, e) { try { el.setSelectionRange(s, e); } catch (_err) { /* ignore */ } };
+  const tryFocus = utils.tryFocus || function (el, o) { try { el.focus(o); } catch (_err) { /* ignore */ } };
 
   function rgbToHex(color) {
     if (!color) return "#0f172a";
@@ -1219,7 +1227,7 @@
 
   function abortIf(ctrl) {
     if (ctrl) {
-      try { ctrl.abort(); } catch (_) {}
+      try { ctrl.abort(); } catch (_err) { /* ignore already aborted controller */ }
     }
     return null;
   }
@@ -1262,144 +1270,115 @@
     renderPanel();
   }
 
-  async function fetchProactiveHints() {
-    if (!hostApi || !bState.active) return;
-    hintsAbort = abortIf(hintsAbort);
-    const seq = ++hintsSeq;
-    const basePayload = {
-      kind: "page_review",
-      blocks_summary: bState.blocksSummary,
-      page_title: bState.generatedPage ? bState.generatedPage.page_title : bState.pageFile,
-      api_config: hostApi.getApiConfig ? hostApi.getApiConfig() : undefined,
-    };
-
-    // Этап 1: мгновенно показываем проверки по правилам
-    bState.hintsLoading = bState.hints.length === 0;
-    bState.hintsAiLoading = false;
+  async function fetchTwoStageHints(cfg) {
+    const seq = cfg.nextSeq();
+    cfg.setLoading(true);
+    cfg.setAiLoading(false);
+    if (cfg.onStart) cfg.onStart();
     renderPanel();
+
     let ruleTips = [];
     try {
       const ruleRes = await hostApi.api("/api/constructor/hint", {
         method: "POST",
-        body: JSON.stringify(Object.assign({}, basePayload, { hints_mode: "rules" })),
+        body: JSON.stringify(Object.assign({}, cfg.basePayload, { hints_mode: "rules" })),
       });
-      if (seq !== hintsSeq || !bState.active) return;
-      ruleTips = (ruleRes.suggestions || []).filter(function (s) { return !bState.dismissedHintIds.has(s.id); });
-      bState.hints = ruleTips;
-      bState.hintsNote = ruleRes.note || "Проверки по правилам";
-    } catch (_) {
-      if (seq !== hintsSeq) return;
-      bState.hintsNote = "Не удалось загрузить подсказки";
+      if (!cfg.isCurrent(seq) || !bState.active) return;
+      ruleTips = cfg.filterTips(ruleRes.suggestions || []);
+      cfg.setHints(ruleTips);
+      cfg.setNote(ruleRes.note || "Проверки по правилам");
+    } catch (_err) {
+      if (!cfg.isCurrent(seq)) return;
+      cfg.onRuleError();
     } finally {
-      if (seq === hintsSeq) {
-        bState.hintsLoading = false;
+      if (cfg.isCurrent(seq)) {
+        cfg.setLoading(false);
         renderPanel();
       }
     }
 
-    // Этап 2: запрашиваем советы ИИ только если модель реально подключена
     if (!bState.aiStatus.connected) {
-      bState.hintsNote = "Подсказки по правилам, ИИ не подключён";
+      cfg.setNote("Подсказки по правилам, ИИ не подключён");
       renderPanel();
       return;
     }
-    hintsAbort = new AbortController();
-    bState.hintsAiLoading = true;
+    const ctrl = new AbortController();
+    cfg.setAbort(ctrl);
+    cfg.setAiLoading(true);
     renderPanel();
     try {
       const aiRes = await hostApi.api("/api/constructor/hint", {
         method: "POST",
-        signal: hintsAbort.signal,
-        body: JSON.stringify(Object.assign({}, basePayload, { hints_mode: "llm" })),
+        signal: ctrl.signal,
+        body: JSON.stringify(Object.assign({}, cfg.basePayload, { hints_mode: "llm" })),
       });
-      if (seq !== hintsSeq || !bState.active) return;
-      const aiTips = (aiRes.suggestions || []).filter(function (s) { return !bState.dismissedHintIds.has(s.id); });
+      if (!cfg.isCurrent(seq) || !bState.active) return;
+      const aiTips = cfg.filterTips(aiRes.suggestions || []);
       if (aiTips.length) {
-        bState.hints = mergeHintsUnique(aiTips, ruleTips);
+        cfg.setHints(mergeHintsUnique(aiTips, ruleTips));
       }
-      if (aiRes.note) bState.hintsNote = aiRes.note;
+      if (aiRes.note) cfg.setNote(aiRes.note);
     } catch (err) {
-      if (seq !== hintsSeq) return;
+      if (!cfg.isCurrent(seq)) return;
       if (err && err.name === "AbortError") {
-        bState.hintsNote = "Подсказки ИИ отменены, показаны проверки по правилам";
+        cfg.setNote(cfg.abortNote);
       }
     } finally {
-      if (seq === hintsSeq) {
-        bState.hintsAiLoading = false;
-        hintsAbort = null;
+      if (cfg.isCurrent(seq)) {
+        cfg.setAiLoading(false);
+        cfg.setAbort(null);
         renderPanel();
       }
     }
   }
 
+  async function fetchProactiveHints() {
+    if (!hostApi || !bState.active) return;
+    hintsAbort = abortIf(hintsAbort);
+    await fetchTwoStageHints({
+      nextSeq: function () { return ++hintsSeq; },
+      isCurrent: function (seq) { return seq === hintsSeq; },
+      setAbort: function (ctrl) { hintsAbort = ctrl; },
+      setLoading: function (v) { bState.hintsLoading = v && bState.hints.length === 0; },
+      setAiLoading: function (v) { bState.hintsAiLoading = v; },
+      setHints: function (list) { bState.hints = list; },
+      setNote: function (note) { bState.hintsNote = note; },
+      filterTips: function (list) {
+        return list.filter(function (s) { return !bState.dismissedHintIds.has(s.id); });
+      },
+      onRuleError: function () { bState.hintsNote = "Не удалось загрузить подсказки"; },
+      abortNote: "Подсказки ИИ отменены, показаны проверки по правилам",
+      basePayload: {
+        kind: "page_review",
+        blocks_summary: bState.blocksSummary,
+        page_title: bState.generatedPage ? bState.generatedPage.page_title : bState.pageFile,
+        api_config: hostApi.getApiConfig ? hostApi.getApiConfig() : undefined,
+      },
+    });
+  }
+
   async function fetchBlockHints(kind) {
     if (!hostApi || !bState.selected) return;
     blockHintsAbort = abortIf(blockHintsAbort);
-    const seq = ++blockHintsSeq;
-    const basePayload = {
-      kind: kind,
-      block: bState.selected,
-      blocks_summary: bState.blocksSummary,
-      api_config: hostApi.getApiConfig ? hostApi.getApiConfig() : undefined,
-    };
-
-    // Этап 1: быстрые подсказки по правилам
-    bState.blockHintsLoading = true;
-    bState.blockHintsAiLoading = false;
-    bState.blockHints = [];
-    renderPanel();
-    let ruleTips = [];
-    try {
-      const ruleRes = await hostApi.api("/api/constructor/hint", {
-        method: "POST",
-        body: JSON.stringify(Object.assign({}, basePayload, { hints_mode: "rules" })),
-      });
-      if (seq !== blockHintsSeq || !bState.active) return;
-      ruleTips = ruleRes.suggestions || [];
-      bState.blockHints = ruleTips;
-      bState.blockHintsNote = ruleRes.note || "Проверки по правилам";
-    } catch (_) {
-      if (seq === blockHintsSeq) hostApi.toast("Не удалось получить подсказки для блока", "error");
-    } finally {
-      if (seq === blockHintsSeq) {
-        bState.blockHintsLoading = false;
-        renderPanel();
-      }
-    }
-
-    // Этап 2: советы ИИ только если модель реально подключена
-    if (!bState.aiStatus.connected) {
-      bState.blockHintsNote = "Подсказки по правилам, ИИ не подключён";
-      renderPanel();
-      return;
-    }
-    blockHintsAbort = new AbortController();
-    bState.blockHintsAiLoading = true;
-    renderPanel();
-    try {
-      const aiRes = await hostApi.api("/api/constructor/hint", {
-        method: "POST",
-        signal: blockHintsAbort.signal,
-        body: JSON.stringify(Object.assign({}, basePayload, { hints_mode: "llm" })),
-      });
-      if (seq !== blockHintsSeq || !bState.active) return;
-      const aiTips = aiRes.suggestions || [];
-      if (aiTips.length) {
-        bState.blockHints = mergeHintsUnique(aiTips, ruleTips);
-      }
-      if (aiRes.note) bState.blockHintsNote = aiRes.note;
-    } catch (err) {
-      if (seq !== blockHintsSeq) return;
-      if (err && err.name === "AbortError") {
-        bState.blockHintsNote = "Запрос к ИИ отменён";
-      }
-    } finally {
-      if (seq === blockHintsSeq) {
-        bState.blockHintsAiLoading = false;
-        blockHintsAbort = null;
-        renderPanel();
-      }
-    }
+    await fetchTwoStageHints({
+      nextSeq: function () { return ++blockHintsSeq; },
+      isCurrent: function (seq) { return seq === blockHintsSeq; },
+      setAbort: function (ctrl) { blockHintsAbort = ctrl; },
+      onStart: function () { bState.blockHints = []; },
+      setLoading: function (v) { bState.blockHintsLoading = v; },
+      setAiLoading: function (v) { bState.blockHintsAiLoading = v; },
+      setHints: function (list) { bState.blockHints = list; },
+      setNote: function (note) { bState.blockHintsNote = note; },
+      filterTips: function (list) { return list; },
+      onRuleError: function () { hostApi.toast("Не удалось получить подсказки для блока", "error"); },
+      abortNote: "Запрос к ИИ отменён",
+      basePayload: {
+        kind: kind,
+        block: bState.selected,
+        blocks_summary: bState.blocksSummary,
+        api_config: hostApi.getApiConfig ? hostApi.getApiConfig() : undefined,
+      },
+    });
   }
 
   function applySuggestion(s) {
@@ -1531,9 +1510,8 @@
     renderPanel();
   }
 
-  function saveDraftSilent() {
-    if (!hostApi || !hostApi.api) return;
-    hostApi.api("/api/constructor/draft", {
+  function putDraft() {
+    return hostApi.api("/api/constructor/draft", {
       method: "PUT",
       body: JSON.stringify({
         site_id: bState.siteId,
@@ -1542,21 +1520,19 @@
         generated_page: bState.generatedPage,
         chat_history: bState.chatMessages.slice(-40),
       }),
-    }).catch(function () {});
+    });
+  }
+
+  function saveDraftSilent() {
+    if (!hostApi || !hostApi.api) return;
+    putDraft().catch(function (err) {
+      console.warn("[builder] silent draft save failed:", err);
+    });
   }
 
   async function saveDraft() {
     try {
-      const res = await hostApi.api("/api/constructor/draft", {
-        method: "PUT",
-        body: JSON.stringify({
-          site_id: bState.siteId,
-          page_file: bState.pageFile,
-          changes: bState.changes,
-          generated_page: bState.generatedPage,
-          chat_history: bState.chatMessages.slice(-40),
-        }),
-      });
+      const res = await putDraft();
       bState.savedDraft = res.draft || null;
       hostApi.toast("Черновик сохранён в базе данных", "success");
     } catch (e) {
@@ -1707,7 +1683,7 @@
       })
       .then(function (rawHtml) {
         if (rawHtml === null) return;
-        builderHtmlCache.set(url, rawHtml);
+        boundedMapSet(builderHtmlCache, url, rawHtml, 20);
         if (seq !== fetchSeq || !bState.active) return;
         const curIframe = document.getElementById("previewIframe");
         if (!curIframe) return;
@@ -1758,7 +1734,7 @@
       focusInfo = { id: active.id, start: null, end: null };
       const tag = (active.tagName || "").toLowerCase();
       if (tag === "textarea" || (tag === "input" && /^(text|search|email|password|url|tel|number)$/i.test(active.type || "text"))) {
-        try { focusInfo.start = active.selectionStart; focusInfo.end = active.selectionEnd; } catch (_) {}
+        try { focusInfo.start = active.selectionStart; focusInfo.end = active.selectionEnd; } catch (_err) { focusInfo.start = null; }
       }
     }
     return { map: map, focusInfo: focusInfo, winX: window.scrollX, winY: window.scrollY };
@@ -1769,10 +1745,8 @@
     if (saved.focusInfo && saved.focusInfo.id) {
       const t = root.querySelector("#" + saved.focusInfo.id);
       if (t && !t.disabled) {
-        try { t.focus({ preventScroll: true }); } catch (_) {}
-        if (saved.focusInfo.start !== null && typeof t.setSelectionRange === "function") {
-          try { t.setSelectionRange(saved.focusInfo.start, saved.focusInfo.end); } catch (_) {}
-        }
+        tryFocus(t, { preventScroll: true });
+        trySetSelection(t, saved.focusInfo.start, saved.focusInfo.end);
       }
     }
     const apply = function () {
@@ -1823,7 +1797,7 @@
           }).join("")
         : '<div class="builder-muted">Замечаний нет, страница выглядит аккуратно.</div>';
 
-    let tabBody = "";
+    let tabBody;
 
     if (bState.tab === "block") {
       tabBody =
@@ -2369,6 +2343,9 @@
         return;
       }
       const pageChanged = !wasActive || prevSiteId !== bState.siteId || prevPage !== bState.pageFile;
+      if (prevSiteId !== bState.siteId) {
+        builderHtmlCache.clear();
+      }
       renderPanel();
       if (pageChanged) {
         bState.savedDraft = null;

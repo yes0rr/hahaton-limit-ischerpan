@@ -61,13 +61,25 @@
   };
 
   // ===== UTILITIES =====
-  function esc(str) {
-    return String(str == null ? "" : str)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
+  const nmUtils = window.NMUtils || {};
+  const esc = nmUtils.esc || ((str) => String(str === null || str === undefined ? "" : str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;"));
+  const safeStorageGet = nmUtils.safeStorageGet || ((s, k, fb) => { try { const v = s.getItem(k); return v === null ? fb : v; } catch (_e) { return fb; } });
+  const safeStorageSet = nmUtils.safeStorageSet || ((s, k, v) => { try { s.setItem(k, v); return true; } catch (_e) { return false; } });
+  const safeStorageRemove = nmUtils.safeStorageRemove || ((s, k) => { try { s.removeItem(k); return true; } catch (_e) { return false; } });
+  const trySetSelection = nmUtils.trySetSelection || ((el, st, en) => { try { el.setSelectionRange(st, en); } catch (_e) { /* ignore */ } });
+  const tryFocus = nmUtils.tryFocus || ((el, o) => { try { el.focus(o); } catch (_e) { /* ignore */ } });
+  const copyTextReliable = nmUtils.copyTextReliable;
+  const boundedMapSet = nmUtils.boundedMapSet || ((m, k, v, max) => { if (m.has(k)) m.delete(k); m.set(k, v); while (m.size > (max || 20)) m.delete(m.keys().next().value); });
+
+  function markOnboarded(syncDb = false) {
+    state.onboarded = true;
+    safeStorageSet(localStorage, STORAGE_ONBOARDED, "1");
+    if (syncDb) syncUserSettingsToDb({ onboarded: true });
   }
 
   function initials(name) {
@@ -147,7 +159,7 @@
             store.removeItem(SESSION_API_CFG);
           }
         }
-      } catch (_) {}
+      } catch (_err) { /* benign UI/storage fallback */ }
     }
   }
 
@@ -167,29 +179,6 @@
     return { mode: "api", base_url: "", model: "", api_key: "" };
   }
 
-  async function copyTextReliable(text) {
-    try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-        await navigator.clipboard.writeText(text);
-        return true;
-      }
-    } catch (_) {}
-    try {
-      const ta = document.createElement("textarea");
-      ta.value = String(text || "");
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      const ok = document.execCommand("copy");
-      ta.remove();
-      return Boolean(ok);
-    } catch (_) {
-      return false;
-    }
-  }
-
   async function syncUserSettingsToDb(partialSettings) {
     if (!state.profile) return;
     try {
@@ -201,7 +190,9 @@
       if (res && res.user) {
         setProfileFromUser(res.user);
       }
-    } catch (_) {}
+    } catch (err) {
+      console.warn("[app] syncUserSettingsToDb failed:", err);
+    }
   }
 
   function getModeBadgeText() {
@@ -211,15 +202,6 @@
       return "ИИ (" + m + ")";
     }
     return "Демо";
-  }
-
-  function saveApiConfig(cfg) {
-    saveJson(sessionStorage, SESSION_API_CFG, {
-      mode: cfg.mode === "demo" ? "demo" : "api",
-      base_url: "",
-      model: "",
-      api_key: "",
-    });
   }
 
   function buildApiPayload() {
@@ -265,14 +247,13 @@
       }
     }
     if (user.email === "demo@notamedia.invalid") {
-      state.onboarded = true;
-      try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch {}
+      markOnboarded(false);
     }
     if (Object.keys(dbSettings).length) {
       if (dbSettings.theme === "light" || dbSettings.theme === "dark" || dbSettings.theme === "system") {
         state.settings.theme = dbSettings.theme;
         applyTheme(dbSettings.theme);
-        try { localStorage.setItem("nm_theme_v1", dbSettings.theme); } catch {}
+        try { localStorage.setItem("nm_theme_v1", dbSettings.theme); } catch (_err) { /* benign UI/storage fallback */ }
       }
       if (dbSettings.previewTab === "before" || dbSettings.previewTab === "after") {
         state.previewTab = dbSettings.previewTab;
@@ -292,7 +273,7 @@
     authFormPass2: "",
     authFormAgree: false,
     settings: Object.assign(defaultSettings(), loadJson(localStorage, STORAGE_SETTINGS, {})),
-    onboarded: localStorage.getItem(STORAGE_ONBOARDED) === "1",
+    onboarded: safeStorageGet(localStorage, STORAGE_ONBOARDED, "") === "1",
     authTab: "login", // login | register
     authError: "",
     showPass1: false,
@@ -333,7 +314,7 @@
     pickerActive: false,
     pickedElement: null,
     builderActive: false,
-    previewColWidth: Number(localStorage.getItem(STORAGE_PREVIEW_COL_WIDTH)) || null,
+    previewColWidth: Number(safeStorageGet(localStorage, STORAGE_PREVIEW_COL_WIDTH, "")) || null,
     questionDrafts: {},
     lastFocusedQuestion: null, // { page, selector, tag, text, outerHtml, autoPrefix }
 
@@ -427,7 +408,7 @@
       state.previewWidth = state.settings.previewWidth;
       state.previewTab = state.settings.previewTab;
       saveJson(localStorage, STORAGE_SETTINGS, state.settings);
-      try { localStorage.setItem("nm_theme_v1", state.settings.theme); } catch {}
+      try { localStorage.setItem("nm_theme_v1", state.settings.theme); } catch (_err) { /* benign UI/storage fallback */ }
       applyTheme(state.settings.theme);
       state.settingsDraft = null;
       toast("Настройки сохранены в базе данных", "success");
@@ -693,9 +674,9 @@
         ...fetchOpts,
       });
     } catch (error) {
-      throw new Error("Не удалось связаться с сервером. Проверьте подключение и повторите действие.");
+      throw new Error("Не удалось связаться с сервером. Проверьте подключение и повторите действие.", { cause: error });
     }
-    let data = {};
+    let data;
     try {
       data = await res.json();
     } catch {
@@ -806,7 +787,6 @@
     const MAX_REC_SEC = 60;
     const SILENCE_STOP_MS = 1200;
     const SPEECH_RMS_THRESHOLD = 0.015;
-    const INTERIM_INTERVAL_MS = 2500;
 
     let activeSession = null;
 
@@ -814,7 +794,7 @@
       try {
         const v = localStorage.getItem(MODE_STORAGE_KEY);
         if (v === "server" || v === "native" || v === "auto") return v;
-      } catch (_) {}
+      } catch (_err) { /* benign UI/storage fallback */ }
       return "auto";
     }
 
@@ -822,7 +802,7 @@
       if (mode !== "auto" && mode !== "server" && mode !== "native") return;
       try {
         localStorage.setItem(MODE_STORAGE_KEY, mode);
-      } catch (_) {}
+      } catch (_err) { /* benign UI/storage fallback */ }
     }
 
     function isRealChromeOrEdge() {
@@ -854,7 +834,7 @@
       for (let i = 0; i < candidates.length; i++) {
         try {
           if (window.MediaRecorder.isTypeSupported(candidates[i])) return candidates[i];
-        } catch (_) {}
+        } catch (_err) { /* benign UI/storage fallback */ }
       }
       return "";
     }
@@ -885,7 +865,7 @@
       if (!activeSession) return;
       const sess = activeSession;
       activeSession = null;
-      try { sess.cancel(); } catch (_) {}
+      try { sess.cancel(); } catch (_err) { /* benign UI/storage fallback */ }
       resetBtnVisual(sess.btn);
     }
 
@@ -949,7 +929,7 @@
       try {
         inputEl.focus();
         inputEl.setSelectionRange(combined.length, combined.length);
-      } catch (_) {}
+      } catch (_err) { /* benign UI/storage fallback */ }
     }
 
     async function sendAudioToServer(blob, mimeType, signal, isInterim) {
@@ -962,7 +942,7 @@
         signal: signal,
       });
       let data = {};
-      try { data = await resp.json(); } catch (_) {}
+      try { data = await resp.json(); } catch (_err) { /* benign UI/storage fallback */ }
       if (!resp.ok) {
         if (resp.status === 401) throw new Error("Требуется вход в аккаунт");
         if (resp.status === 413) throw new Error(data.error || "Запись слишком большая (максимум 10 МБ)");
@@ -987,11 +967,8 @@
       let chunks = [];
       let timerId = null;
       let vadTimerId = null;
-      let interimTimerId = null;
       let audioCtx = null;
-      let interimController = null;
       let finalController = null;
-      let interimInFlight = false;
       let heardSpeech = false;
       let lastSpeechAt = 0;
       let startedAt = Date.now();
@@ -1000,11 +977,9 @@
       function cleanupMedia() {
         if (timerId) { clearInterval(timerId); timerId = null; }
         if (vadTimerId) { clearInterval(vadTimerId); vadTimerId = null; }
-        if (interimTimerId) { clearInterval(interimTimerId); interimTimerId = null; }
-        if (interimController) { try { interimController.abort(); } catch (_) {} interimController = null; }
-        if (audioCtx) { try { audioCtx.close(); } catch (_) {} audioCtx = null; }
+        if (audioCtx) { try { audioCtx.close(); } catch (_err) { /* benign UI/storage fallback */ } audioCtx = null; }
         if (stream) {
-          try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
+          try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (_err) { /* benign UI/storage fallback */ }
           stream = null;
         }
       }
@@ -1014,7 +989,7 @@
         finishing = true;
         cleanupMedia();
         if (recorder && recorder.state !== "inactive") {
-          try { recorder.stop(); } catch (_) {}
+          try { recorder.stop(); } catch (_err) { /* benign UI/storage fallback */ }
         } else {
           if (activeSession === sess) activeSession = null;
           resetBtnVisual(btn);
@@ -1028,9 +1003,9 @@
         cancel: function () {
           cancelled = true;
           cleanupMedia();
-          if (finalController) { try { finalController.abort(); } catch (_) {} finalController = null; }
+          if (finalController) { try { finalController.abort(); } catch (_err) { /* benign UI/storage fallback */ } finalController = null; }
           if (recorder && recorder.state !== "inactive") {
-            try { recorder.stop(); } catch (_) {}
+            try { recorder.stop(); } catch (_err) { /* benign UI/storage fallback */ }
           }
         },
       };
@@ -1045,7 +1020,7 @@
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       }).then(function (mediaStream) {
         if (cancelled || activeSession !== sess) {
-          try { mediaStream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
+          try { mediaStream.getTracks().forEach(function (t) { t.stop(); }); } catch (_err) { /* benign UI/storage fallback */ }
           return;
         }
         stream = mediaStream;
@@ -1145,7 +1120,7 @@
                 finishRecording();
               }
             }, 100);
-          } catch (_) {}
+          } catch (_err) { /* benign UI/storage fallback */ }
         }
       }).catch(function (err) {
         cleanupMedia();
@@ -1159,7 +1134,7 @@
       let rec;
       try {
         rec = new SR();
-      } catch (err) {
+      } catch (_err) {
         if (hasMediaRecorder) {
           startServerRecording(btn, inputEl, onTextChange);
           return;
@@ -1179,10 +1154,10 @@
         btn: btn,
         kind: "native",
         finish: function () {
-          try { rec.stop(); } catch (_) {}
+          try { rec.stop(); } catch (_err) { /* benign UI/storage fallback */ }
         },
         cancel: function () {
-          try { rec.stop(); } catch (_) {}
+          try { rec.stop(); } catch (_err) { /* benign UI/storage fallback */ }
         },
       };
 
@@ -1209,7 +1184,7 @@
         try {
           inputEl.focus();
           inputEl.setSelectionRange(combined.length, combined.length);
-        } catch (_) {}
+        } catch (_err) { /* benign UI/storage fallback */ }
       };
 
       rec.onerror = function (ev) {
@@ -1513,8 +1488,7 @@
               body: JSON.stringify({ name, domain, repository_url, branch, site_path, repository_token }),
             });
             closeModal();
-            state.onboarded = true;
-            localStorage.setItem(STORAGE_ONBOARDED, "1"); syncUserSettingsToDb({ onboarded: true });
+            markOnboarded(true);
             state.previewFile = "index.html";
             await loadServerState(site.id);
             state.route = "workspace";
@@ -1673,7 +1647,7 @@
     const modelName = state.defaultModel || "qwen3:4b";
     return openModal({
       title: "Модель ИИ",
-      bodyHtml: `<div class="alert-box info">Активная модель: <b>${esc(modelName)}</b> через локальную Ollama (<code>http://127.0.0.1:11434</code>). Ключ API не нужен.</div>`,
+      bodyHtml: `<div class="alert-box info">Активная модель: <b>${esc(modelName)}</b> через локальную Ollama (<code>${esc((state.defaultBaseUrl || "http://127.0.0.1:11434").replace(/\/v1\/?$/, ""))}</code>). Ключ API не нужен.</div>`,
     });
   }
 
@@ -1691,7 +1665,7 @@
   async function openReportModal() {
     const site = getActiveSite();
     const sid = site ? site.id : 1;
-    let rep = { markdown: "Нет данных", accepted_count: 0 };
+    let rep;
     try {
       rep = await api("/api/report?site_id=" + encodeURIComponent(sid));
     } catch (e) {
@@ -1909,7 +1883,7 @@
       const otherBranchTag = c.on_current_branch === false
         ? ' <span style="color:var(--text-muted);font-size:11.5px">· другая ветка</span>'
         : "";
-      let actionHtml = "";
+      let actionHtml;
       if (c.is_head) {
         actionHtml = '<span class="status-badge live">Текущая</span>';
       } else if (c.is_current_tree) {
@@ -2050,7 +2024,7 @@
 
   async function openManualAgentModal(task) {
     if (!task) return;
-    let promptText = "";
+    let promptText;
     try {
       const res = await api(`/api/tasks/${task.id}/manual-prompt`, { method: "POST", body: "{}" });
       promptText = res.prompt || "";
@@ -2101,42 +2075,6 @@
       },
     });
   }
-
-  async function handleResetDemo() {
-    openModal({
-      title: "Сбросить демо-состояние?",
-      bodyHtml: `
-        <p style="margin:0 0 10px;color:var(--text-secondary)">Все сайты, ветки и история правок вернутся к исходному учебному состоянию. Действие запишется в журнал.</p>
-        <div class="field" style="margin:0">
-          <label for="resetConfirmInput">Введите слово <b>СБРОСИТЬ</b> для подтверждения</label>
-          <input id="resetConfirmInput" class="input" placeholder="СБРОСИТЬ" autocomplete="off" />
-        </div>
-      `,
-      footHtml: `
-        <button type="button" class="btn btn-outline btn-sm" id="cancelResetBtn">Отмена</button>
-        <button type="button" class="btn btn-danger-outline btn-sm" id="confirmResetBtn" disabled>Сбросить</button>
-      `,
-      onMount: () => {
-        const inp = document.getElementById("resetConfirmInput");
-        const btn = document.getElementById("confirmResetBtn");
-        document.getElementById("cancelResetBtn").onclick = closeModal;
-        inp.oninput = () => {
-          btn.disabled = inp.value.trim().toUpperCase() !== "СБРОСИТЬ";
-        };
-        btn.onclick = async () => {
-          if (inp.value.trim().toUpperCase() !== "СБРОСИТЬ") return;
-          closeModal();
-          await withBusy("Сбрасываю демо...", async () => {
-            await api("/api/demo/reset", { method: "POST", body: JSON.stringify({ confirm: "СБРОСИТЬ" }) });
-            state.activeTaskId = null;
-            await loadServerState(null, null);
-            toast("Демо сброшено", "success");
-          });
-        };
-      },
-    });
-  }
-
 
   // ===== ELEMENT PICKER (SANDBOX-SAFE SRCDOC + POSTMESSAGE) =====
   const PICKER_TOKEN = (window.crypto && typeof window.crypto.randomUUID === "function")
@@ -2203,7 +2141,7 @@
       "    if (!el || el.nodeType !== 1) return '';",
       "    if (el.id) {",
       "      var byId = '#' + cssEsc(el.id);",
-      "      try { if (document.querySelectorAll(byId).length === 1) return byId; } catch (_) {}",
+      "      try { if (document.querySelectorAll(byId).length === 1) return byId; } catch (_err) { /* benign UI/storage fallback */ }",
       "    }",
       "    var parts = [];",
       "    var cur = el;",
@@ -2245,7 +2183,7 @@
       "      }",
       "      parts.unshift(seg);",
       "      var candidate = parts.join(' > ');",
-      "      try { if (document.querySelectorAll(candidate).length === 1) return candidate; } catch (_) {}",
+      "      try { if (document.querySelectorAll(candidate).length === 1) return candidate; } catch (_err) { /* benign UI/storage fallback */ }",
       "      cur = parent;",
       "    }",
       "    return parts.join(' > ');",
@@ -2255,7 +2193,7 @@
       "  }",
       "  function extractInfo(el) {",
       "    var html = '';",
-      "    try { html = String(el.outerHTML || '').replace(/\\s+/g, ' ').trim().slice(0, 300); } catch (_) {}",
+      "    try { html = String(el.outerHTML || '').replace(/\\s+/g, ' ').trim().slice(0, 300); } catch (_err) { /* benign UI/storage fallback */ }",
       "    return {",
       "      page: PAGE_PATH,",
       "      selector: buildSelector(el),",
@@ -2420,11 +2358,11 @@
       "          token: NAV_TOKEN,",
       "          href: resolved.pathname + resolved.search + resolved.hash",
       "        }, '*');",
-      "      } catch (_) {}",
+      "      } catch (_err) { /* benign UI/storage fallback */ }",
       "      return;",
       "    }",
       "    e.preventDefault();",
-      "    try { window.open(resolved.href, '_blank', 'noopener,noreferrer'); } catch (_) {}",
+      "    try { window.open(resolved.href, '_blank', 'noopener,noreferrer'); } catch (_err) { /* benign UI/storage fallback */ }",
       "  }, true);",
       "  document.addEventListener('submit', function(e) {",
       "    if (!e.defaultPrevented) e.preventDefault();",
@@ -2459,6 +2397,24 @@
     if (loadEl) loadEl.classList.toggle("hidden", kind !== "loading");
     if (errEl) errEl.classList.toggle("hidden", kind !== "error");
     if (errMsg && kind === "error") errMsg.textContent = message || "Не удалось загрузить страницу предпросмотра.";
+  }
+
+  function setPreviewFullscreen(on) {
+    state.previewFullscreen = Boolean(on);
+    const col = document.getElementById("previewCol");
+    const btn = document.getElementById("btnPreviewFullscreen");
+    if (col) {
+      col.classList.toggle("is-fullscreen", state.previewFullscreen);
+      if (state.previewFullscreen) {
+        col.style.width = "";
+      } else if (!state.builderActive && state.previewColWidth) {
+        col.style.width = Math.min(state.previewColWidth, getPreviewMaxWidth()) + "px";
+      }
+    }
+    if (btn) {
+      btn.textContent = state.previewFullscreen ? "Свернуть" : "На весь экран";
+      btn.title = state.previewFullscreen ? "Выйти из полноэкранного режима (Esc)" : "Открыть предпросмотр на весь экран";
+    }
   }
 
   function getPreviewMaxWidth() {
@@ -2511,7 +2467,7 @@
     fetch(url, { credentials: "same-origin" })
       .then((r) => (r.ok && !isJsonContentType(r) ? r.text() : null))
       .then((txt) => {
-        if (typeof txt === "string" && txt.length) previewHtmlCache.set(url, txt);
+        if (typeof txt === "string" && txt.length) boundedMapSet(previewHtmlCache, url, txt, 20);
       })
       .catch(() => {});
   }
@@ -2563,7 +2519,7 @@
           try {
             const j = await resp.json();
             if (j && (j.error || j.detail)) serverMsg = j.error || j.detail;
-          } catch (_) {}
+          } catch (_err) { /* benign UI/storage fallback */ }
         }
         throw new Error(serverMsg);
       }
@@ -2572,11 +2528,11 @@
         try {
           const j = await resp.json();
           if (j && (j.error || j.detail)) serverMsg = j.error || j.detail;
-        } catch (_) {}
+        } catch (_err) { /* benign UI/storage fallback */ }
         throw new Error(serverMsg);
       }
       const rawHtml = await resp.text();
-      previewHtmlCache.set(iframeSrc, rawHtml);
+      boundedMapSet(previewHtmlCache, iframeSrc, rawHtml, 20);
       if (seq !== previewFetchSeq) return;
       const curIframe = document.getElementById("previewIframe");
       if (!curIframe || state.builderActive) return;
@@ -2635,23 +2591,8 @@
   }
 
   async function copySelectorToClipboard(selector) {
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(selector);
-      } else {
-        const ta = document.createElement("textarea");
-        ta.value = selector;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        ta.remove();
-      }
-      toast("Селектор скопирован: " + selector, "success");
-    } catch (_) {
-      toast("Не удалось скопировать селектор", "error");
-    }
+    const ok = await copyTextReliable(selector);
+    toast(ok ? ("Селектор скопирован: " + selector) : "Не удалось скопировать селектор", ok ? "success" : "error");
   }
 
   function applyPickedElement(el) {
@@ -2681,8 +2622,8 @@
         state.mobilePreviewOpen = false;
         state.pickerActive = false;
         targetInp.focus();
-        try { targetInp.setSelectionRange(nextVal.length, nextVal.length); } catch (_) {}
-        try { targetInp.scrollIntoView({ behavior: "smooth", block: "center" }); } catch (_) {}
+        try { targetInp.setSelectionRange(nextVal.length, nextVal.length); } catch (_err) { /* benign UI/storage fallback */ }
+        try { targetInp.scrollIntoView({ behavior: "smooth", block: "center" }); } catch (_err) { /* benign UI/storage fallback */ }
         toast("Элемент вставлен в ответ на вопрос агента", "success");
         syncPickerToIframe();
         render();
@@ -2700,7 +2641,7 @@
       state.mobilePreviewOpen = false;
       state.pickerActive = false;
       cardChangeInp.focus();
-      try { cardChangeInp.setSelectionRange(nextVal.length, nextVal.length); } catch (_) {}
+      try { cardChangeInp.setSelectionRange(nextVal.length, nextVal.length); } catch (_err) { /* benign UI/storage fallback */ }
       toast("Элемент добавлен в карточку задачи", "success");
       syncPickerToIframe();
       render();
@@ -2721,7 +2662,7 @@
     if (inp) {
       inp.focus();
       const len = inp.value.length;
-      try { inp.setSelectionRange(len, len); } catch (_) {}
+      try { inp.setSelectionRange(len, len); } catch (_err) { /* benign UI/storage fallback */ }
     }
     syncPickerToIframe();
   }
@@ -4595,7 +4536,7 @@
           focusInfo.start = active.selectionStart;
           focusInfo.end = active.selectionEnd;
           focusInfo.dir = active.selectionDirection || "none";
-        } catch (_) {}
+        } catch (_err) { /* benign UI/storage fallback */ }
       }
     }
     return {
@@ -4669,12 +4610,8 @@
     if (!isRouteChange && saved.focusInfo && saved.focusInfo.id) {
       const target = document.getElementById(saved.focusInfo.id);
       if (target && !target.disabled) {
-        try { target.focus({ preventScroll: true }); } catch (_) { try { target.focus(); } catch (__) {} }
-        if (saved.focusInfo.start !== null && typeof target.setSelectionRange === "function") {
-          try {
-            target.setSelectionRange(saved.focusInfo.start, saved.focusInfo.end, saved.focusInfo.dir);
-          } catch (_) {}
-        }
+        tryFocus(target, { preventScroll: true });
+        trySetSelection(target, saved.focusInfo.start, saved.focusInfo.end);
       }
     }
 
@@ -4797,7 +4734,7 @@
     state.showPass2 = false;
     if (isNewRegistration) {
       state.onboarded = false;
-      localStorage.removeItem(STORAGE_ONBOARDED);
+      safeStorageRemove(localStorage, STORAGE_ONBOARDED);
     }
     const requestedHash = parseHashRoute();
     state.route = APP_ROUTES.has(requestedHash) ? requestedHash : "workspace";
@@ -4868,7 +4805,7 @@
         try {
           start = inp.selectionStart;
           end = inp.selectionEnd;
-        } catch {}
+        } catch (_err) { /* benign UI/storage fallback */ }
       }
       focusedBeforeTap = false;
       const show = inp.type === "password";
@@ -4883,7 +4820,7 @@
           if (start !== null && end !== null) {
             inp.setSelectionRange(start, end);
           }
-        } catch {}
+        } catch (_err) { /* benign UI/storage fallback */ }
       }
     };
   }
@@ -4911,7 +4848,7 @@
         const result = await api("/api/demo-login", { method: "POST", body: "{}", skipAuthRedirect: true });
         state.authSubmitting = false;
         state.onboarded = true;
-        try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch {}
+        try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch (_err) { /* benign UI/storage fallback */ }
         await completeServerAuth(result.user);
       } catch (error) {
         state.authSubmitting = false;
@@ -5132,9 +5069,7 @@
     document.querySelectorAll("[data-mob-site]").forEach((el) => {
       el.onclick = async () => {
         const sid = Number(el.getAttribute("data-mob-site"));
-        state.onboarded = true;
-        try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch {}
-        syncUserSettingsToDb({ onboarded: true });
+        markOnboarded(true);
         state.mobileDrawerMode = "detail";
         state.mobileMenuOpen = false;
         state.mobilePreviewOpen = false;
@@ -5168,7 +5103,7 @@
       mobOpenBuilder.onclick = () => {
         state.mobileMenuOpen = false;
         state.onboarded = true;
-        try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch {}
+        try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch (_err) { /* benign UI/storage fallback */ }
         state.builderActive = true;
         state.pickerActive = false;
         state.mobilePreviewOpen = true;
@@ -5222,8 +5157,7 @@
     const btnDemoSite = document.getElementById("btnOpenDemoSite");
     if (btnDemoSite) {
       btnDemoSite.onclick = async () => {
-        state.onboarded = true;
-        localStorage.setItem(STORAGE_ONBOARDED, "1"); syncUserSettingsToDb({ onboarded: true });
+        markOnboarded(true);
         if (!state.sites.length) {
           await loadServerState();
         }
@@ -5288,8 +5222,7 @@
       el.onclick = async (e) => {
         if (e.target.closest("button")) return;
         const sid = Number(el.getAttribute("data-open-site"));
-        state.onboarded = true;
-        localStorage.setItem(STORAGE_ONBOARDED, "1"); syncUserSettingsToDb({ onboarded: true });
+        markOnboarded(true);
         state.route = "workspace";
         await withBusy("Открываю сайт...", () => loadServerState(sid));
       };
@@ -5494,23 +5427,6 @@
     }
 
     // Preview controls
-    function setPreviewFullscreen(on) {
-      state.previewFullscreen = Boolean(on);
-      const col = document.getElementById("previewCol");
-      const btn = document.getElementById("btnPreviewFullscreen");
-      if (col) {
-        col.classList.toggle("is-fullscreen", state.previewFullscreen);
-        if (state.previewFullscreen) {
-          col.style.width = "";
-        } else if (!state.builderActive && state.previewColWidth) {
-          col.style.width = Math.min(state.previewColWidth, getPreviewMaxWidth()) + "px";
-        }
-      }
-      if (btn) {
-        btn.textContent = state.previewFullscreen ? "Свернуть" : "На весь экран";
-        btn.title = state.previewFullscreen ? "Выйти из полноэкранного режима (Esc)" : "Открыть предпросмотр на весь экран";
-      }
-    }
     const btnPreviewFs = document.getElementById("btnPreviewFullscreen");
     if (btnPreviewFs) {
       btnPreviewFs.onclick = () => setPreviewFullscreen(!state.previewFullscreen);
@@ -5565,7 +5481,7 @@
         const minW = 380;
         const maxW = getPreviewMaxWidth();
 
-        try { if (handleEl.setPointerCapture) handleEl.setPointerCapture(pointerId); } catch (_) {}
+        try { if (handleEl.setPointerCapture) handleEl.setPointerCapture(pointerId); } catch (_err) { /* benign UI/storage fallback */ }
         const shield = document.createElement("div");
         shield.className = "resize-iframe-shield";
         document.body.appendChild(shield);
@@ -5592,11 +5508,11 @@
           window.removeEventListener("pointermove", onMove);
           window.removeEventListener("pointerup", onUp);
           window.removeEventListener("pointercancel", onUp);
-          try { if (handleEl.releasePointerCapture) handleEl.releasePointerCapture(pointerId); } catch (_) {}
+          try { if (handleEl.releasePointerCapture) handleEl.releasePointerCapture(pointerId); } catch (_err) { /* benign UI/storage fallback */ }
           shield.remove();
           document.body.classList.remove("is-resizing-preview");
           if (state.previewColWidth) {
-            try { localStorage.setItem(STORAGE_PREVIEW_COL_WIDTH, String(state.previewColWidth)); } catch (_) {}
+            try { localStorage.setItem(STORAGE_PREVIEW_COL_WIDTH, String(state.previewColWidth)); } catch (_err) { /* benign UI/storage fallback */ }
           }
         }
 
@@ -5716,7 +5632,7 @@
         render({ preserveScroll: true });
         const first = ["cur", "new", "new2"].find((n) => errors[n]);
         const target = document.getElementById(first ? pwFields[first].input : "btnChangePassword");
-        if (target) { try { target.focus({ preventScroll: true }); } catch {} }
+        if (target) { try { target.focus({ preventScroll: true }); } catch (_err) { /* benign UI/storage fallback */ } }
       };
 
       const btnPass = document.getElementById("btnChangePassword");
@@ -5846,19 +5762,7 @@
     }
     if (e.key === "Escape" && state.previewFullscreen) {
       e.preventDefault();
-      state.previewFullscreen = false;
-      const col = document.getElementById("previewCol");
-      const btn = document.getElementById("btnPreviewFullscreen");
-      if (col) {
-        col.classList.remove("is-fullscreen");
-        if (!state.builderActive && state.previewColWidth) {
-          col.style.width = Math.min(state.previewColWidth, getPreviewMaxWidth()) + "px";
-        }
-      }
-      if (btn) {
-        btn.textContent = "На весь экран";
-        btn.title = "Открыть предпросмотр на весь экран";
-      }
+      setPreviewFullscreen(false);
     }
   });
 

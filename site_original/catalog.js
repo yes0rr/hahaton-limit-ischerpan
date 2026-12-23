@@ -52,5 +52,5 @@ const LESSONS = [
 ];
 
 function formatPrice(price) {
-  return price === 0 ? "Бесплатно" : price + " ₽";
+  return Number(price) === 0 ? "Бесплатно" : price + " ₽";
 }
