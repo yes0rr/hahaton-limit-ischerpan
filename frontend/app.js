@@ -211,15 +211,20 @@
     root.appendChild(el);
     setTimeout(() => {
       el.remove();
-    }, 4200);
+    }, kind === "error" ? 9000 : 4200);
   }
 
   // ===== API HELPER =====
   async function api(url, opts = {}) {
-    const res = await fetch(url, {
-      headers: Object.assign({ "Content-Type": "application/json" }, opts.headers || {}),
-      ...opts,
-    });
+    let res;
+    try {
+      res = await fetch(url, {
+        headers: Object.assign({ "Content-Type": "application/json" }, opts.headers || {}),
+        ...opts,
+      });
+    } catch (error) {
+      throw new Error("Не удалось связаться с сервером. Проверьте подключение и повторите действие.");
+    }
     let data = {};
     try {
       data = await res.json();
@@ -227,7 +232,7 @@
       data = {};
     }
     if (!res.ok) {
-      const msg = data.detail || data.error || ("Ошибка сервера (" + res.status + ")");
+      const msg = data.detail || data.error || ("Сервер вернул ошибку " + res.status + ". Повторите действие.");
       throw new Error(msg);
     }
     return data;
@@ -240,7 +245,8 @@
     try {
       return await fn();
     } catch (err) {
-      toast(err.message || "Не удалось выполнить запрос", "error");
+      const action = (label || "Запрос").replace(/\.{3}$/, "");
+      toast(`${action}. ${err.message || "Не удалось выполнить действие. Повторите попытку."}`, "error");
       throw err;
     } finally {
       state.busy = false;
@@ -325,6 +331,25 @@
     const closeBtn = document.getElementById("modalCloseBtn");
     if (closeBtn) closeBtn.onclick = closeModal;
     if (onMount) onMount(root);
+  }
+
+  function confirmAction({ title, message, confirmLabel, onConfirm, danger = true }) {
+    openModal({
+      title,
+      bodyHtml: `<p style="margin:0;color:var(--text-secondary)">${esc(message)}</p>`,
+      footHtml: `
+        <button type="button" class="btn btn-outline btn-sm" id="cancelActionBtn">Отмена</button>
+        <button type="button" class="btn ${danger ? "btn-danger-outline" : "btn-green"} btn-sm" id="confirmActionBtn">${esc(confirmLabel)}</button>
+      `,
+      onMount: () => {
+        document.getElementById("cancelActionBtn").onclick = closeModal;
+        document.getElementById("confirmActionBtn").onclick = () => {
+          closeModal();
+          onConfirm();
+        };
+        document.getElementById("cancelActionBtn").focus();
+      },
+    });
   }
 
   function openLegalModal(kind) {
@@ -1285,13 +1310,20 @@
   }
 
   async function handleAcceptAttempt(task, attNum) {
-    await withBusy("Применяю правку к сайту...", async () => {
-      await api(`/api/tasks/${task.id}/attempts/${attNum}/accept`, {
-        method: "POST",
-        body: JSON.stringify({ comment: "" }),
-      });
-      await loadServerState(state.activeSiteId, task.id);
-      toast("Правка принята и применена к сайту", "success");
+    const name = task.title || task.source_message || "Без названия";
+    confirmAction({
+      title: "Применить правку",
+      message: `Применить попытку №${attNum} для «${name}» к сайту «${getActiveSite()?.name || "выбранный сайт"}»? Текущая версия сайта изменится.`,
+      confirmLabel: "Применить правку",
+      danger: false,
+      onConfirm: () => withBusy(`Применяю правку «${name}»...`, async () => {
+        await api(`/api/tasks/${task.id}/attempts/${attNum}/accept`, {
+          method: "POST",
+          body: JSON.stringify({ comment: "" }),
+        });
+        await loadServerState(state.activeSiteId, task.id);
+        toast(`Правка «${name}» применена к сайту`, "success");
+      }),
     });
   }
 
@@ -1301,8 +1333,6 @@
       toast("Напишите комментарий, что нужно исправить", "error");
       return;
     }
-    state.showRejectBox = false;
-    state.rejectComment = "";
     await withBusy(rerun ? "Отклоняю и запускаю повторную попытку..." : "Отклоняю попытку...", async () => {
       await api(`/api/tasks/${task.id}/attempts/${attNum}/reject`, {
         method: "POST",
@@ -1312,6 +1342,8 @@
           rerun: Boolean(rerun),
         }),
       });
+      state.showRejectBox = false;
+      state.rejectComment = "";
       await loadServerState(state.activeSiteId, task.id);
       state.previewTab = "after";
       toast(rerun ? "Вторая попытка готова к проверке" : "Попытка отклонена", "info");
@@ -1319,13 +1351,19 @@
   }
 
   async function handleRollbackTask(task) {
-    await withBusy("Откатываю принятую правку...", async () => {
-      await api(`/api/tasks/${task.id}/rollback`, {
-        method: "POST",
-        body: JSON.stringify({}),
-      });
-      await loadServerState(state.activeSiteId, task.id);
-      toast("Правка откачена, сайт восстановлен", "success");
+    const name = task.title || task.source_message || "Без названия";
+    confirmAction({
+      title: "Откатить правку",
+      message: `Откатить правку «${name}» на сайте «${getActiveSite()?.name || "выбранный сайт"}»? Сайт вернётся к предыдущей версии.`,
+      confirmLabel: "Откатить правку",
+      onConfirm: () => withBusy(`Откатываю правку «${name}»...`, async () => {
+        await api(`/api/tasks/${task.id}/rollback`, {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        await loadServerState(state.activeSiteId, task.id);
+        toast(`Правка «${name}» откачена`, "success");
+      }),
     });
   }
 
@@ -2540,15 +2578,20 @@
     // Workspace rail & tasks
     async function removeSite(siteId) {
       const site = state.sites.find((item) => item.id === siteId);
-      if (!site || !window.confirm(`Убрать «${site.name}» и его чаты из рабочего пространства? Данные будут сохранены в архиве на сервере.`)) return;
-      await withBusy("Удаляю сайт из рабочего пространства...", async () => {
-        await api(`/api/sites/${siteId}`, { method: "DELETE" });
-        if (state.activeSiteId === siteId) {
-          state.activeTaskId = null;
-          state.activeSiteId = null;
-        }
-        await loadServerState(state.activeSiteId);
-        toast("Сайт и его чаты убраны из рабочего пространства", "success");
+      if (!site) return;
+      confirmAction({
+        title: "Убрать сайт из рабочего пространства",
+        message: `Сайт «${site.name}» и его чаты исчезнут из списка. Данные сохранятся в архиве на сервере.`,
+        confirmLabel: "Убрать сайт",
+        onConfirm: () => withBusy(`Удаляю сайт «${site.name}»...`, async () => {
+          await api(`/api/sites/${siteId}`, { method: "DELETE" });
+          if (state.activeSiteId === siteId) {
+            state.activeTaskId = null;
+            state.activeSiteId = null;
+          }
+          await loadServerState(state.activeSiteId);
+          toast(`Сайт «${site.name}» и его чаты убраны из списка`, "success");
+        }),
       });
     }
     document.querySelectorAll("[data-delete-site]").forEach((button) => {
@@ -2631,16 +2674,21 @@
         menu.querySelector("button").onclick = async () => {
           menu.remove();
           document.removeEventListener("pointerdown", close);
+          const taskName = task.title || task.source_message || "Без названия";
           const warning = task.status === "accepted"
-            ? "Удалить запись о правке? Применённые изменения на сайте сохранятся, а откат через эту запись станет недоступен."
-            : "Удалить эту правку и историю её попыток?";
-          if (!window.confirm(warning)) return;
-          await withBusy("Удаляю правку...", async () => {
-            await api(`/api/tasks/${taskId}`, { method: "DELETE" });
-            if (state.activeTaskId === taskId) state.activeTaskId = null;
-            delete state.answerDrafts[taskId];
-            await loadServerState(state.activeSiteId);
-            toast("Правка удалена", "success");
+            ? `Запись «${taskName}» и история её попыток будут удалены. Изменения на сайте сохранятся, откат через эту запись станет недоступен.`
+            : `Запись «${taskName}» и история её попыток будут удалены.`;
+          confirmAction({
+            title: "Удалить правку",
+            message: warning,
+            confirmLabel: "Удалить правку",
+            onConfirm: () => withBusy("Удаляю правку...", async () => {
+              await api(`/api/tasks/${taskId}`, { method: "DELETE" });
+              if (state.activeTaskId === taskId) state.activeTaskId = null;
+              delete state.answerDrafts[taskId];
+              await loadServerState(state.activeSiteId);
+              toast(`Правка «${taskName}» удалена`, "success");
+            }),
           });
         };
         menu.querySelector("button").focus();
