@@ -3885,8 +3885,8 @@
               <button type="button" class="btn btn-outline btn-xs mobile-menu-btn" id="btnMobileMenu" aria-label="Открыть меню">☰ Меню</button>
               <span style="color:var(--blue)">${ICONS.globe}</span>
               <div style="min-width:0">
-                <div class="col-head-title">${esc(site.name)}</div>
-                <div class="col-head-sub">${esc(site.domain || "local")} · ${state.allowedFiles.length} файлов · ${esc(state.allowedFiles.slice(0, 3).join(", "))}...</div>
+                <div class="col-head-title" title="${esc(site.name)}">${esc(site.name)}</div>
+                <div class="col-head-sub" title="${esc(site.domain || "local")}">${esc(site.domain || "local")}</div>
               </div>
             </div>
             <div class="col-head-actions">

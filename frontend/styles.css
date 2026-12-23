@@ -4136,3 +4136,90 @@ body.mobile-drawer-open {
     min-width: 40px;
   }
 }
+
+
+/* ===== TEXT OVERFLOW, ELLIPSIS & WRAPPING (ALL VIEWPORTS & ZOOM) ===== */
+.chat-col,
+.tasks-col,
+.preview-col,
+.col-head-left,
+.col-head-left > div,
+.msg-content,
+.gate-card,
+.proposal-card,
+.audit-item,
+.audit-top,
+.audit-top > span,
+.settings-card,
+.settings-card-head > div,
+.profile-btn > div,
+.question-item > div,
+.picker-chip-body,
+.site-row > div {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.col-head-title,
+.col-head-sub,
+.task-title,
+.task-sub,
+.profile-name,
+.profile-email,
+.mob-brand-name,
+.mob-nav-item span,
+.nav-item span,
+.picker-chip-tag,
+.picker-chip-text,
+.audit-task-tag,
+.mobile-drawer-task-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.bubble,
+.gate-card,
+.proposal-card,
+.alert-box,
+.audit-msg,
+.audit-card-body,
+.audit-summary-box,
+.question-item,
+.modal-body,
+.modal-title,
+.settings-card h3,
+.settings-card p,
+.page-head h1,
+.page-head p,
+.msg-meta,
+.msg-author {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
+}
+
+.gate-card,
+.proposal-card,
+.bubble {
+  overflow: hidden;
+}
+
+.gate-card .btn,
+.proposal-card .btn,
+.proposal-actions .btn {
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.badge,
+.status-badge {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
