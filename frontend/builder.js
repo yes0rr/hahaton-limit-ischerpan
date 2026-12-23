@@ -50,6 +50,7 @@
     undoCount: 0,
     hints: [],
     hintsNote: "",
+    hintsCollapsed: null,
     hintsLoading: false,
     hintsAiLoading: false,
     dismissedHintIds: new Set(),
@@ -1510,11 +1511,7 @@
                 }).join("")) +
             loadingHtml +
           '</div>' +
-          '<form class="builder-chat-form" id="bdChatForm">' +
-            '<input type="text" id="bdChatInput" placeholder="Вопрос или правка: сделай кнопку..." value="' + esc(bState.chatInput) + '"' + (bState.chatLoading ? ' disabled' : '') + ' />' +
-            (window.NMVoice ? window.NMVoice.renderButtonHtml("btnBdMic", "Голосовой ввод") : '') +
-            '<button type="submit" class="btn btn-primary btn-xs"' + (bState.chatLoading ? ' disabled' : '') + '>Отправить</button>' +
-          '</form>' +
+
         '</div>';
     }
 
@@ -1526,6 +1523,18 @@
         '</div>'
       : '';
 
+    const hintsAreCollapsed = bState.hintsCollapsed === null
+      ? (window.innerHeight <= 760)
+      : Boolean(bState.hintsCollapsed);
+
+    const dockedChatForm = bState.tab === "chat"
+      ? '<form class="builder-chat-form builder-chat-dock" id="bdChatForm">' +
+          '<input type="text" id="bdChatInput" placeholder="Вопрос или правка: сделай кнопку..." value="' + esc(bState.chatInput) + '"' + (bState.chatLoading ? ' disabled' : '') + ' />' +
+          (window.NMVoice ? window.NMVoice.renderButtonHtml("btnBdMic", "Голосовой ввод") : '') +
+          '<button type="submit" class="btn btn-primary btn-xs"' + (bState.chatLoading ? ' disabled' : '') + '>Отправить</button>' +
+        '</form>'
+      : '';
+
     root.innerHTML =
       '<div class="builder-head">' +
         '<div class="builder-title">Конструктор</div>' +
@@ -1535,43 +1544,51 @@
           '<button type="button" class="btn btn-outline btn-xs" id="btnBdDraft">Черновик</button>' +
         '</div>' +
       '</div>' +
-      '<div class="builder-hints-box">' +
-        '<div class="builder-hints-head">' +
-          '<div class="builder-hints-title">Что можно улучшить (' + bState.hints.length + ')</div>' +
-          '<button type="button" class="builder-link-btn" id="btnBdRefreshHints">Проверить ещё раз</button>' +
-        '</div>' +
-        (bState.hintsNote ? '<div class="builder-note">' + esc(bState.hintsNote) + '</div>' : '') +
-        (bState.hintsAiLoading
-          ? '<div class="builder-ai-status"><span class="spinner sm"></span><span>ИИ думает…</span><button type="button" class="btn btn-outline btn-xs" id="btnCancelHints">Отмена</button></div>'
-          : '') +
-        '<div class="builder-hints-list">' + hintsHtml + '</div>' +
-      '</div>' +
-      (bState.savedDraft && !bState.draftNoticeDismissed
-        ? '<div class="builder-draft-banner">' +
-          '<div class="builder-draft-info">Найден черновик (' + esc(String(bState.savedDraft.updated_at || "").slice(0, 16)) + ')</div>' +
-          '<div class="builder-draft-actions">' +
-          '<button type="button" class="btn btn-blue btn-xs" id="btnRestoreDraft">Восстановить</button>' +
-          '<button type="button" class="btn btn-ghost btn-xs" id="btnClearDraft">Удалить</button>' +
-          '</div></div>'
-        : '') +
-      '<div class="builder-mode-bar">' +
-        '<button type="button" class="btn btn-xs ' + (bState.interactionMode === "drag" ? "btn-primary" : "btn-outline") + '" data-bd-mode="drag" title="Перетаскивайте блоки и текст мышкой">Перетаскивать</button>' +
-        '<button type="button" class="btn btn-xs ' + (bState.interactionMode === "select" ? "btn-primary" : "btn-outline") + '" data-bd-mode="select" title="Выделите область рамкой или Shift+клик">Выделить область</button>' +
-      '</div>' +
-      (bState.selectedList.length > 0
-        ? '<div class="builder-selection-bar" id="builderSelectionBar">' +
-            '<span class="builder-selection-text">Выделено: <b>' + bState.selectedList.length + '</b> (' + esc(bState.selectedList.slice(0, 3).map(function (x) { return x.tag; }).join(", ")) + (bState.selectedList.length > 3 ? "…" : "") + ')</span>' +
-            '<div class="builder-selection-actions">' +
-              (bState.tab !== "chat" ? '<button type="button" class="btn btn-primary btn-xs" id="btnSendSelToChat">В чат с ИИ</button>' : '') +
-              '<button type="button" class="btn btn-outline btn-xs" id="btnClearSel">Снять</button>' +
+      '<div class="builder-scroll-area" id="builderScrollArea">' +
+        '<div class="builder-hints-box' + (hintsAreCollapsed ? ' is-collapsed' : '') + '">' +
+          '<div class="builder-hints-head">' +
+            '<div class="builder-hints-title">Что можно улучшить (' + bState.hints.length + ')</div>' +
+            '<div class="builder-hints-head-actions">' +
+              '<button type="button" class="builder-link-btn" id="btnBdToggleHints">' + (hintsAreCollapsed ? 'Показать' : 'Свернуть') + '</button>' +
+              '<button type="button" class="builder-link-btn" id="btnBdRefreshHints">Обновить</button>' +
             '</div>' +
-          '</div>'
-        : '') +
-      '<div class="builder-tabs" role="tablist">' +
-        '<button type="button" class="builder-tab ' + (bState.tab === "block" ? "active" : "") + '" data-bd-tab="block">Блок</button>' +
-        '<button type="button" class="builder-tab ' + (bState.tab === "chat" ? "active" : "") + '" data-bd-tab="chat">Чат с ИИ</button>' +
+          '</div>' +
+          (hintsAreCollapsed
+            ? ''
+            : ((bState.hintsNote ? '<div class="builder-note">' + esc(bState.hintsNote) + '</div>' : '') +
+               (bState.hintsAiLoading
+                 ? '<div class="builder-ai-status"><span class="spinner sm"></span><span>ИИ думает…</span><button type="button" class="btn btn-outline btn-xs" id="btnCancelHints">Отмена</button></div>'
+                 : '') +
+               '<div class="builder-hints-list">' + hintsHtml + '</div>')) +
+        '</div>' +
+        (bState.savedDraft && !bState.draftNoticeDismissed
+          ? '<div class="builder-draft-banner">' +
+            '<div class="builder-draft-info">Найден черновик (' + esc(String(bState.savedDraft.updated_at || "").slice(0, 16)) + ')</div>' +
+            '<div class="builder-draft-actions">' +
+            '<button type="button" class="btn btn-blue btn-xs" id="btnRestoreDraft">Восстановить</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" id="btnClearDraft">Удалить</button>' +
+            '</div></div>'
+          : '') +
+        '<div class="builder-mode-bar">' +
+          '<button type="button" class="btn btn-xs ' + (bState.interactionMode === "drag" ? "btn-primary" : "btn-outline") + '" data-bd-mode="drag" title="Перетаскивайте блоки и текст мышкой">Перетаскивать</button>' +
+          '<button type="button" class="btn btn-xs ' + (bState.interactionMode === "select" ? "btn-primary" : "btn-outline") + '" data-bd-mode="select" title="Выделите область рамкой или Shift+клик">Выделить область</button>' +
+        '</div>' +
+        (bState.selectedList.length > 0
+          ? '<div class="builder-selection-bar" id="builderSelectionBar">' +
+              '<span class="builder-selection-text">Выделено: <b>' + bState.selectedList.length + '</b> (' + esc(bState.selectedList.slice(0, 3).map(function (x) { return x.tag; }).join(", ")) + (bState.selectedList.length > 3 ? "…" : "") + ')</span>' +
+              '<div class="builder-selection-actions">' +
+                (bState.tab !== "chat" ? '<button type="button" class="btn btn-primary btn-xs" id="btnSendSelToChat">В чат с ИИ</button>' : '') +
+                '<button type="button" class="btn btn-outline btn-xs" id="btnClearSel">Снять</button>' +
+              '</div>' +
+            '</div>'
+          : '') +
+        '<div class="builder-tabs" role="tablist">' +
+          '<button type="button" class="builder-tab ' + (bState.tab === "block" ? "active" : "") + '" data-bd-tab="block">Блок</button>' +
+          '<button type="button" class="builder-tab ' + (bState.tab === "chat" ? "active" : "") + '" data-bd-tab="chat">Чат с ИИ</button>' +
+        '</div>' +
+        '<div class="builder-body">' + tabBody + '</div>' +
       '</div>' +
-      '<div class="builder-body">' + tabBody + '</div>' +
+      dockedChatForm +
       '<div class="builder-foot">' +
         '<div class="builder-foot-meta">' +
           '<button type="button" class="builder-link-btn" id="btnBdToggleDiff">Изменений: ' + bState.changes.length + '</button>' +
@@ -1599,6 +1616,17 @@
     if (btnRestore) btnRestore.onclick = function () { restoreSavedDraft(); };
     const btnClear = root.querySelector("#btnClearDraft");
     if (btnClear) btnClear.onclick = function () { clearSavedDraft(); };
+
+    const btnToggleHints = root.querySelector("#btnBdToggleHints");
+    if (btnToggleHints) {
+      btnToggleHints.onclick = function () {
+        const currentlyCollapsed = bState.hintsCollapsed === null
+          ? (window.innerHeight <= 760)
+          : Boolean(bState.hintsCollapsed);
+        bState.hintsCollapsed = !currentlyCollapsed;
+        renderPanel();
+      };
+    }
 
     const btnRefresh = root.querySelector("#btnBdRefreshHints");
     if (btnRefresh) btnRefresh.onclick = function () {
