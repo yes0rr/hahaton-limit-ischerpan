@@ -2400,7 +2400,7 @@
     if (!site || !text) return;
     state.builderActive = false;
     if (window.NMBuilder) window.NMBuilder.sync({ active: false });
-    await withBusy("Отправляю правки конструктора как задачу...", async () => {
+    const ok = await withBusy("Отправляю правки конструктора как задачу...", async () => {
       const created = await api("/api/tasks", {
         method: "POST",
         body: JSON.stringify({ source_message: text, site_id: site.id, from_constructor: true }),
@@ -2410,8 +2410,9 @@
         body: JSON.stringify(buildApiPayload()),
       });
       await loadServerState(site.id, created.id);
+      return true;
     });
-    toast("Задача из конструктора отправлена на проверку", "success");
+    if (ok) toast("Задача из конструктора отправлена на проверку", "success");
   }
 
   if (window.NMBuilder) {
