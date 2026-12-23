@@ -3755,6 +3755,12 @@
         feed.scrollTop = saved.feedTop;
       }
       window.scrollTo(saved.winX, saved.winY);
+      requestAnimationFrame(() => {
+        const pm2 = document.querySelector(".page-main");
+        const sh2 = document.querySelector(".shell");
+        if (pm2 && saved.pageMainTop !== null) pm2.scrollTop = saved.pageMainTop;
+        if (sh2) sh2.scrollTop = saved.shellTop;
+      });
       return;
     }
     if (feed && state.route === "workspace") {
@@ -4509,13 +4515,20 @@
         btn.onclick = () => {
           d.theme = btn.getAttribute("data-theme-pick");
           applyTheme(d.theme);
-          render({ preserveScroll: true });
+          document.querySelectorAll("[data-theme-pick]").forEach((b) => {
+            b.classList.toggle("active", b.getAttribute("data-theme-pick") === d.theme);
+          });
         };
       });
       const setPW = document.getElementById("setPreviewWidth");
       if (setPW) setPW.onchange = (e) => { d.previewWidth = e.target.value; };
       document.querySelectorAll("[data-tab-pick]").forEach((btn) => {
-        btn.onclick = () => { d.previewTab = btn.getAttribute("data-tab-pick"); render({ preserveScroll: true }); };
+        btn.onclick = () => {
+          d.previewTab = btn.getAttribute("data-tab-pick");
+          document.querySelectorAll("[data-tab-pick]").forEach((b) => {
+            b.classList.toggle("active", b.getAttribute("data-tab-pick") === d.previewTab);
+          });
+        };
       });
       const nReady = document.getElementById("setNotifyReady");
       if (nReady) nReady.onchange = (e) => { d.notifyAgentReady = e.target.checked; };
