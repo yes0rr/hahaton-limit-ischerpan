@@ -62,6 +62,45 @@ EDIT_SCHEMA = object_schema(
     }
 )
 
+BULK_OP_SCHEMA = object_schema(
+    {
+        "summary": TEXT,
+        "use_bulk": {"type": "boolean"},
+        "operations": {
+            "type": "array",
+            "items": object_schema(
+                {
+                    "target": {
+                        "type": "string",
+                        "enum": ["buttons", "links", "headings", "footer", "text"],
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "set_text",
+                            "append_text",
+                            "prepend_text",
+                            "replace_text",
+                        ],
+                    },
+                    "text": TEXT,
+                    "match_text": TEXT,
+                    "files": STRINGS,
+                }
+            ),
+        },
+    }
+)
+
+BULK_EDIT_PROMPT = """Ты редактор учебного сайта. Для массовой правки текста по всему сайту или во всех элементах одного типа верни короткую команду в JSON по схеме.
+Если задача сводится к массовой замене, добавлению или изменению текста (в кнопках, ссылках, заголовках, подвале или повторяющемся тексте), поставь use_bulk=true и заполни operations:
+- target: buttons (все кнопки <button> и ссылки с классом button/btn), links (ссылки), headings (заголовки h1-h6), footer (подвал), text (точный текст match_text).
+- action: set_text (заменить весь текст элемента на text), append_text (добавить text в конец), prepend_text (в начало), replace_text (заменить match_text на text).
+- text: новый текст (без кавычек вокруг, если они не часть самого текста).
+- match_text: старый текст для replace_text или фильтрации элементов; пустая строка "", если нужно изменить все элементы этого target.
+- files: список файлов из разрешённых (или пустой список [], чтобы применить ко всем разрешённым файлам).
+Если задача требует менять разметку, JS-логику, стили, фильтры или структуру, поставь use_bulk=false и operations=[]."""
+
 CONTENT_SCHEMA = object_schema(
     {
         "content_status": {
@@ -903,6 +942,272 @@ def _expand_targets_with_literals(
     return result
 
 
+_BULK_TRIGGER_RE = re.compile(
+    r"(?:во\s+всех|на\s+всех|все\s+|всех\s+|кажд\w+\s+)"
+    r"(?:кнопк|ссылк|заголовк|страниц|карточк|подвал|файл)",
+    re.IGNORECASE,
+)
+_BULK_EXCLUDE_RE = re.compile(
+    r"\b(?:фильтр|форм[ауеы]|раздел|стил[ьяеи]|цвет|фон|шрифт|css|js|скрипт|добав\w+\s+кнопк|удал\w+)\b",
+    re.IGNORECASE,
+)
+_DANGEROUS_BULK_RE = re.compile(r"<\s*script|javascript:|\bon[a-z]+\s*=", re.IGNORECASE)
+_BUTTON_TAG_RE = re.compile(r"(<button\b[^>]*>)([^<>]*)(</button>)", re.IGNORECASE)
+_LINK_BUTTON_RE = re.compile(
+    r'(<a\b[^>]*\bclass\s*=\s*(?:["\']|\\["\'])[^"\']*\b(?:button|btn)\b[^>]*>)([^<>]*)(</a>)',
+    re.IGNORECASE,
+)
+_LINK_TAG_RE = re.compile(r"(<a\b[^>]*>)([^<>]*)(</a>)", re.IGNORECASE)
+_HEADING_TAG_RE = re.compile(r"(<(h[1-6])\b[^>]*>)([^<>]*)(</\2>)", re.IGNORECASE)
+_FOOTER_RE = re.compile(r"(<footer\b[^>]*>)(.*?)(</footer>)", re.IGNORECASE | re.DOTALL)
+
+
+def _is_bulk_request(task: dict) -> bool:
+    combined = (
+        f"{text(task.get('source_message'), 800)} {text(task.get('change'), 800)}"
+    )
+    if not _BULK_TRIGGER_RE.search(combined):
+        return False
+    if _BULK_EXCLUDE_RE.search(combined):
+        return False
+    return True
+
+
+def _sanitize_bulk_text(val: str) -> str:
+    clean = val.strip()
+    if _DANGEROUS_BULK_RE.search(clean):
+        raise AgentError("Недопустимое содержимое в массовой правке.")
+    return clean.replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _transform_inner_text(
+    inner: str, action: str, new_text: str, match_text: str
+) -> str:
+    if action == "set_text":
+        if match_text and match_text.casefold() not in inner.casefold():
+            return inner
+        return new_text
+    if action == "append_text":
+        if match_text and match_text.casefold() not in inner.casefold():
+            return inner
+        base = inner.rstrip()
+        if not base:
+            return new_text
+        if base.endswith(new_text):
+            return inner
+        sep = "" if new_text.startswith((".", ",", "!", "?", ":", ";", " ")) else " "
+        return base + sep + new_text
+    if action == "prepend_text":
+        if match_text and match_text.casefold() not in inner.casefold():
+            return inner
+        base = inner.lstrip()
+        if not base:
+            return new_text
+        if base.startswith(new_text):
+            return inner
+        sep = "" if new_text.endswith(" ") else " "
+        return new_text + sep + base
+    if action == "replace_text":
+        if not match_text:
+            return inner
+        pattern = re.compile(re.escape(match_text), re.IGNORECASE)
+        return pattern.sub(lambda _m: new_text, inner)
+    return inner
+
+
+def apply_bulk_edits(
+    operations, workspace_files: dict[str, str], targets: list[str]
+) -> dict[str, str]:
+    if not isinstance(operations, list) or not operations or len(operations) > 8:
+        raise AgentError("Пустой или слишком длинный список массовых операций.")
+    updated = {name: workspace_files[name].replace("\r\n", "\n") for name in targets}
+    original = updated.copy()
+    for op in operations:
+        if not isinstance(op, dict):
+            raise AgentError("Неверный формат массовой операции.")
+        target = op.get("target")
+        action = op.get("action")
+        raw_text = op.get("text")
+        raw_match = op.get("match_text") or ""
+        op_files = op.get("files") or []
+        if target not in ("buttons", "links", "headings", "footer", "text"):
+            raise AgentError("Неизвестная цель массовой операции.")
+        if action not in ("set_text", "append_text", "prepend_text", "replace_text"):
+            raise AgentError("Неизвестное действие массовой операции.")
+        if not isinstance(raw_text, str) or not raw_text.strip() or len(raw_text) > 300:
+            raise AgentError("Пустой или слишком длинный текст для массовой операции.")
+        if not isinstance(raw_match, str):
+            raw_match = ""
+        new_text = _sanitize_bulk_text(raw_text)
+        match_text = raw_match.strip()
+        if op_files:
+            chosen = [f for f in op_files if isinstance(f, str) and f in updated]
+        else:
+            chosen = list(updated.keys())
+        if not chosen:
+            chosen = list(updated.keys())
+
+        for fname in chosen:
+            content = updated[fname]
+            if target == "buttons":
+                content = _BUTTON_TAG_RE.sub(
+                    lambda m: (
+                        m.group(1)
+                        + _transform_inner_text(
+                            m.group(2), action, new_text, match_text
+                        )
+                        + m.group(3)
+                    ),
+                    content,
+                )
+                content = _LINK_BUTTON_RE.sub(
+                    lambda m: (
+                        m.group(1)
+                        + _transform_inner_text(
+                            m.group(2), action, new_text, match_text
+                        )
+                        + m.group(3)
+                    ),
+                    content,
+                )
+            elif target == "links":
+                content = _LINK_TAG_RE.sub(
+                    lambda m: (
+                        m.group(1)
+                        + _transform_inner_text(
+                            m.group(2), action, new_text, match_text
+                        )
+                        + m.group(3)
+                    ),
+                    content,
+                )
+            elif target == "headings":
+                content = _HEADING_TAG_RE.sub(
+                    lambda m: (
+                        m.group(1)
+                        + _transform_inner_text(
+                            m.group(3), action, new_text, match_text
+                        )
+                        + m.group(4)
+                    ),
+                    content,
+                )
+            elif target == "footer":
+                if action == "replace_text" and match_text:
+                    content = _FOOTER_RE.sub(
+                        lambda m: (
+                            m.group(1)
+                            + re.sub(
+                                re.escape(match_text),
+                                lambda _x: new_text,
+                                m.group(2),
+                                flags=re.IGNORECASE,
+                            )
+                            + m.group(3)
+                        ),
+                        content,
+                    )
+                else:
+                    content = _FOOTER_RE.sub(
+                        lambda m: (
+                            m.group(1)
+                            + _transform_inner_text(
+                                m.group(2), action, new_text, match_text
+                            )
+                            + m.group(3)
+                        ),
+                        content,
+                    )
+            elif target == "text":
+                if not match_text:
+                    continue
+                content = re.sub(
+                    re.escape(match_text),
+                    lambda _x: new_text,
+                    content,
+                    flags=re.IGNORECASE,
+                )
+            if not content.strip():
+                raise AgentError("Модель не может удалить или очистить файл.")
+            updated[fname] = content
+    return {
+        name: content for name, content in updated.items() if content != original[name]
+    }
+
+
+def _collect_bulk_samples(selected: dict[str, str]) -> dict[str, list[str]]:
+    samples: dict[str, list[str]] = {}
+    for name, content in selected.items():
+        items: list[str] = []
+        for pat in (_BUTTON_TAG_RE, _LINK_BUTTON_RE):
+            for m in pat.finditer(content):
+                txt = m.group(2).strip()
+                if txt and txt not in items:
+                    items.append(txt[:80])
+        if items:
+            samples[name] = items[:6]
+    return samples
+
+
+def _try_bulk_edit(
+    cfg, task, workspace_files, targets, answer_history, rejection_comment
+):
+    if not _is_bulk_request(task):
+        return None
+    # Для массовой правки кнопок/элементов по сайту убедимся, что все HTML-страницы с кнопками включены.
+    combined_low = f"{text(task.get('source_message'), 600)} {text(task.get('change'), 600)}".casefold()
+    bulk_targets = list(targets)
+    if re.search(r"всех\s+кнопк|все\s+кнопк|всех\s+страниц", combined_low):
+        for fname, content in workspace_files.items():
+            if (
+                fname not in bulk_targets
+                and fname.endswith(".html")
+                and len(bulk_targets) < 12
+            ):
+                if (
+                    _BUTTON_TAG_RE.search(content)
+                    or _LINK_BUTTON_RE.search(content)
+                    or "всех страниц" in combined_low
+                ):
+                    bulk_targets.append(fname)
+    selected = {
+        name: workspace_files[name].replace("\r\n", "\n") for name in bulk_targets
+    }
+    bulk_data = {
+        "request": text(task.get("source_message"), 1200),
+        "change": text(task.get("change"), 1200),
+        "acceptance": strings(task.get("acceptance_checks")),
+        "answers": answer_history,
+        "review_feedback": text(rejection_comment),
+        "files": list(selected.keys()),
+        "button_samples": _collect_bulk_samples(selected),
+    }
+    try:
+        raw = chat(
+            cfg,
+            BULK_OP_SCHEMA,
+            BULK_EDIT_PROMPT,
+            bulk_data,
+            predict=420,
+            context=2048,
+        )
+    except AgentError:
+        return None
+    if not raw.get("use_bulk") or not raw.get("operations"):
+        return None
+    try:
+        changed = apply_bulk_edits(raw.get("operations"), workspace_files, bulk_targets)
+    except AgentError:
+        return None
+    if not changed:
+        return None
+    return {
+        "model_name": normalize_model(cfg.get("LLM_MODEL")),
+        "summary": text(raw.get("summary"), 300) or "Массовая правка Qwen",
+        "files": changed,
+    }
+
+
 def edit_site(cfg, task, workspace_files, rejection_comment=""):
     targets = strings(task.get("files"), 12)
     if not targets or any(name not in workspace_files for name in targets):
@@ -914,6 +1219,12 @@ def edit_site(cfg, task, workspace_files, rejection_comment=""):
     targets = _expand_targets_with_literals(
         targets, source_msg, change_msg, workspace_files
     )
+    answer_history = answers(task)
+    bulk_result = _try_bulk_edit(
+        cfg, task, workspace_files, targets, answer_history, rejection_comment
+    )
+    if bulk_result is not None:
+        return bulk_result
     selected = {name: workspace_files[name].replace("\r\n", "\n") for name in targets}
     # Split a large multi-file job by file; for small jobs, keep shared context in one request.
     batches = (
@@ -922,7 +1233,6 @@ def edit_site(cfg, task, workspace_files, rejection_comment=""):
         else [{name: content} for name, content in selected.items()]
     )
     outputs, summaries = {}, []
-    answer_history = answers(task)
     reference = reference_excerpt(
         text(task.get("source_message"), 2200), answer_history
     )
