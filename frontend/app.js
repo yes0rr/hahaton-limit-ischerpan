@@ -1816,6 +1816,25 @@
     if (errMsg && kind === "error") errMsg.textContent = message || "Не удалось загрузить страницу предпросмотра.";
   }
 
+  function getPreviewMaxWidth() {
+    const tasksEl = document.querySelector(".tasks-col");
+    const tasksW = tasksEl ? Math.round(tasksEl.getBoundingClientRect().width) : 250;
+    const minChatW = 360;
+    const resizerW = 12;
+    const avail = window.innerWidth - tasksW - minChatW - resizerW;
+    return Math.max(320, Math.min(avail, Math.round(window.innerWidth * 0.65)));
+  }
+
+  window.addEventListener("resize", () => {
+    if (state.builderActive || !state.previewColWidth) return;
+    const maxW = getPreviewMaxWidth();
+    if (state.previewColWidth > maxW) {
+      state.previewColWidth = maxW;
+      const col = document.getElementById("previewCol");
+      if (col) col.style.width = maxW + "px";
+    }
+  });
+
   function getPreviewUrls() {
     const site = getActiveSite();
     if (!site) return { liveUrl: "", stagingUrl: "", activeUrl: "" };
@@ -3143,7 +3162,7 @@
         </section>
 
         <div class="preview-resizer" id="previewResizer" title="Потяните, чтобы изменить ширину предпросмотра" role="separator" aria-orientation="vertical"></div>
-        <section class="preview-col" id="previewCol" ${(!state.builderActive && state.previewColWidth) ? `style="width:${state.previewColWidth}px"` : ""}>
+        <section class="preview-col" id="previewCol" ${(!state.builderActive && state.previewColWidth) ? `style="width:${Math.min(state.previewColWidth, getPreviewMaxWidth())}px"` : ""}>
           <div class="col-head">
             <div class="col-head-left">
               ${ICONS.monitor}
@@ -4037,7 +4056,7 @@
         const startX = ev.clientX;
         const startW = col.getBoundingClientRect().width;
         const minW = 320;
-        const maxW = Math.max(420, Math.min(window.innerWidth - 360, Math.round(window.innerWidth * 0.72)));
+        const maxW = getPreviewMaxWidth();
 
         const shield = document.createElement("div");
         shield.className = "resize-iframe-shield";
