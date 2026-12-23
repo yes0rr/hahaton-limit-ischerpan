@@ -319,6 +319,8 @@
     lastFocusedQuestion: null, // { page, selector, tag, text, outerHtml, autoPrefix }
 
     composerText: "",
+    pendingUserMessage: "",
+    chatError: "",
     answerDrafts: {},
     simulateError: false,
     showRejectBox: false,
@@ -664,17 +666,44 @@
   }
 
   // ===== API HELPER =====
+  function getDefaultApiTimeoutMs(url) {
+    if (/\/(?:clarify|answer|run-agent|reject|suggestions|constructor\/chat)(?:\?|$)/.test(String(url || ""))) {
+      return 180000;
+    }
+    return 30000;
+  }
+
   async function api(url, opts = {}) {
-    const { skipAuthRedirect, _demoRetried, ...fetchOpts } = opts;
+    const { skipAuthRedirect, _demoRetried, timeoutMs, ...fetchOpts } = opts;
+    const limitMs = typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : getDefaultApiTimeoutMs(url);
+    const controller = new AbortController();
+    let timedOut = false;
+    const outerSignal = fetchOpts.signal;
+    const onOuterAbort = () => controller.abort();
+    if (outerSignal) {
+      if (outerSignal.aborted) controller.abort();
+      else outerSignal.addEventListener("abort", onOuterAbort, { once: true });
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, limitMs);
     let res;
     try {
       res = await fetch(url, {
         credentials: "same-origin",
         headers: Object.assign({ "Content-Type": "application/json" }, fetchOpts.headers || {}),
         ...fetchOpts,
+        signal: controller.signal,
       });
     } catch (error) {
+      if (timedOut) {
+        throw new Error("Сервер или агент слишком долго не отвечает (таймаут). Повторите попытку.", { cause: error });
+      }
       throw new Error("Не удалось связаться с сервером. Проверьте подключение и повторите действие.", { cause: error });
+    } finally {
+      clearTimeout(timer);
+      if (outerSignal) outerSignal.removeEventListener("abort", onOuterAbort);
     }
     let data;
     try {
@@ -707,16 +736,20 @@
   async function withBusy(label, fn) {
     state.busy = true;
     state.busyText = label || "Загрузка...";
+    state.chatError = "";
     render();
     try {
       return await fn();
     } catch (err) {
       const action = (label || "Запрос").replace(/\.{3}$/, "");
-      toast(`${action}. ${err.message || "Не удалось выполнить действие. Повторите попытку."}`, "error");
+      const msg = `${action}. ${err.message || "Не удалось выполнить действие. Повторите попытку."}`;
+      state.chatError = msg;
+      toast(msg, "error");
       return null;
     } finally {
       state.busy = false;
       state.busyText = "";
+      state.pendingUserMessage = "";
       render();
     }
   }
@@ -2392,20 +2425,29 @@
     closePickerMenu();
     state.examplesOpen = false;
     state.showRejectBox = false;
+    state.activeTaskId = null;
+    state.pendingUserMessage = text;
+    state.chatError = "";
+    if (state.previewFullscreen) setPreviewFullscreen(false);
     try {
       await withBusy("Создаю и разбираю задачу...", async () => {
         const created = await api("/api/tasks", {
           method: "POST",
           body: JSON.stringify({ source_message: text, site_id: site.id }),
         });
-        await api(`/api/tasks/${created.id}/clarify`, {
-          method: "POST",
-          body: JSON.stringify(buildApiPayload()),
-        });
+        try {
+          await api(`/api/tasks/${created.id}/clarify`, {
+            method: "POST",
+            body: JSON.stringify(buildApiPayload()),
+          });
+        } catch (clarifyErr) {
+          await loadServerState(site.id, created.id);
+          throw clarifyErr;
+        }
         await loadServerState(site.id, created.id);
       });
     } catch (_) {
-      // Сообщение об ошибке уже показано пользователю через toast в withBusy.
+      // Сообщение об ошибке уже показано пользователю в чате и через toast в withBusy.
     }
   }
 
@@ -3233,10 +3275,50 @@
     return state.tasks.filter((t) => /^T\d+$/i.test(String(t.source_message_id || "").trim()));
   }
 
+  function renderInlineChatError() {
+    if (!state.chatError) return "";
+    return `
+      <div class="alert-box danger" id="chatInlineError" role="alert" style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap;margin-top:10px">
+        <span>${esc(state.chatError)}</span>
+        <button type="button" class="btn btn-outline btn-xs" id="btnDismissChatError">Скрыть</button>
+      </div>
+    `;
+  }
+
   function renderTaskChat(task, site) {
     const hasPresets = getPresetTasks().length > 0;
     if (!task) {
+      if (state.pendingUserMessage || state.busy) {
+        const p = state.profile || { name: "Пользователь" };
+        let pendingHtml = "";
+        if (state.pendingUserMessage) {
+          pendingHtml += `
+            <div class="msg-block">
+              ${renderAvatar()}
+              <div class="msg-content">
+                <div class="msg-meta">
+                  <span class="msg-author">${esc(p.name)}</span>
+                  <span class="msg-time">Новый запрос</span>
+                </div>
+                <div class="bubble user">${esc(state.pendingUserMessage)}</div>
+              </div>
+            </div>
+          `;
+        }
+        if (state.busy) {
+          pendingHtml += `
+            <div class="alert-box info" id="agentBusyBanner" style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap">
+              <div style="display:flex;align-items:center;gap:10px">
+                <span class="spinner"></span>
+                <span id="agentBusyText">${esc(state.busyText || "Работаю...")}</span>
+              </div>
+            </div>
+          `;
+        }
+        return pendingHtml + renderInlineChatError();
+      }
       return `
+        ${renderInlineChatError()}
         <div class="empty-welcome">
           <h2>Выберите правку или опишите новую</h2>
           <p>${hasPresets ? "Можно написать сообщение внизу или открыть готовый пример T1–T8." : "Напишите сообщение внизу, что нужно поменять на сайте."}</p>
@@ -3403,6 +3485,7 @@
       `;
     }
 
+    bodyBlocks += renderInlineChatError();
     return bodyBlocks;
   }
 
@@ -4867,6 +4950,14 @@
     if (btnComposerMic && compInpForMic && window.NMVoice) {
       window.NMVoice.attach(btnComposerMic, compInpForMic, (val) => { state.composerText = val; });
     }
+    const btnDismissErr = document.getElementById("btnDismissChatError");
+    if (btnDismissErr) {
+      btnDismissErr.onclick = () => {
+        state.chatError = "";
+        render();
+      };
+    }
+
     const compForm = document.getElementById("composerForm");
     if (compForm) {
       compForm.onsubmit = (e) => {
