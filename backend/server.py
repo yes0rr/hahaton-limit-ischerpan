@@ -109,7 +109,7 @@ from backend.llm_service import (
     run_editor_agent,
     run_reviewer_agent,
 )
-from backend.ollama_agent import AgentError
+from backend.ollama_agent import AgentError, warmup_model_async
 from backend.ollama_agent import endpoint as ollama_endpoint
 from backend.repository import (
     RepositoryError,
@@ -2540,7 +2540,7 @@ def main():
     ensure_workspace_initialized(PRIMARY_SITE_SLUG)
     seed_preset_messages()
     preload_model_async()
-    ollama_agent.warmup_model_async()
+    warmup_model_async()
     port = int(os.environ.get("PORT", "8000"))
 
     class _AppServer(ThreadingHTTPServer):
