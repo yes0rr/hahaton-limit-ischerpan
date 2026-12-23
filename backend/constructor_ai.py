@@ -1405,6 +1405,61 @@ def get_constructor_ai_status(
     return dict(res)
 
 
+
+# Схема ответа чата конструктора для Ollama (format = JSON Schema).
+# С format="json" qwen3:4b часто просто повторяет входной JSON или зацикливается
+# (Ollama отвечает 500 "token repeat limit reached"), и чат уходил в шаблоны.
+_CHAT_TEXT = {"type": "string"}
+CONSTRUCTOR_CHAT_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["intent", "reply"],
+    "properties": {
+        "intent": {"type": "string", "enum": ["question", "edit"]},
+        "reply": _CHAT_TEXT,
+        "operations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["op", "target_selector", "summary"],
+                "properties": {
+                    "op": {"type": "string", "enum": ["add", "update", "remove", "move"]},
+                    "target_selector": _CHAT_TEXT,
+                    "summary": _CHAT_TEXT,
+                    "text": _CHAT_TEXT,
+                    "position": {"type": "string", "enum": ["end", "start", "after", "before"]},
+                    "direction": {"type": "string", "enum": ["up", "down"]},
+                    "style": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {"color": _CHAT_TEXT, "backgroundColor": _CHAT_TEXT, "fontSize": _CHAT_TEXT},
+                    },
+                    "block": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "type": _CHAT_TEXT, "text": _CHAT_TEXT, "color": _CHAT_TEXT,
+                            "bg_color": _CHAT_TEXT, "title": _CHAT_TEXT,
+                        },
+                    },
+                },
+            },
+        },
+    },
+}
+
+_CHAT_SCHEMA_HINT = (
+    "\nЕсли intent=question: operations=[] (пустой список), а в reply дай содержательный ответ "
+    "на вопрос по этим блокам, не повторяй сам вопрос."
+)
+
+
+def _looks_like_echo(parsed: Any) -> bool:
+    """Модель вернула копию входных данных, а не ответ."""
+    return isinstance(parsed, dict) and "blocks_summary" in parsed and "intent" not in parsed and "reply" not in parsed
+
+
 def _call_llm_raw(
     system_prompt: str,
     user_prompt: str,
@@ -1412,6 +1467,7 @@ def _call_llm_raw(
     num_predict: int = 700,
     temperature: float = 0.1,
     timeout: int = 30,
+    response_format: Any = "json",
 ) -> Optional[str]:
     base_url = cfg.get("LLM_BASE_URL", "").strip()
     if not ("localhost" in base_url.lower() or "127.0.0.1" in base_url.lower()):
@@ -1425,7 +1481,7 @@ def _call_llm_raw(
             "model": model,
             "stream": False,
             "think": False,
-            "format": "json",
+            "format": response_format,
             "options": {"temperature": temperature, "num_predict": num_predict},
             "messages": [
                 {"role": "system", "content": system_prompt},
@@ -1452,7 +1508,7 @@ def _call_llm_raw(
         "model": model,
         "temperature": temperature,
         "max_tokens": num_predict,
-        "response_format": {"type": "json_object"},
+        "response_format": ({"type": "json_object"} if response_format == "json" else {"type": "json_schema", "json_schema": {"name": "constructor_chat", "schema": response_format}}),
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -1499,6 +1555,7 @@ def _try_llm_json_with_repair(
     num_predict: int = 700,
     temperature: float = 0.1,
     timeout: int = 30,
+    response_format: Any = "json",
 ) -> Tuple[Optional[dict], str]:
     """Запрашивает JSON у модели; при битом JSON делает один ретрай-ремонт."""
     cfg = model_config(api_override)
@@ -1512,6 +1569,7 @@ def _try_llm_json_with_repair(
             num_predict=num_predict,
             temperature=temperature,
             timeout=timeout,
+            response_format=response_format,
         )
     except Exception as e:
         return None, f"Модель недоступна: {e}"
@@ -1519,7 +1577,7 @@ def _try_llm_json_with_repair(
     if first_text:
         try:
             parsed = _extract_json_block(first_text)
-            if isinstance(parsed, dict):
+            if isinstance(parsed, dict) and not _looks_like_echo(parsed):
                 return parsed, ""
         except Exception:
             pass
@@ -1538,10 +1596,11 @@ def _try_llm_json_with_repair(
             num_predict=num_predict,
             temperature=0.05,
             timeout=timeout,
+            response_format=response_format,
         )
         if second_text:
             parsed2 = _extract_json_block(second_text)
-            if isinstance(parsed2, dict):
+            if isinstance(parsed2, dict) and not _looks_like_echo(parsed2):
                 return parsed2, ""
     except Exception as e:
         return None, f"Ошибка при повторе JSON: {e}"
@@ -2282,13 +2341,14 @@ def handle_constructor_chat(
     )
 
     llm_res, err = _try_llm_json_with_repair(
-        sys_prompt,
+        sys_prompt + _CHAT_SCHEMA_HINT,
         usr_prompt,
         schema_hint=schema_hint,
         api_override=api_override,
         num_predict=700,
         temperature=0.1,
-        timeout=35,
+        timeout=60,
+        response_format=CONSTRUCTOR_CHAT_SCHEMA,
     )
     if not llm_res:
         ai_down = dict(ai_status)
