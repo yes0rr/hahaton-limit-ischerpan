@@ -18,6 +18,7 @@ from backend.db import (
     create_custom_task,
     create_site,
     get_attempt_proposed_files,
+    get_conn,
     get_site,
     get_task_detail,
     get_task_rollback_data,
@@ -209,6 +210,27 @@ class AppHandler(BaseHTTPRequestHandler):
             return self._send_file(static_candidate)
 
         self.send_error(404, "Not found")
+
+    def do_DELETE(self):
+        parts = urlparse(self.path).path.strip("/").split("/")
+        if len(parts) != 3 or parts[:2] != ["api", "tasks"] or not parts[2].isdigit():
+            return self.send_error(404, "Not found")
+        task_id = int(parts[2])
+        conn = get_conn()
+        try:
+            with conn:
+                deleted = conn.execute(
+                    "DELETE FROM tasks WHERE id = ? AND status != 'in_progress' RETURNING id",
+                    (task_id,),
+                ).fetchone()
+                if deleted:
+                    conn.execute("DELETE FROM attempts WHERE task_id = ?", (task_id,))
+                    conn.execute("DELETE FROM audit_log WHERE task_id = ?", (task_id,))
+        finally:
+            conn.close()
+        if not deleted:
+            return self._send_json({"error": "Правка не найдена или агент сейчас над ней работает."}, 409)
+        return self._send_json({"ok": True})
 
     def do_PUT(self):
         parsed = urlparse(self.path)

@@ -2563,6 +2563,44 @@
         state.previewNonce = Date.now();
         render();
       };
+      el.oncontextmenu = (event) => {
+        event.preventDefault();
+        document.getElementById("taskContextMenu")?.remove();
+        const taskId = Number(el.getAttribute("data-select-task"));
+        const task = state.tasks.find((item) => item.id === taskId);
+        if (!task) return;
+        const menu = document.createElement("div");
+        menu.id = "taskContextMenu";
+        menu.className = "picker-menu";
+        menu.setAttribute("role", "menu");
+        menu.style.left = Math.max(8, Math.min(event.clientX, window.innerWidth - 200)) + "px";
+        menu.style.top = Math.max(8, Math.min(event.clientY, window.innerHeight - 55)) + "px";
+        menu.innerHTML = '<button type="button" class="picker-menu-item" role="menuitem">Удалить правку</button>';
+        document.body.appendChild(menu);
+        const close = (e) => {
+          if (!menu.contains(e.target)) {
+            menu.remove();
+            document.removeEventListener("pointerdown", close);
+          }
+        };
+        document.addEventListener("pointerdown", close);
+        menu.querySelector("button").onclick = async () => {
+          menu.remove();
+          document.removeEventListener("pointerdown", close);
+          const warning = task.status === "accepted"
+            ? "Удалить запись о правке? Применённые изменения на сайте сохранятся, а откат через эту запись станет недоступен."
+            : "Удалить эту правку и историю её попыток?";
+          if (!window.confirm(warning)) return;
+          await withBusy("Удаляю правку...", async () => {
+            await api(`/api/tasks/${taskId}`, { method: "DELETE" });
+            if (state.activeTaskId === taskId) state.activeTaskId = null;
+            delete state.answerDrafts[taskId];
+            await loadServerState(state.activeSiteId);
+            toast("Правка удалена", "success");
+          });
+        };
+        menu.querySelector("button").focus();
+      };
     });
 
     const btnNewTask = document.getElementById("btnNewTask");
