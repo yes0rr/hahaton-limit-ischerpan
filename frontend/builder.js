@@ -1554,6 +1554,19 @@
           '<button type="button" class="btn btn-ghost btn-xs" id="btnClearDraft">Удалить</button>' +
           '</div></div>'
         : '') +
+      '<div class="builder-mode-bar">' +
+        '<button type="button" class="btn btn-xs ' + (bState.interactionMode === "drag" ? "btn-primary" : "btn-outline") + '" data-bd-mode="drag" title="Перетаскивайте блоки и текст мышкой">Перетаскивать</button>' +
+        '<button type="button" class="btn btn-xs ' + (bState.interactionMode === "select" ? "btn-primary" : "btn-outline") + '" data-bd-mode="select" title="Выделите область рамкой или Shift+клик">Выделить область</button>' +
+      '</div>' +
+      (bState.selectedList.length > 0
+        ? '<div class="builder-selection-bar" id="builderSelectionBar">' +
+            '<span class="builder-selection-text">Выделено: <b>' + bState.selectedList.length + '</b> (' + esc(bState.selectedList.slice(0, 3).map(function (x) { return x.tag; }).join(", ")) + (bState.selectedList.length > 3 ? "…" : "") + ')</span>' +
+            '<div class="builder-selection-actions">' +
+              (bState.tab !== "chat" ? '<button type="button" class="btn btn-primary btn-xs" id="btnSendSelToChat">В чат с ИИ</button>' : '') +
+              '<button type="button" class="btn btn-outline btn-xs" id="btnClearSel">Снять</button>' +
+            '</div>' +
+          '</div>'
+        : '') +
       '<div class="builder-tabs" role="tablist">' +
         '<button type="button" class="builder-tab ' + (bState.tab === "block" ? "active" : "") + '" data-bd-tab="block">Блок</button>' +
         '<button type="button" class="builder-tab ' + (bState.tab === "chat" ? "active" : "") + '" data-bd-tab="chat">Чат с ИИ</button>' +
