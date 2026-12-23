@@ -2894,7 +2894,7 @@
               <button type="submit" class="btn btn-green btn-full" ${state.authSubmitting ? "disabled" : ""}>${state.authSubmitting ? "Подождите..." : (isReg ? "Создать аккаунт" : "Войти")}</button>
             </form>
 
-            ${!isReg && state.demoLoginEnabled ? `<button type="button" class="btn btn-outline btn-full" id="btnGuestLogin" ${state.authSubmitting ? "disabled" : ""}>Войти в демо</button><p class="auth-lead demo-login-note">Откроется общая учебная копия сайта «Центр „Открытый город“».</p>` : ""}
+            ${state.demoLoginEnabled ? `<button type="button" class="btn btn-outline btn-full" id="btnGuestLogin" ${state.authSubmitting ? "disabled" : ""}>Войти в демо</button><p class="auth-lead demo-login-note">Откроется общая учебная копия сайта «Центр „Открытый город“».</p>` : ""}
 
             <div class="auth-divider">или продолжить с</div>
             <div class="oauth-grid">
