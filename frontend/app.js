@@ -61,25 +61,13 @@
   };
 
   // ===== UTILITIES =====
-  const nmUtils = window.NMUtils || {};
-  const esc = nmUtils.esc || ((str) => String(str === null || str === undefined ? "" : str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;"));
-  const safeStorageGet = nmUtils.safeStorageGet || ((s, k, fb) => { try { const v = s.getItem(k); return v === null ? fb : v; } catch (_e) { return fb; } });
-  const safeStorageSet = nmUtils.safeStorageSet || ((s, k, v) => { try { s.setItem(k, v); return true; } catch (_e) { return false; } });
-  const safeStorageRemove = nmUtils.safeStorageRemove || ((s, k) => { try { s.removeItem(k); return true; } catch (_e) { return false; } });
-  const trySetSelection = nmUtils.trySetSelection || ((el, st, en) => { try { el.setSelectionRange(st, en); } catch (_e) { /* ignore */ } });
-  const tryFocus = nmUtils.tryFocus || ((el, o) => { try { el.focus(o); } catch (_e) { /* ignore */ } });
-  const copyTextReliable = nmUtils.copyTextReliable;
-  const boundedMapSet = nmUtils.boundedMapSet || ((m, k, v, max) => { if (m.has(k)) m.delete(k); m.set(k, v); while (m.size > (max || 20)) m.delete(m.keys().next().value); });
-
-  function markOnboarded(syncDb = false) {
-    state.onboarded = true;
-    safeStorageSet(localStorage, STORAGE_ONBOARDED, "1");
-    if (syncDb) syncUserSettingsToDb({ onboarded: true });
+  function esc(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function initials(name) {
@@ -116,7 +104,8 @@
       language: "ru",
       theme: "light", // light | dark | system
       previewWidth: "375", // 375 | full
-      previewTab: "after", // after | before
+      previewTab: "after",
+    previewFullscreen: false, // after | before
       notifyAgentReady: true,
       notifyPendingTasks: true,
     };
@@ -159,7 +148,7 @@
             store.removeItem(SESSION_API_CFG);
           }
         }
-      } catch (_err) { /* benign UI/storage fallback */ }
+      } catch (_) {}
     }
   }
 
@@ -179,6 +168,29 @@
     return { mode: "api", base_url: "", model: "", api_key: "" };
   }
 
+  async function copyTextReliable(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {}
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = String(text || "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return Boolean(ok);
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function syncUserSettingsToDb(partialSettings) {
     if (!state.profile) return;
     try {
@@ -190,9 +202,7 @@
       if (res && res.user) {
         setProfileFromUser(res.user);
       }
-    } catch (err) {
-      console.warn("[app] syncUserSettingsToDb failed:", err);
-    }
+    } catch (_) {}
   }
 
   function getModeBadgeText() {
@@ -202,6 +212,15 @@
       return "ИИ (" + m + ")";
     }
     return "Демо";
+  }
+
+  function saveApiConfig(cfg) {
+    saveJson(sessionStorage, SESSION_API_CFG, {
+      mode: cfg.mode === "demo" ? "demo" : "api",
+      base_url: "",
+      model: "",
+      api_key: "",
+    });
   }
 
   function buildApiPayload() {
@@ -247,13 +266,14 @@
       }
     }
     if (user.email === "demo@notamedia.invalid") {
-      markOnboarded(false);
+      state.onboarded = true;
+      try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch {}
     }
     if (Object.keys(dbSettings).length) {
       if (dbSettings.theme === "light" || dbSettings.theme === "dark" || dbSettings.theme === "system") {
         state.settings.theme = dbSettings.theme;
         applyTheme(dbSettings.theme);
-        try { localStorage.setItem("nm_theme_v1", dbSettings.theme); } catch (_err) { /* benign UI/storage fallback */ }
+        try { localStorage.setItem("nm_theme_v1", dbSettings.theme); } catch {}
       }
       if (dbSettings.previewTab === "before" || dbSettings.previewTab === "after") {
         state.previewTab = dbSettings.previewTab;
@@ -273,7 +293,7 @@
     authFormPass2: "",
     authFormAgree: false,
     settings: Object.assign(defaultSettings(), loadJson(localStorage, STORAGE_SETTINGS, {})),
-    onboarded: safeStorageGet(localStorage, STORAGE_ONBOARDED, "") === "1",
+    onboarded: localStorage.getItem(STORAGE_ONBOARDED) === "1",
     authTab: "login", // login | register
     authError: "",
     showPass1: false,
@@ -308,19 +328,16 @@
     previewFile: "index.html",
     previewWidth: "375",
     previewTab: "after",
-    previewFullscreen: false,
     previewNonce: Date.now(),
 
     pickerActive: false,
     pickedElement: null,
     builderActive: false,
-    previewColWidth: Number(safeStorageGet(localStorage, STORAGE_PREVIEW_COL_WIDTH, "")) || null,
+    previewColWidth: Number(localStorage.getItem(STORAGE_PREVIEW_COL_WIDTH)) || null,
     questionDrafts: {},
     lastFocusedQuestion: null, // { page, selector, tag, text, outerHtml, autoPrefix }
 
     composerText: "",
-    pendingUserMessage: "",
-    chatError: "",
     answerDrafts: {},
     simulateError: false,
     showRejectBox: false,
@@ -410,7 +427,7 @@
       state.previewWidth = state.settings.previewWidth;
       state.previewTab = state.settings.previewTab;
       saveJson(localStorage, STORAGE_SETTINGS, state.settings);
-      try { localStorage.setItem("nm_theme_v1", state.settings.theme); } catch (_err) { /* benign UI/storage fallback */ }
+      try { localStorage.setItem("nm_theme_v1", state.settings.theme); } catch {}
       applyTheme(state.settings.theme);
       state.settingsDraft = null;
       toast("Настройки сохранены в базе данных", "success");
@@ -666,46 +683,19 @@
   }
 
   // ===== API HELPER =====
-  function getDefaultApiTimeoutMs(url) {
-    if (/\/(?:clarify|answer|run-agent|reject|suggestions|constructor\/chat)(?:\?|$)/.test(String(url || ""))) {
-      return 180000;
-    }
-    return 30000;
-  }
-
   async function api(url, opts = {}) {
-    const { skipAuthRedirect, _demoRetried, timeoutMs, ...fetchOpts } = opts;
-    const limitMs = typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : getDefaultApiTimeoutMs(url);
-    const controller = new AbortController();
-    let timedOut = false;
-    const outerSignal = fetchOpts.signal;
-    const onOuterAbort = () => controller.abort();
-    if (outerSignal) {
-      if (outerSignal.aborted) controller.abort();
-      else outerSignal.addEventListener("abort", onOuterAbort, { once: true });
-    }
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, limitMs);
+    const { skipAuthRedirect, _demoRetried, ...fetchOpts } = opts;
     let res;
     try {
       res = await fetch(url, {
         credentials: "same-origin",
         headers: Object.assign({ "Content-Type": "application/json" }, fetchOpts.headers || {}),
         ...fetchOpts,
-        signal: controller.signal,
       });
     } catch (error) {
-      if (timedOut) {
-        throw new Error("Сервер или агент слишком долго не отвечает (таймаут). Повторите попытку.", { cause: error });
-      }
-      throw new Error("Не удалось связаться с сервером. Проверьте подключение и повторите действие.", { cause: error });
-    } finally {
-      clearTimeout(timer);
-      if (outerSignal) outerSignal.removeEventListener("abort", onOuterAbort);
+      throw new Error("Не удалось связаться с сервером. Проверьте подключение и повторите действие.");
     }
-    let data;
+    let data = {};
     try {
       data = await res.json();
     } catch {
@@ -736,20 +726,16 @@
   async function withBusy(label, fn) {
     state.busy = true;
     state.busyText = label || "Загрузка...";
-    state.chatError = "";
     render();
     try {
       return await fn();
     } catch (err) {
       const action = (label || "Запрос").replace(/\.{3}$/, "");
-      const msg = `${action}. ${err.message || "Не удалось выполнить действие. Повторите попытку."}`;
-      state.chatError = msg;
-      toast(msg, "error");
+      toast(`${action}. ${err.message || "Не удалось выполнить действие. Повторите попытку."}`, "error");
       return null;
     } finally {
       state.busy = false;
       state.busyText = "";
-      state.pendingUserMessage = "";
       render();
     }
   }
@@ -804,10 +790,502 @@
     return STATUS_LABELS[status] || status || "черновик";
   }
 
-  // ===== ГОЛОСОВОЙ ВВОД (вынесен в frontend/voice.js) =====
-  if (typeof window.initNMVoice === "function") {
-    window.initNMVoice({ toast });
-  }
+  // ===== ГОЛОСОВОЙ ВВОД (Web Speech API + серверный Whisper) =====
+  (function initVoiceHelper() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+    const hasMediaRecorder = Boolean(
+      navigator.mediaDevices &&
+      typeof navigator.mediaDevices.getUserMedia === "function" &&
+      typeof window.MediaRecorder === "function"
+    );
+    const isLocalHost = location.hostname === "localhost" || location.hostname === "127.0.0.1" || location.hostname === "[::1]";
+    const isSecure = Boolean(window.isSecureContext || isLocalHost);
+    const isSupported = Boolean(SR || hasMediaRecorder);
+
+    const MODE_STORAGE_KEY = "nm_voice_mode";
+    const MAX_REC_SEC = 60;
+    const SILENCE_STOP_MS = 1200;
+    const SPEECH_RMS_THRESHOLD = 0.015;
+    const INTERIM_INTERVAL_MS = 2500;
+
+    let activeSession = null;
+
+    function getMode() {
+      try {
+        const v = localStorage.getItem(MODE_STORAGE_KEY);
+        if (v === "server" || v === "native" || v === "auto") return v;
+      } catch (_) {}
+      return "auto";
+    }
+
+    function setMode(mode) {
+      if (mode !== "auto" && mode !== "server" && mode !== "native") return;
+      try {
+        localStorage.setItem(MODE_STORAGE_KEY, mode);
+      } catch (_) {}
+    }
+
+    function isRealChromeOrEdge() {
+      if (!SR) return false;
+      const ua = navigator.userAgent || "";
+      if (/YaBrowser|OPR\/|Firefox\/|SamsungBrowser\//i.test(ua)) return false;
+      return /(Chrome|Edg)\//i.test(ua);
+    }
+
+    function shouldUseServer() {
+      const mode = getMode();
+      if (mode === "server") return hasMediaRecorder;
+      if (mode === "native") return !SR && hasMediaRecorder;
+      if (isRealChromeOrEdge()) return false;
+      return hasMediaRecorder;
+    }
+
+    function pickMimeType() {
+      if (typeof window.MediaRecorder !== "function" || typeof window.MediaRecorder.isTypeSupported !== "function") {
+        return "";
+      }
+      const candidates = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/ogg;codecs=opus",
+        "audio/ogg",
+        "audio/mp4",
+      ];
+      for (let i = 0; i < candidates.length; i++) {
+        try {
+          if (window.MediaRecorder.isTypeSupported(candidates[i])) return candidates[i];
+        } catch (_) {}
+      }
+      return "";
+    }
+
+    function formatTimer(sec) {
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return m + ":" + (s < 10 ? "0" + s : String(s));
+    }
+
+    function resetBtnVisual(btn) {
+      if (!btn) return;
+      btn.classList.remove("is-listening", "is-transcribing");
+      btn.setAttribute("aria-pressed", "false");
+      const lbl = btn.querySelector(".mic-status-lbl");
+      if (lbl) lbl.textContent = "";
+    }
+
+    function flashBtnError(btn, msg) {
+      if (btn) {
+        btn.classList.add("is-error");
+        setTimeout(function () { btn.classList.remove("is-error"); }, 2200);
+      }
+      if (msg) toast(msg, "error");
+    }
+
+    function stopActive() {
+      if (!activeSession) return;
+      const sess = activeSession;
+      activeSession = null;
+      try { sess.cancel(); } catch (_) {}
+      resetBtnVisual(sess.btn);
+    }
+
+    function micSvg() {
+      return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>';
+    }
+
+    function renderButtonHtml(idOrAttr, titleText, extraClass) {
+      const disabledAttr = !isSupported ? " disabled" : "";
+      const tip = !isSupported
+        ? "Голосовой ввод не поддерживается в этом браузере"
+        : (!isSecure ? "Голосовой ввод работает только по HTTPS или на localhost" : (titleText || "Голосовой ввод"));
+      const attrStr = idOrAttr.includes("=") ? idOrAttr : ('id="' + esc(idOrAttr) + '"');
+      return (
+        '<button type="button" class="mic-btn ' + (extraClass || "") + (!isSupported ? " is-unsupported" : "") + '" ' +
+        attrStr + disabledAttr + ' aria-pressed="false" aria-label="' + esc(tip) + '" title="' + esc(tip) + '">' +
+        '<span class="mic-dot"></span>' +
+        micSvg() +
+        '<span class="mic-status-lbl"></span>' +
+        '</button>'
+      );
+    }
+
+    function mapVoiceError(code) {
+      if (code === "not-allowed" || code === "service-not-allowed") {
+        return "Разрешите доступ к микрофону в браузере";
+      }
+      if (code === "no-speech") {
+        return "Речь не распознана, попробуйте ещё раз";
+      }
+      if (code === "network") {
+        return "Распознавание браузера недоступно";
+      }
+      if (code === "audio-capture") {
+        return "Микрофон не найден";
+      }
+      if (code === "aborted") {
+        return "";
+      }
+      return "Ошибка голосового ввода: " + (code || "неизвестная");
+    }
+
+    function mapMediaError(err) {
+      const name = (err && err.name) || "";
+      if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
+        return "Разрешите доступ к микрофону в браузере";
+      }
+      if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+        return "Микрофон не найден";
+      }
+      if (name === "NotReadableError" || name === "TrackStartError") {
+        return "Микрофон занят другим приложением";
+      }
+      return "Не удалось включить микрофон" + (err && err.message ? ": " + err.message : "");
+    }
+
+    function applyRecognizedText(inputEl, baseVal, recognized, onTextChange) {
+      const combined = [baseVal, (recognized || "").trim()].filter(Boolean).join(" ");
+      inputEl.value = combined;
+      if (typeof onTextChange === "function") onTextChange(combined);
+      try {
+        inputEl.focus();
+        inputEl.setSelectionRange(combined.length, combined.length);
+      } catch (_) {}
+    }
+
+    async function sendAudioToServer(blob, mimeType, signal, isInterim) {
+      const url = isInterim ? "/api/voice/transcribe?lang=ru&interim=1" : "/api/voice/transcribe?lang=ru";
+      const resp = await fetch(url, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": mimeType || blob.type || "audio/webm" },
+        body: blob,
+        signal: signal,
+      });
+      let data = {};
+      try { data = await resp.json(); } catch (_) {}
+      if (!resp.ok) {
+        if (resp.status === 401) throw new Error("Требуется вход в аккаунт");
+        if (resp.status === 413) throw new Error(data.error || "Запись слишком большая (максимум 10 МБ)");
+        if (resp.status === 503) throw new Error(data.error || "Серверное распознавание не настроено");
+        throw new Error(data.error || ("Ошибка распознавания (" + resp.status + ")"));
+      }
+      return data;
+    }
+
+    function startServerRecording(btn, inputEl, onTextChange) {
+      if (!hasMediaRecorder) {
+        toast("Запись с микрофона не поддерживается в этом браузере", "error");
+        return;
+      }
+
+      const baseVal = (inputEl.value || "").trim();
+      const lbl = btn.querySelector(".mic-status-lbl");
+      let cancelled = false;
+      let finishing = false;
+      let stream = null;
+      let recorder = null;
+      let chunks = [];
+      let timerId = null;
+      let vadTimerId = null;
+      let interimTimerId = null;
+      let audioCtx = null;
+      let interimController = null;
+      let finalController = null;
+      let interimInFlight = false;
+      let heardSpeech = false;
+      let lastSpeechAt = 0;
+      let startedAt = Date.now();
+      let chosenMime = pickMimeType();
+
+      function cleanupMedia() {
+        if (timerId) { clearInterval(timerId); timerId = null; }
+        if (vadTimerId) { clearInterval(vadTimerId); vadTimerId = null; }
+        if (interimTimerId) { clearInterval(interimTimerId); interimTimerId = null; }
+        if (interimController) { try { interimController.abort(); } catch (_) {} interimController = null; }
+        if (audioCtx) { try { audioCtx.close(); } catch (_) {} audioCtx = null; }
+        if (stream) {
+          try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
+          stream = null;
+        }
+      }
+
+      function finishRecording() {
+        if (cancelled || finishing) return;
+        finishing = true;
+        cleanupMedia();
+        if (recorder && recorder.state !== "inactive") {
+          try { recorder.stop(); } catch (_) {}
+        } else {
+          if (activeSession === sess) activeSession = null;
+          resetBtnVisual(btn);
+        }
+      }
+
+      const sess = {
+        btn: btn,
+        kind: "server",
+        finish: finishRecording,
+        cancel: function () {
+          cancelled = true;
+          cleanupMedia();
+          if (finalController) { try { finalController.abort(); } catch (_) {} finalController = null; }
+          if (recorder && recorder.state !== "inactive") {
+            try { recorder.stop(); } catch (_) {}
+          }
+        },
+      };
+
+      activeSession = sess;
+      btn.classList.remove("is-error", "is-transcribing");
+      btn.classList.add("is-listening");
+      btn.setAttribute("aria-pressed", "true");
+      if (lbl) lbl.textContent = "0:00";
+
+      navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      }).then(function (mediaStream) {
+        if (cancelled || activeSession !== sess) {
+          try { mediaStream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
+          return;
+        }
+        stream = mediaStream;
+        startedAt = Date.now();
+
+        try {
+          const opts = chosenMime ? { mimeType: chosenMime } : undefined;
+          recorder = opts ? new window.MediaRecorder(stream, opts) : new window.MediaRecorder(stream);
+          if (recorder.mimeType) chosenMime = recorder.mimeType;
+        } catch (err) {
+          cleanupMedia();
+          if (activeSession === sess) activeSession = null;
+          resetBtnVisual(btn);
+          flashBtnError(btn, "Не удалось запустить запись: " + (err && err.message ? err.message : "ошибка"));
+          return;
+        }
+
+        recorder.ondataavailable = function (ev) {
+          if (ev && ev.data && ev.data.size > 0) {
+            chunks.push(ev.data);
+          }
+        };
+
+        recorder.onstop = function () {
+          cleanupMedia();
+          if (cancelled) {
+            if (activeSession === sess) activeSession = null;
+            resetBtnVisual(btn);
+            return;
+          }
+          const blob = new Blob(chunks, { type: chosenMime || "audio/webm" });
+          if (!blob.size) {
+            if (activeSession === sess) activeSession = null;
+            resetBtnVisual(btn);
+            flashBtnError(btn, "Запись пустая, попробуйте ещё раз");
+            return;
+          }
+
+          btn.classList.remove("is-listening");
+          btn.classList.add("is-transcribing");
+          if (lbl) lbl.textContent = "Распознаю…";
+
+          finalController = new AbortController();
+          sendAudioToServer(blob, chosenMime, finalController.signal, false)
+            .then(function (data) {
+              if (cancelled) return;
+              const txt = (data && data.text ? String(data.text) : "").trim();
+              if (txt) {
+                applyRecognizedText(inputEl, baseVal, txt, onTextChange);
+              } else {
+                toast("Речь не распознана, попробуйте ещё раз", "info");
+              }
+            })
+            .catch(function (err) {
+              if (cancelled || (err && err.name === "AbortError")) return;
+              flashBtnError(btn, err && err.message ? err.message : "Не удалось распознать речь");
+            })
+            .finally(function () {
+              if (activeSession === sess) activeSession = null;
+              resetBtnVisual(btn);
+            });
+        };
+
+        recorder.start(500);
+
+        // Таймер и авто-стоп по лимиту 60 сек
+        timerId = setInterval(function () {
+          if (cancelled || finishing) return;
+          const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+          if (lbl) lbl.textContent = formatTimer(elapsedSec);
+          if (elapsedSec >= MAX_REC_SEC) {
+            finishRecording();
+          }
+        }, 250);
+
+        // Авто-стоп по тишине (~1.2 сек после речи) через AudioContext/AnalyserNode
+        const AudioCtx = window.AudioContext || window.webkitAudioContext || null;
+        if (AudioCtx) {
+          try {
+            audioCtx = new AudioCtx();
+            const source = audioCtx.createMediaStreamSource(stream);
+            const analyser = audioCtx.createAnalyser();
+            analyser.fftSize = 1024;
+            source.connect(analyser);
+            const buf = new Float32Array(analyser.fftSize);
+            vadTimerId = setInterval(function () {
+              if (cancelled || finishing) return;
+              analyser.getFloatTimeDomainData(buf);
+              let sum = 0;
+              for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+              const rms = Math.sqrt(sum / buf.length);
+              const now = Date.now();
+              if (rms >= SPEECH_RMS_THRESHOLD) {
+                heardSpeech = true;
+                lastSpeechAt = now;
+              } else if (heardSpeech && (now - lastSpeechAt) >= SILENCE_STOP_MS && (now - startedAt) >= 1500) {
+                finishRecording();
+              }
+            }, 100);
+          } catch (_) {}
+        }
+      }).catch(function (err) {
+        cleanupMedia();
+        if (activeSession === sess) activeSession = null;
+        resetBtnVisual(btn);
+        flashBtnError(btn, mapMediaError(err));
+      });
+    }
+
+    function startNativeRecognition(btn, inputEl, onTextChange) {
+      let rec;
+      try {
+        rec = new SR();
+      } catch (err) {
+        if (hasMediaRecorder) {
+          startServerRecording(btn, inputEl, onTextChange);
+          return;
+        }
+        toast("Не удалось запустить голосовой ввод", "error");
+        return;
+      }
+      rec.lang = "ru-RU";
+      rec.interimResults = true;
+      rec.continuous = true;
+
+      const baseVal = (inputEl.value || "").trim();
+      let finalText = "";
+      let switchedToServer = false;
+
+      const sess = {
+        btn: btn,
+        kind: "native",
+        finish: function () {
+          try { rec.stop(); } catch (_) {}
+        },
+        cancel: function () {
+          try { rec.stop(); } catch (_) {}
+        },
+      };
+
+      activeSession = sess;
+      btn.classList.remove("is-error", "is-transcribing");
+      btn.classList.add("is-listening");
+      btn.setAttribute("aria-pressed", "true");
+      const lbl = btn.querySelector(".mic-status-lbl");
+      if (lbl) lbl.textContent = "Слушаю…";
+
+      rec.onresult = function (ev) {
+        let interim = "";
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const chunk = (ev.results[i][0] && ev.results[i][0].transcript) || "";
+          if (ev.results[i].isFinal) {
+            finalText += (finalText ? " " : "") + chunk.trim();
+          } else {
+            interim += chunk;
+          }
+        }
+        const combined = [baseVal, finalText, interim.trim()].filter(Boolean).join(" ");
+        inputEl.value = combined;
+        if (typeof onTextChange === "function") onTextChange(combined);
+        try {
+          inputEl.focus();
+          inputEl.setSelectionRange(combined.length, combined.length);
+        } catch (_) {}
+      };
+
+      rec.onerror = function (ev) {
+        const code = ev && ev.error;
+        if ((code === "network" || code === "service-not-allowed") && hasMediaRecorder && getMode() !== "native") {
+          switchedToServer = true;
+          setMode("server");
+          if (activeSession === sess) {
+            activeSession = null;
+            resetBtnVisual(btn);
+          }
+          toast("Переключаю на серверное распознавание", "info");
+          startServerRecording(btn, inputEl, onTextChange);
+          return;
+        }
+        const msg = mapVoiceError(code);
+        if (msg) flashBtnError(btn, msg);
+        if (activeSession === sess) stopActive();
+      };
+
+      rec.onend = function () {
+        if (!switchedToServer && activeSession === sess) {
+          stopActive();
+        }
+      };
+
+      try {
+        rec.start();
+      } catch (err) {
+        stopActive();
+        toast("Не удалось включить микрофон: " + (err && err.message ? err.message : "ошибка"), "error");
+      }
+    }
+
+    function attach(btn, inputEl, onTextChange) {
+      if (!btn || !inputEl) return;
+      btn.onclick = function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!isSupported) {
+          toast("Голосовой ввод не поддерживается в этом браузере", "info");
+          return;
+        }
+        if (!isSecure) {
+          toast("Голосовой ввод работает только по HTTPS или на localhost", "error");
+          return;
+        }
+        if (activeSession && activeSession.btn === btn) {
+          if (btn.classList.contains("is-transcribing")) {
+            stopActive();
+          } else {
+            activeSession.finish();
+          }
+          return;
+        }
+        stopActive();
+
+        if (shouldUseServer()) {
+          startServerRecording(btn, inputEl, onTextChange);
+        } else {
+          startNativeRecognition(btn, inputEl, onTextChange);
+        }
+      };
+    }
+
+    window.NMVoice = {
+      renderButtonHtml,
+      attach,
+      stopActive,
+      isSupported,
+      isSecure,
+      getMode,
+      setMode,
+      shouldUseServer,
+    };
+  })();
 
   // ===== MODALS =====
   function closeModal() {
@@ -837,41 +1315,6 @@
     const closeBtn = document.getElementById("modalCloseBtn");
     if (closeBtn) closeBtn.onclick = closeModal;
     if (onMount) onMount(root);
-  }
-
-  let activeContextMenuCleanup = null;
-  function openContextMenu(event, opts) {
-    event.preventDefault();
-    if (activeContextMenuCleanup) {
-      activeContextMenuCleanup();
-      activeContextMenuCleanup = null;
-    }
-    const existing = document.getElementById(opts.id);
-    if (existing) existing.remove();
-    const menu = document.createElement("div");
-    menu.id = opts.id;
-    menu.className = "picker-menu";
-    menu.setAttribute("role", "menu");
-    menu.style.left = Math.max(8, Math.min(event.clientX, window.innerWidth - 200)) + "px";
-    menu.style.top = Math.max(8, Math.min(event.clientY, window.innerHeight - 55)) + "px";
-    menu.innerHTML = `<button type="button" class="picker-menu-item" role="menuitem">${esc(opts.label)}</button>`;
-    document.body.appendChild(menu);
-    const cleanup = () => {
-      menu.remove();
-      document.removeEventListener("pointerdown", onPointerDown);
-      if (activeContextMenuCleanup === cleanup) activeContextMenuCleanup = null;
-    };
-    const onPointerDown = (e) => {
-      if (!menu.contains(e.target)) cleanup();
-    };
-    activeContextMenuCleanup = cleanup;
-    document.addEventListener("pointerdown", onPointerDown);
-    const btn = menu.querySelector("button");
-    btn.onclick = () => {
-      cleanup();
-      opts.onSelect();
-    };
-    btn.focus();
   }
 
   function confirmAction({ title, message, confirmLabel, onConfirm, danger = true }) {
@@ -1035,7 +1478,8 @@
               body: JSON.stringify({ name, domain, repository_url, branch, site_path, repository_token }),
             });
             closeModal();
-            markOnboarded(true);
+            state.onboarded = true;
+            localStorage.setItem(STORAGE_ONBOARDED, "1"); syncUserSettingsToDb({ onboarded: true });
             state.previewFile = "index.html";
             await loadServerState(site.id);
             state.route = "workspace";
@@ -1194,7 +1638,7 @@
     const modelName = state.defaultModel || "qwen3:4b";
     return openModal({
       title: "Модель ИИ",
-      bodyHtml: `<div class="alert-box info">Активная модель: <b>${esc(modelName)}</b> через локальную Ollama (<code>${esc((state.defaultBaseUrl || "http://127.0.0.1:11434").replace(/\/v1\/?$/, ""))}</code>). Ключ API не нужен.</div>`,
+      bodyHtml: `<div class="alert-box info">Активная модель: <b>${esc(modelName)}</b> через локальную Ollama (<code>http://127.0.0.1:11434</code>). Ключ API не нужен.</div>`,
     });
   }
 
@@ -1212,7 +1656,7 @@
   async function openReportModal() {
     const site = getActiveSite();
     const sid = site ? site.id : 1;
-    let rep;
+    let rep = { markdown: "Нет данных", accepted_count: 0 };
     try {
       rep = await api("/api/report?site_id=" + encodeURIComponent(sid));
     } catch (e) {
@@ -1425,28 +1869,28 @@
     const cmHtml = commits.map((c) => {
       const bLabels = Array.isArray(c.branch_labels) ? c.branch_labels : [];
       const branchMeta = bLabels.length
-        ? ` <span class="u-muted-xs">[${esc(bLabels.join(", "))}]</span>`
+        ? ` <span style="color:var(--text-muted);font-size:11.5px">[${esc(bLabels.join(", "))}]</span>`
         : "";
       const otherBranchTag = c.on_current_branch === false
-        ? ' <span class="u-muted-xs">· другая ветка</span>'
+        ? ' <span style="color:var(--text-muted);font-size:11.5px">· другая ветка</span>'
         : "";
-      let actionHtml;
+      let actionHtml = "";
       if (c.is_head) {
         actionHtml = '<span class="status-badge live">Текущая</span>';
       } else if (c.is_current_tree) {
-        actionHtml = '<span class="u-muted-xs">Совпадает с текущей</span>';
+        actionHtml = '<span style="color:var(--text-muted);font-size:11.5px">Совпадает с текущей</span>';
       } else {
         actionHtml = `<button type="button" class="btn btn-outline btn-xs" data-restore="${esc(c.hash)}" data-restore-msg="${esc(c.message || "")}">Восстановить</button>`;
       }
       return `
-      <div class="audit-item u-flex-between">
-        <div class="u-minw-0">
+      <div class="audit-item" style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+        <div style="min-width:0">
           <div style="font-weight:700;font-size:12.5px">
             <code>${esc(c.hash)}</code> · ${esc(c.date || "")}${branchMeta}${otherBranchTag}
           </div>
           <div style="font-size:12.5px;color:var(--text-secondary)">${esc(c.message || "")}</div>
         </div>
-        <div class="u-shrink-0">${actionHtml}</div>
+        <div style="flex-shrink:0">${actionHtml}</div>
       </div>
     `;
     }).join("");
@@ -1571,7 +2015,7 @@
 
   async function openManualAgentModal(task) {
     if (!task) return;
-    let promptText;
+    let promptText = "";
     try {
       const res = await api(`/api/tasks/${task.id}/manual-prompt`, { method: "POST", body: "{}" });
       promptText = res.prompt || "";
@@ -1587,7 +2031,7 @@
           <label>1. Скопируйте промпт и отправьте в любую нейросеть</label>
           <textarea id="manualPromptOut" class="textarea" rows="7" readonly>${esc(promptText)}</textarea>
         </div>
-        <div class="field u-mb0">
+        <div class="field" style="margin-bottom:0">
           <label for="manualRespIn">2. Вставьте ответ модели сюда</label>
           <textarea id="manualRespIn" class="textarea" rows="7" placeholder="Вставьте ответ модели с тегами <file> или HTML..."></textarea>
         </div>
@@ -1597,10 +2041,10 @@
         <button type="button" class="btn btn-green btn-sm" id="submitManualRespBtn">Загрузить на проверку</button>
       `,
       onMount: () => {
-        document.getElementById("copyManualPromptBtn").onclick = async () => {
+        document.getElementById("copyManualPromptBtn").onclick = () => {
           const v = document.getElementById("manualPromptOut").value;
-          const ok = await copyTextReliable(v);
-          toast(ok ? "Промпт скопирован" : "Не удалось скопировать промпт", ok ? "success" : "error");
+          if (navigator.clipboard) navigator.clipboard.writeText(v).catch(() => {});
+          toast("Промпт скопирован", "success");
         };
         document.getElementById("submitManualRespBtn").onclick = async () => {
           const raw = document.getElementById("manualRespIn").value.trim();
@@ -1622,6 +2066,42 @@
       },
     });
   }
+
+  async function handleResetDemo() {
+    openModal({
+      title: "Сбросить демо-состояние?",
+      bodyHtml: `
+        <p style="margin:0 0 10px;color:var(--text-secondary)">Все сайты, ветки и история правок вернутся к исходному учебному состоянию. Действие запишется в журнал.</p>
+        <div class="field" style="margin:0">
+          <label for="resetConfirmInput">Введите слово <b>СБРОСИТЬ</b> для подтверждения</label>
+          <input id="resetConfirmInput" class="input" placeholder="СБРОСИТЬ" autocomplete="off" />
+        </div>
+      `,
+      footHtml: `
+        <button type="button" class="btn btn-outline btn-sm" id="cancelResetBtn">Отмена</button>
+        <button type="button" class="btn btn-danger-outline btn-sm" id="confirmResetBtn" disabled>Сбросить</button>
+      `,
+      onMount: () => {
+        const inp = document.getElementById("resetConfirmInput");
+        const btn = document.getElementById("confirmResetBtn");
+        document.getElementById("cancelResetBtn").onclick = closeModal;
+        inp.oninput = () => {
+          btn.disabled = inp.value.trim().toUpperCase() !== "СБРОСИТЬ";
+        };
+        btn.onclick = async () => {
+          if (inp.value.trim().toUpperCase() !== "СБРОСИТЬ") return;
+          closeModal();
+          await withBusy("Сбрасываю демо...", async () => {
+            await api("/api/demo/reset", { method: "POST", body: JSON.stringify({ confirm: "СБРОСИТЬ" }) });
+            state.activeTaskId = null;
+            await loadServerState(null, null);
+            toast("Демо сброшено", "success");
+          });
+        };
+      },
+    });
+  }
+
 
   // ===== ELEMENT PICKER (SANDBOX-SAFE SRCDOC + POSTMESSAGE) =====
   const PICKER_TOKEN = (window.crypto && typeof window.crypto.randomUUID === "function")
@@ -1688,7 +2168,7 @@
       "    if (!el || el.nodeType !== 1) return '';",
       "    if (el.id) {",
       "      var byId = '#' + cssEsc(el.id);",
-      "      try { if (document.querySelectorAll(byId).length === 1) return byId; } catch (_err) { /* benign UI/storage fallback */ }",
+      "      try { if (document.querySelectorAll(byId).length === 1) return byId; } catch (_) {}",
       "    }",
       "    var parts = [];",
       "    var cur = el;",
@@ -1730,7 +2210,7 @@
       "      }",
       "      parts.unshift(seg);",
       "      var candidate = parts.join(' > ');",
-      "      try { if (document.querySelectorAll(candidate).length === 1) return candidate; } catch (_err) { /* benign UI/storage fallback */ }",
+      "      try { if (document.querySelectorAll(candidate).length === 1) return candidate; } catch (_) {}",
       "      cur = parent;",
       "    }",
       "    return parts.join(' > ');",
@@ -1740,7 +2220,7 @@
       "  }",
       "  function extractInfo(el) {",
       "    var html = '';",
-      "    try { html = String(el.outerHTML || '').replace(/\\s+/g, ' ').trim().slice(0, 300); } catch (_err) { /* benign UI/storage fallback */ }",
+      "    try { html = String(el.outerHTML || '').replace(/\\s+/g, ' ').trim().slice(0, 300); } catch (_) {}",
       "    return {",
       "      page: PAGE_PATH,",
       "      selector: buildSelector(el),",
@@ -1905,11 +2385,11 @@
       "          token: NAV_TOKEN,",
       "          href: resolved.pathname + resolved.search + resolved.hash",
       "        }, '*');",
-      "      } catch (_err) { /* benign UI/storage fallback */ }",
+      "      } catch (_) {}",
       "      return;",
       "    }",
       "    e.preventDefault();",
-      "    try { window.open(resolved.href, '_blank', 'noopener,noreferrer'); } catch (_err) { /* benign UI/storage fallback */ }",
+      "    try { window.open(resolved.href, '_blank', 'noopener,noreferrer'); } catch (_) {}",
       "  }, true);",
       "  document.addEventListener('submit', function(e) {",
       "    if (!e.defaultPrevented) e.preventDefault();",
@@ -1944,24 +2424,6 @@
     if (loadEl) loadEl.classList.toggle("hidden", kind !== "loading");
     if (errEl) errEl.classList.toggle("hidden", kind !== "error");
     if (errMsg && kind === "error") errMsg.textContent = message || "Не удалось загрузить страницу предпросмотра.";
-  }
-
-  function setPreviewFullscreen(on) {
-    state.previewFullscreen = Boolean(on);
-    const col = document.getElementById("previewCol");
-    const btn = document.getElementById("btnPreviewFullscreen");
-    if (col) {
-      col.classList.toggle("is-fullscreen", state.previewFullscreen);
-      if (state.previewFullscreen) {
-        col.style.width = "";
-      } else if (!state.builderActive && state.previewColWidth) {
-        col.style.width = Math.min(state.previewColWidth, getPreviewMaxWidth()) + "px";
-      }
-    }
-    if (btn) {
-      btn.textContent = state.previewFullscreen ? "Свернуть" : "На весь экран";
-      btn.title = state.previewFullscreen ? "Выйти из полноэкранного режима (Esc)" : "Открыть предпросмотр на весь экран";
-    }
   }
 
   function getPreviewMaxWidth() {
@@ -2014,7 +2476,7 @@
     fetch(url, { credentials: "same-origin" })
       .then((r) => (r.ok && !isJsonContentType(r) ? r.text() : null))
       .then((txt) => {
-        if (typeof txt === "string" && txt.length) boundedMapSet(previewHtmlCache, url, txt, 20);
+        if (typeof txt === "string" && txt.length) previewHtmlCache.set(url, txt);
       })
       .catch(() => {});
   }
@@ -2066,7 +2528,7 @@
           try {
             const j = await resp.json();
             if (j && (j.error || j.detail)) serverMsg = j.error || j.detail;
-          } catch (_err) { /* benign UI/storage fallback */ }
+          } catch (_) {}
         }
         throw new Error(serverMsg);
       }
@@ -2075,11 +2537,11 @@
         try {
           const j = await resp.json();
           if (j && (j.error || j.detail)) serverMsg = j.error || j.detail;
-        } catch (_err) { /* benign UI/storage fallback */ }
+        } catch (_) {}
         throw new Error(serverMsg);
       }
       const rawHtml = await resp.text();
-      boundedMapSet(previewHtmlCache, iframeSrc, rawHtml, 20);
+      previewHtmlCache.set(iframeSrc, rawHtml);
       if (seq !== previewFetchSeq) return;
       const curIframe = document.getElementById("previewIframe");
       if (!curIframe || state.builderActive) return;
@@ -2138,8 +2600,23 @@
   }
 
   async function copySelectorToClipboard(selector) {
-    const ok = await copyTextReliable(selector);
-    toast(ok ? ("Селектор скопирован: " + selector) : "Не удалось скопировать селектор", ok ? "success" : "error");
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(selector);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = selector;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      toast("Селектор скопирован: " + selector, "success");
+    } catch (_) {
+      toast("Не удалось скопировать селектор", "error");
+    }
   }
 
   function applyPickedElement(el) {
@@ -2169,8 +2646,8 @@
         state.mobilePreviewOpen = false;
         state.pickerActive = false;
         targetInp.focus();
-        try { targetInp.setSelectionRange(nextVal.length, nextVal.length); } catch (_err) { /* benign UI/storage fallback */ }
-        try { targetInp.scrollIntoView({ behavior: "smooth", block: "center" }); } catch (_err) { /* benign UI/storage fallback */ }
+        try { targetInp.setSelectionRange(nextVal.length, nextVal.length); } catch (_) {}
+        try { targetInp.scrollIntoView({ behavior: "smooth", block: "center" }); } catch (_) {}
         toast("Элемент вставлен в ответ на вопрос агента", "success");
         syncPickerToIframe();
         render();
@@ -2188,29 +2665,28 @@
       state.mobilePreviewOpen = false;
       state.pickerActive = false;
       cardChangeInp.focus();
-      try { cardChangeInp.setSelectionRange(nextVal.length, nextVal.length); } catch (_err) { /* benign UI/storage fallback */ }
+      try { cardChangeInp.setSelectionRange(nextVal.length, nextVal.length); } catch (_) {}
       toast("Элемент добавлен в карточку задачи", "success");
       syncPickerToIframe();
       render();
       return;
     }
 
-    // 3. Иначе возвращаем пользователя в чат с прикреплённым элементом
+    // 3. Иначе вставляем в нижний чат
     state.pickedElement = Object.assign({}, el, { autoPrefix });
-    state.pickerActive = false;
-    state.mobilePreviewOpen = false;
-    if (state.previewFullscreen) {
-      setPreviewFullscreen(false);
+    if (state.mobilePreviewOpen) {
+      state.mobilePreviewOpen = false;
+      state.pickerActive = false;
     }
-    if (prevAuto && state.composerText === prevAuto) {
-      state.composerText = "";
+    if (!state.composerText.trim() || state.composerText === prevAuto) {
+      state.composerText = autoPrefix;
     }
     render();
     const inp = document.getElementById("composerInput");
     if (inp) {
       inp.focus();
       const len = inp.value.length;
-      try { inp.setSelectionRange(len, len); } catch (_err) { /* benign UI/storage fallback */ }
+      try { inp.setSelectionRange(len, len); } catch (_) {}
     }
     syncPickerToIframe();
   }
@@ -2342,36 +2818,17 @@
   async function handleBuilderSendTask(text) {
     const site = getActiveSite();
     if (!site || !text) return;
-    if (attachmentsBlockSend()) return;
-    const readyAttachments = takeReadyAttachments();
-    state.attachments = [];
-    state.attachNotice = "";
-    state.pendingAttachments = readyAttachments;
     state.builderActive = false;
-    if (state.previewFullscreen) setPreviewFullscreen(false);
     if (window.NMBuilder) window.NMBuilder.sync({ active: false });
-    state.activeTaskId = null;
-    state.pendingUserMessage = text;
-    state.chatError = "";
     const ok = await withBusy("Отправляю правки конструктора как задачу...", async () => {
       const created = await api("/api/tasks", {
         method: "POST",
-        body: JSON.stringify({
-          source_message: text,
-          site_id: site.id,
-          from_constructor: true,
-          attachment_ids: readyAttachments.map((a) => a.id),
-        }),
+        body: JSON.stringify({ source_message: text, site_id: site.id, from_constructor: true }),
       });
-      try {
-        await api(`/api/tasks/${created.id}/clarify`, {
-          method: "POST",
-          body: JSON.stringify(buildApiPayload()),
-        });
-      } catch (clarifyErr) {
-        await loadServerState(site.id, created.id);
-        throw clarifyErr;
-      }
+      await api(`/api/tasks/${created.id}/clarify`, {
+        method: "POST",
+        body: JSON.stringify(buildApiPayload()),
+      });
       await loadServerState(site.id, created.id);
       return true;
     });
@@ -2383,12 +2840,9 @@
       api,
       toast,
       ensureDemoSession: () => (isDemoSession() ? ensureDemoSession() : Promise.resolve(false)),
-      getApiConfig: () => loadApiConfig(),
+      getApiConfig: () => buildApiPayload().api_config,
       onExit: exitBuilderMode,
       onSendTask: handleBuilderSendTask,
-      renderClipButton: renderClipButtonHtml,
-      renderAttachChips: renderComposerAttachHtml,
-      bindAttach: bindComposerAttach,
     });
   }
 
@@ -2426,309 +2880,11 @@
     }
   }
 
-  function collectQuestionAnswers(task, extraText = "") {
-    const questions = Array.isArray(task && task.unresolved_critical_questions) ? task.unresolved_critical_questions : [];
-    if (!questions.length) return [];
-    const values = questions.map((_, index) => {
-      const domInp = document.querySelector(`[data-q-input="${index}"]`);
-      const raw = domInp ? domInp.value : (state.questionDrafts[task.id + ":" + index] || state.answerDrafts[task.id]?.[index] || "");
-      return String(raw || "").trim();
-    });
-    const extra = String(extraText || "").trim();
-    if (extra) {
-      const firstEmpty = values.findIndex((v) => !v);
-      if (firstEmpty !== -1) {
-        values[firstEmpty] = extra;
-      } else {
-        values[values.length - 1] = values[values.length - 1] + " " + extra;
-      }
-    }
-    return questions.map((question, index) => ({
-      question,
-      answer: values[index],
-    })).filter((item) => item.answer);
-  }
-
-  function clearTaskQuestionDrafts(taskId) {
-    const prefix = taskId + ":";
-    Object.keys(state.questionDrafts).forEach((k) => {
-      if (k.startsWith(prefix)) delete state.questionDrafts[k];
-    });
-    delete state.answerDrafts[taskId];
-  }
-
-
-  // ===== Вложения в чате агента (скрепка) =====
-  const ATTACH_MAX_FILES = 3;
-  const ATTACH_MAX_BYTES = 2 * 1024 * 1024;
-  const ATTACH_TEXT_EXTS = ["txt", "md", "json", "csv", "html", "htm", "css", "js"];
-  const ATTACH_IMAGE_EXTS = ["png", "jpg", "jpeg", "gif", "webp"];
-  const ATTACH_ACCEPT = ATTACH_TEXT_EXTS.concat(ATTACH_IMAGE_EXTS).map((e) => "." + e).join(",");
-  state.attachments = [];
-  state.attachNotice = "";
-  let attachLocalSeq = 0;
-
-  function attachExt(name) {
-    const m = /\.([a-z0-9]+)$/i.exec(String(name || ""));
-    return m ? m[1].toLowerCase() : "";
-  }
-
-  function formatAttachSize(bytes) {
-    const n = Number(bytes) || 0;
-    if (n < 1024) return n + " Б";
-    if (n < 1024 * 1024) return Math.round(n / 1024) + " КБ";
-    return (n / (1024 * 1024)).toFixed(1).replace(".", ",") + " МБ";
-  }
-
-  function setAttachNotice(msg) {
-    state.attachNotice = msg || "";
-    const boxes = document.querySelectorAll(".attach-notice");
-    boxes.forEach((box) => {
-      box.textContent = state.attachNotice;
-      box.hidden = !state.attachNotice;
-    });
-    if (!boxes.length && state.attachNotice) {
-      state.chatError = state.attachNotice;
-    }
-  }
-
-  function renderAttachChipsHtml() {
-    if (!state.attachments.length) return "";
-    return '<div class="attach-chips">' + state.attachments.map((a) => {
-      const isImg = a.kind === "image";
-      const icon = isImg && a.id ? '<img class="attach-chip-thumb" src="/api/attachments/' + a.id + '/file" alt="">' : '<span class="attach-chip-ico">' + (isImg ? ICONS.monitor : ICONS.file || ICONS.clip) + "</span>";
-      const status = a.status === "uploading"
-        ? '<span class="attach-chip-status">загрузка ' + (a.progress || 0) + "%</span>"
-        : a.status === "error"
-          ? '<span class="attach-chip-status is-error">ошибка</span>'
-          : '<span class="attach-chip-status">' + esc(formatAttachSize(a.size)) + "</span>";
-      return '<span class="attach-chip' + (a.status === "error" ? " is-error" : "") + '" data-attach-local="' + a.localId + '">' +
-        icon +
-        '<span class="attach-chip-name" title="' + esc(a.name) + '">' + esc(a.name) + "</span>" +
-        status +
-        '<button type="button" class="attach-chip-remove" data-attach-remove="' + a.localId + '" title="Убрать файл" aria-label="Убрать файл ' + esc(a.name) + '">×</button>' +
-        "</span>";
-    }).join("") + "</div>";
-  }
-
-  function renderComposerAttachHtml() {
-    return '<div class="composer-attach">' +
-      renderAttachChipsHtml() +
-      '<div class="attach-notice" role="status"' + (state.attachNotice ? "" : " hidden") + ">" + esc(state.attachNotice) + "</div>" +
-      "</div>";
-  }
-
-  function renderClipButtonHtml(id) {
-    return '<button type="button" class="composer-clip" id="' + id + '" title="Прикрепить файл (текст или картинку)" aria-label="Прикрепить файл"' + (state.busy ? " disabled" : "") + ">" + ICONS.clip + "</button>" +
-      '<input type="file" id="' + id + 'Input" multiple hidden accept="' + ATTACH_ACCEPT + '">';
-  }
-
-  function refreshAttachUi() {
-    const html = renderAttachChipsHtml();
-    document.querySelectorAll(".composer-attach").forEach((box) => {
-      const chips = box.querySelector(".attach-chips");
-      if (chips) chips.outerHTML = html;
-      else if (html) box.insertAdjacentHTML("afterbegin", html);
-    });
-    bindAttachChipEvents();
-  }
-
-  function uploadAttachment(entry, file, siteId) {
-    return new Promise((resolve) => {
-      const fd = new FormData();
-      fd.append("file", file, file.name);
-      const xhr = new XMLHttpRequest();
-      entry.xhr = xhr;
-      xhr.open("POST", "/api/sites/" + encodeURIComponent(siteId) + "/attachments");
-      xhr.withCredentials = true;
-      xhr.timeout = 60000;
-      xhr.upload.onprogress = (e) => {
-        if (!e.lengthComputable) return;
-        entry.progress = Math.round((e.loaded / e.total) * 100);
-        const chip = document.querySelector('[data-attach-local="' + entry.localId + '"] .attach-chip-status');
-        if (chip && entry.status === "uploading") chip.textContent = "загрузка " + entry.progress + "%";
-      };
-      const fail = (msg) => {
-        if (entry.removed) return resolve(false);
-        entry.status = "error";
-        entry.error = msg;
-        refreshAttachUi();
-        setAttachNotice("Файл «" + entry.name + "» не загружен. " + msg);
-        resolve(false);
-      };
-      xhr.onload = () => {
-        let data = {};
-        try { data = JSON.parse(xhr.responseText || "{}"); } catch (_e) { data = {}; }
-        if (xhr.status === 201 && data.id) {
-          if (entry.removed) {
-            api("/api/attachments/" + data.id, { method: "DELETE" }).catch(() => {});
-            return resolve(false);
-          }
-          entry.id = data.id;
-          entry.kind = data.kind;
-          entry.size = data.size;
-          entry.sitePath = data.site_path || "";
-          entry.status = "ready";
-          entry.progress = 100;
-          refreshAttachUi();
-          return resolve(true);
-        }
-        if (xhr.status === 401) handleUnauthorized();
-        fail(data.error || ("Сервер вернул ошибку " + xhr.status + "."));
-      };
-      xhr.onerror = () => fail("Не удалось связаться с сервером.");
-      xhr.ontimeout = () => fail("Сервер слишком долго не отвечает.");
-      xhr.onabort = () => resolve(false);
-      xhr.send(fd);
-    });
-  }
-
-  async function handleAttachFiles(fileList) {
-    const site = getActiveSite();
-    const files = Array.from(fileList || []);
-    if (!site || !files.length) return;
-    setAttachNotice("");
-    const errors = [];
-    for (const file of files) {
-      if (state.attachments.length >= ATTACH_MAX_FILES) {
-        errors.push("Можно прикрепить не больше " + ATTACH_MAX_FILES + " файлов.");
-        break;
-      }
-      const ext = attachExt(file.name);
-      if (ext === "svg") {
-        errors.push("Файл «" + file.name + "»: SVG не принимается, используйте PNG, JPG, GIF или WebP.");
-        continue;
-      }
-      if (!ATTACH_TEXT_EXTS.includes(ext) && !ATTACH_IMAGE_EXTS.includes(ext)) {
-        errors.push("Файл «" + file.name + "» не поддерживается. Можно текст (" + ATTACH_TEXT_EXTS.join(", ") + ") или картинку (" + ATTACH_IMAGE_EXTS.join(", ") + ").");
-        continue;
-      }
-      if (file.size > ATTACH_MAX_BYTES) {
-        errors.push("Файл «" + file.name + "» больше 2 МБ.");
-        continue;
-      }
-      if (file.size === 0) {
-        errors.push("Файл «" + file.name + "» пустой.");
-        continue;
-      }
-      const entry = {
-        localId: ++attachLocalSeq,
-        id: null,
-        name: file.name,
-        size: file.size,
-        kind: ATTACH_IMAGE_EXTS.includes(ext) ? "image" : "text",
-        status: "uploading",
-        progress: 0,
-        siteId: site.id,
-      };
-      state.attachments.push(entry);
-      refreshAttachUi();
-      await uploadAttachment(entry, file, site.id);
-    }
-    if (errors.length) setAttachNotice(errors.join(" "));
-  }
-
-  function removeAttachment(localId) {
-    const idx = state.attachments.findIndex((a) => String(a.localId) === String(localId));
-    if (idx < 0) return;
-    const entry = state.attachments[idx];
-    state.attachments.splice(idx, 1);
-    entry.removed = true;
-    if (entry.xhr && entry.status === "uploading") {
-      try { entry.xhr.abort(); } catch (_e) { /* уже завершён */ }
-    }
-    if (entry.id) api("/api/attachments/" + entry.id, { method: "DELETE" }).catch(() => {});
-    setAttachNotice("");
-    refreshAttachUi();
-  }
-
-  function bindAttachChipEvents() {
-    document.querySelectorAll("[data-attach-remove]").forEach((btn) => {
-      btn.onclick = () => removeAttachment(btn.getAttribute("data-attach-remove"));
-    });
-  }
-
-  function bindComposerAttach() {
-    bindAttachChipEvents();
-    [["btnComposerClip"], ["btnBuilderClip"]].forEach(([id]) => {
-      const btn = document.getElementById(id);
-      const inp = document.getElementById(id + "Input");
-      if (btn && inp) {
-        btn.onclick = () => inp.click();
-        inp.onchange = () => {
-          const files = Array.from(inp.files || []);
-          inp.value = "";
-          handleAttachFiles(files);
-        };
-      }
-    });
-    const form = document.getElementById("composerForm");
-    const wrap = form ? form.closest(".composer-wrap") : null;
-    if (wrap) {
-      wrap.ondragover = (e) => { e.preventDefault(); wrap.classList.add("is-dragover"); };
-      wrap.ondragleave = () => wrap.classList.remove("is-dragover");
-      wrap.ondrop = (e) => {
-        e.preventDefault();
-        wrap.classList.remove("is-dragover");
-        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) handleAttachFiles(e.dataTransfer.files);
-      };
-    }
-  }
-
-  function takeReadyAttachments() {
-    return state.attachments.filter((a) => a.status === "ready" && a.id);
-  }
-
-  function attachmentsBlockSend() {
-    if (state.attachments.some((a) => a.status === "uploading")) {
-      state.chatError = "Дождитесь окончания загрузки файлов.";
-      render();
-      return true;
-    }
-    if (state.attachments.some((a) => a.status === "error")) {
-      state.chatError = "Уберите файлы, которые не загрузились, или прикрепите их заново.";
-      render();
-      return true;
-    }
-    return false;
-  }
-
-  function renderTaskAttachmentsHtml(task) {
-    const list = task && Array.isArray(task.attachments) ? task.attachments : [];
-    if (!list.length) return "";
-    return '<div class="attach-chips attach-chips-msg">' + list.map((a) => {
-      const label = esc(a.name) + (a.kind === "image" && a.site_path ? " · " + esc(a.site_path) : "");
-      return '<a class="attach-chip" href="/api/attachments/' + Number(a.id) + '/file" target="_blank" rel="noopener">' +
-        (a.kind === "image" ? '<img class="attach-chip-thumb" src="/api/attachments/' + Number(a.id) + '/file" alt="">' : '<span class="attach-chip-ico">' + (ICONS.file || ICONS.clip) + "</span>") +
-        '<span class="attach-chip-name" title="' + label + '">' + label + "</span>" +
-        '<span class="attach-chip-status">' + esc(formatAttachSize(a.size)) + "</span></a>";
-    }).join("") + "</div>";
-  }
-
   async function handleSendComposer() {
     let text = state.composerText.trim();
     const picked = state.pickedElement;
     const site = getActiveSite();
-    if (!site || state.busy) return;
-    if (attachmentsBlockSend()) return;
-    const readyAttachments = takeReadyAttachments();
-
-    const activeTask = getActiveTask();
-    const hasOpenQuestions = Boolean(
-      activeTask &&
-      Array.isArray(activeTask.unresolved_critical_questions) &&
-      activeTask.unresolved_critical_questions.length > 0 &&
-      (activeTask.status === "draft" || activeTask.status === "confirmed")
-    );
-    if (hasOpenQuestions && !picked) {
-      const filledInInputs = collectQuestionAnswers(activeTask, "");
-      if (filledInInputs.length > 0) {
-        await handleSubmitQuestionAnswers(activeTask, text);
-        return;
-      }
-    }
-
-    if (!text && !picked && !readyAttachments.length) return;
+    if ((!text && !picked) || !site || state.busy) return;
     if (picked) {
       const refLine = formatElementReferenceLine(picked);
       if (!text) {
@@ -2746,36 +2902,20 @@
     closePickerMenu();
     state.examplesOpen = false;
     state.showRejectBox = false;
-    state.activeTaskId = null;
-    state.pendingUserMessage = text || "Посмотрите прикреплённые файлы.";
-    state.pendingAttachments = readyAttachments;
-    state.attachments = [];
-    state.attachNotice = "";
-    state.chatError = "";
-    if (state.previewFullscreen) setPreviewFullscreen(false);
     try {
       await withBusy("Создаю и разбираю задачу...", async () => {
         const created = await api("/api/tasks", {
           method: "POST",
-          body: JSON.stringify({
-            source_message: text,
-            site_id: site.id,
-            attachment_ids: readyAttachments.map((a) => a.id),
-          }),
+          body: JSON.stringify({ source_message: text, site_id: site.id }),
         });
-        try {
-          await api(`/api/tasks/${created.id}/clarify`, {
-            method: "POST",
-            body: JSON.stringify(buildApiPayload()),
-          });
-        } catch (clarifyErr) {
-          await loadServerState(site.id, created.id);
-          throw clarifyErr;
-        }
+        await api(`/api/tasks/${created.id}/clarify`, {
+          method: "POST",
+          body: JSON.stringify(buildApiPayload()),
+        });
         await loadServerState(site.id, created.id);
       });
     } catch (_) {
-      // Сообщение об ошибке уже показано пользователю в чате и через toast в withBusy.
+      // Сообщение об ошибке уже показано пользователю через toast в withBusy.
     }
   }
 
@@ -2934,8 +3074,6 @@
           method: "POST",
           body: JSON.stringify({ comment: "" }),
         });
-        previewHtmlCache.clear();
-        state.previewTab = "after";
         await loadServerState(state.activeSiteId, task.id);
         toast(`Правка «${name}» применена к сайту`, "success");
       }),
@@ -3013,31 +3151,24 @@
     });
   }
 
-  async function handleSubmitQuestionAnswers(task, extraComposerText = "") {
-    if (!task || state.busy) return;
-    const answers = collectQuestionAnswers(task, extraComposerText);
-    if (!answers.length) {
-      toast("Введите ответ хотя бы на один уточняющий вопрос", "error");
-      const firstInp = document.querySelector("[data-q-input]");
-      if (firstInp) firstInp.focus();
+  async function handleResolveQuestion(task, qIndex, answerText) {
+    const question = task.unresolved_critical_questions?.[qIndex];
+    if (!question || !answerText.trim()) {
+      toast("Введите ответ на уточняющий вопрос", "error");
       return;
     }
-    const consumedComposer = Boolean(String(extraComposerText || "").trim());
+    const answers = task.unresolved_critical_questions.map((item, index) => ({
+      question: item,
+      answer: (state.answerDrafts[task.id]?.[index] || "").trim(),
+    })).filter((item) => item.answer);
     await withBusy("Учитываю ответы в карточке...", async () => {
       await api(`/api/tasks/${task.id}/answer`, {
         method: "POST",
         body: JSON.stringify({ ...buildApiPayload(), answers }),
       });
-      clearTaskQuestionDrafts(task.id);
-      if (consumedComposer) state.composerText = "";
+      delete state.answerDrafts[task.id];
       await loadServerState(state.activeSiteId, task.id);
-      const updated = getActiveTask();
-      const left = Array.isArray(updated && updated.unresolved_critical_questions) ? updated.unresolved_critical_questions.length : 0;
-      if (left > 0) {
-        toast(`Ответы учтены, но агент задал ещё уточнения (${left})`, "info");
-      } else {
-        toast("Карточка обновлена с учётом ответов", "success");
-      }
+      toast("Карточка обновлена с учётом ответа", "success");
     });
   }
 
@@ -3608,119 +3739,13 @@
     `;
   }
 
-  function getPresetTasks() {
-    return state.tasks.filter((t) => /^T\d+$/i.test(String(t.source_message_id || "").trim()));
-  }
-
-  function formatTaskPreviewText(rawText) {
-    const raw = String(rawText || "").trim();
-    if (!raw) return "";
-    if (raw.startsWith("Конструктор сайтов:")) {
-      const firstLine = raw.split("\n")[0].replace(/^Конструктор сайтов:\s*/, "");
-      return "Конструктор: " + firstLine;
-    }
-    const noHtml = raw.replace(/\n?HTML:\s*<[\s\S]*$/i, "").trim();
-    const mInline = noHtml.match(/^Элемент:\s*[^\n]+?на странице\s+([^,\n]+?)(?:,\s*текст:\s*"([^"]*)")?\.\s*([\s\S]*)$/);
-    if (mInline && mInline[3].trim()) return mInline[3].trim();
-    const lines = noHtml.split("\n").filter((l) => !/^Элемент:\s*/.test(l.trim()));
-    return (lines.join(" ").trim() || noHtml);
-  }
-
-  function formatUserMessageHtml(rawText) {
-    const raw = String(rawText || "").trim();
-    if (!raw) return "";
-
-    if (raw.startsWith("Конструктор сайтов:")) {
-      const lines = raw.split("\n").map((l) => l.trim()).filter(Boolean);
-      const header = lines[0].replace(/^Конструктор сайтов:\s*/, "");
-      const items = lines.slice(1)
-        .filter((l) => l !== "Список изменений:")
-        .map((l) => l.replace(/^(\d+\.\s*)\[[^\]]+\]\s*/, "$1"));
-      const listHtml = items.length
-        ? '<ul style="margin:6px 0 0 18px;padding:0;display:flex;flex-direction:column;gap:3px">' +
-          items.map((it) => `<li>${esc(it)}</li>`).join("") +
-          "</ul>"
-        : "";
-      return `<div><strong>Правки из конструктора</strong>: ${esc(header)}</div>${listHtml}`;
-    }
-
-    const noHtml = raw.replace(/\n?HTML:\s*<[\s\S]*$/i, "").trim();
-    let elemPage = "";
-    let elemText = "";
-    let promptText = "";
-
-    const mPrefix = noHtml.match(/^Элемент:\s*[^\n]+?на странице\s+([^,\n]+?)(?:,\s*текст:\s*"([^"]*)")?\.?\s*([\s\S]*)$/);
-    if (mPrefix) {
-      elemPage = (mPrefix[1] || "").trim();
-      elemText = (mPrefix[2] || "").trim();
-      promptText = (mPrefix[3] || "").trim();
-    } else {
-      const mLine = noHtml.match(/(?:^|\n)Элемент:\s*[^\n]+?на странице\s+([^,\n]+?)(?:,\s*текст:\s*"([^"]*)")?\.?\s*$/);
-      if (mLine) {
-        elemPage = (mLine[1] || "").trim();
-        elemText = (mLine[2] || "").trim();
-        promptText = noHtml.slice(0, mLine.index).trim();
-      }
-    }
-
-    if (elemPage) {
-      const shortElem = elemText.length > 72 ? elemText.slice(0, 72) + "…" : elemText;
-      const badge = `<div style="font-size:12px;opacity:.85;margin-top:${promptText ? "6px" : "0"}">Элемент на ${esc(elemPage)}${shortElem ? `: «${esc(shortElem)}»` : ""}</div>`;
-      return (promptText ? `<div>${esc(promptText)}</div>` : "") + badge;
-    }
-
-    return esc(raw).replace(/\n/g, "<br/>");
-  }
-
-  function renderInlineChatError() {
-    if (!state.chatError) return "";
-    return `
-      <div class="alert-box danger" id="chatInlineError" role="alert" style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap;margin-top:10px">
-        <span>${esc(state.chatError)}</span>
-        <button type="button" class="btn btn-outline btn-xs" id="btnDismissChatError">Скрыть</button>
-      </div>
-    `;
-  }
-
   function renderTaskChat(task, site) {
-    const hasPresets = getPresetTasks().length > 0;
     if (!task) {
-      if (state.pendingUserMessage || state.busy) {
-        const p = state.profile || { name: "Пользователь" };
-        let pendingHtml = "";
-        if (state.pendingUserMessage) {
-          pendingHtml += `
-            <div class="msg-block">
-              ${renderAvatar()}
-              <div class="msg-content">
-                <div class="msg-meta">
-                  <span class="msg-author">${esc(p.name)}</span>
-                  <span class="msg-time">Новый запрос</span>
-                </div>
-                <div class="bubble user">${formatUserMessageHtml(state.pendingUserMessage)}</div>
-                ${renderTaskAttachmentsHtml({ attachments: state.pendingAttachments || [] })}
-              </div>
-            </div>
-          `;
-        }
-        if (state.busy) {
-          pendingHtml += `
-            <div class="alert-box info" id="agentBusyBanner" style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap">
-              <div style="display:flex;align-items:center;gap:10px">
-                <span class="spinner"></span>
-                <span id="agentBusyText">${esc(state.busyText || "Работаю...")}</span>
-              </div>
-            </div>
-          `;
-        }
-        return pendingHtml + renderInlineChatError();
-      }
       return `
-        ${renderInlineChatError()}
         <div class="empty-welcome">
           <h2>Выберите правку или опишите новую</h2>
-          <p>${hasPresets ? "Можно написать сообщение внизу или открыть готовый пример T1–T8." : "Напишите сообщение внизу, что нужно поменять на сайте."}</p>
-          ${hasPresets ? '<button type="button" class="btn btn-blue btn-sm" id="btnQuickExamplesEmpty">Открыть примеры T1–T8</button>' : ""}
+          <p>Можно написать сообщение внизу или открыть готовый пример T1–T8.</p>
+          <button type="button" class="btn btn-blue btn-sm" id="btnQuickExamplesEmpty">Открыть примеры T1–T8</button>
         </div>
       `;
     }
@@ -3743,8 +3768,7 @@
             <span class="msg-author">${esc(p.name)}</span>
             <span class="msg-time">${esc(task.source_message_id || "")} · ${esc(shortTime(task.created_at))}</span>
           </div>
-          <div class="bubble user">${formatUserMessageHtml(task.source_message)}</div>
-          ${renderTaskAttachmentsHtml(task)}
+          <div class="bubble user">${esc(task.source_message)}</div>
         </div>
       </div>
     `;
@@ -3763,7 +3787,6 @@
         </div>
       `;
     } else if (attempts.length === 0 || task.status === "draft" || task.status === "confirmed") {
-      const answeredCount = Array.isArray(task.answers) ? task.answers.length : 0;
       const questionsHtml = unresolved.map((q, idx) => {
         const draftVal = state.questionDrafts[task.id + ":" + idx] || "";
         return `
@@ -3771,18 +3794,14 @@
           <div style="flex:1">
             <div style="font-weight:600;margin-bottom:6px">${idx + 1}. ${esc(q)}</div>
             <div style="display:flex;gap:6px;align-items:center">
-              <input class="input" style="height:32px;font-size:12.5px;flex:1" data-q-input="${idx}" value="${esc(draftVal)}" placeholder="Ответ заказчика..." ${state.busy ? "disabled" : ""} />
+              <input class="input" style="height:32px;font-size:12.5px;flex:1" data-q-input="${idx}" value="${esc(draftVal)}" placeholder="Ответ заказчика..." />
               ${window.NMVoice ? window.NMVoice.renderButtonHtml('data-q-mic="' + idx + '"', "Голосовой ввод ответа", "sm") : ""}
+              <button type="button" class="btn btn-blue btn-xs" data-q-resolve="${idx}" ${state.busy ? "disabled" : ""}>Ответить</button>
             </div>
           </div>
         </div>
       `;
-      }).join("") + (unresolved.length > 0 ? `
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
-          <button type="button" class="btn btn-blue btn-sm" id="btnSubmitAllAnswers" ${state.busy ? "disabled" : ""}>Отправить ответы</button>
-          <span style="font-size:12px;color:var(--text-muted)">Заполните ответы выше и нажмите кнопку или отправку внизу</span>
-        </div>
-      ` : "");
+      }).join("");
 
       const cardEditorHtml = editOpen ? renderCardEditorHtml(task, "cardEditForm", true) : "";
 
@@ -3806,7 +3825,7 @@
 
               ${unresolved.length > 0 ? `
                 <div class="alert-box warn">
-                  <b>Передача агенту остановлена.</b> ${answeredCount > 0 ? `Прошлые ответы учтены, но агенту всё ещё нужно уточнить (${unresolved.length}):` : `Нужно уточнить у заказчика (${unresolved.length}):`}
+                  <b>Передача агенту остановлена.</b> Нужно уточнить у заказчика (${unresolved.length}):
                 </div>
                 ${questionsHtml}
               ` : (task.title ? `
@@ -3889,7 +3908,6 @@
       `;
     }
 
-    bodyBlocks += renderInlineChatError();
     return bodyBlocks;
   }
 
@@ -3946,19 +3964,17 @@
             <span class="task-row-time">${esc(shortTime(t.updated_at || t.created_at))}</span>
           </span>
           <span class="task-row-sub">
-            <span class="task-row-desc">${esc(formatTaskPreviewText(t.source_message))}</span>
+            <span class="task-row-desc">${esc(t.source_message)}</span>
             <span class="status-badge ${esc(t.status)}">${esc(statusLabel(t.status))}</span>
           </span>
         </span>
       </button>
     `).join("");
 
-    const presetTasks = getPresetTasks();
-    const hasPresets = presetTasks.length > 0;
-    const examplesHtml = (state.examplesOpen && hasPresets) ? `
+    const examplesHtml = state.examplesOpen ? `
       <div class="examples-popover" data-scroll-key="examples-popover">
         <div style="font-weight:700;font-size:12px;padding:4px 8px;color:var(--text-muted)">Готовые сообщения кейса (T1–T8)</div>
-        ${presetTasks.map((t) => `
+        ${state.tasks.map((t) => `
           <button type="button" class="example-row" data-preset-task="${t.id}">
             <span class="example-id">${esc(t.source_message_id || ("#" + t.id))}</span>
             <span style="flex:1">
@@ -4032,7 +4048,7 @@
             <div class="col-head-left">
               <button type="button" class="btn btn-outline btn-xs mobile-menu-btn" id="btnMobileMenu" aria-label="Открыть меню">☰ Меню</button>
               <span style="color:var(--blue)">${ICONS.globe}</span>
-              <div class="u-minw-0">
+              <div style="min-width:0">
                 <div class="col-head-title" title="${esc(site.name)}">${esc(site.name)}</div>
                 <div class="col-head-sub" title="${esc(site.domain || "local")}">${esc(site.domain || "local")}</div>
               </div>
@@ -4068,13 +4084,12 @@
             ` : ""}
             <div class="composer-tools">
               ${state.defaultAgentMode === "api" ? '<button type="button" class="btn btn-outline btn-xs" id="btnSiteSuggestions">Идеи Qwen</button>' : ""}
-              ${hasPresets ? `<button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры<span class="desk-only"> T1-T8</span> ${state.examplesOpen ? "▴" : "▾"}</button>` : ""}
+              <button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры<span class="desk-only"> T1-T8</span> ${state.examplesOpen ? "▴" : "▾"}</button>
               <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobPickElem">${ICONS.crosshair}<span>Элемент</span></button>
               <span class="composer-mode-badge" style="font-size:11.5px;color:var(--text-muted)" id="modeBadgeText">Режим: ${esc(getModeBadgeText())}</span>
             </div>
-            ${renderComposerAttachHtml()}
             <form class="composer-bar" id="composerForm">
-              ${renderClipButtonHtml("btnComposerClip")}
+              <span class="composer-clip" style="color:var(--text-muted)">${ICONS.clip}</span>
               <textarea id="composerInput" rows="1" placeholder="Что изменить?" ${state.busy ? "disabled" : ""}>${esc(state.composerText)}</textarea>
               ${window.NMVoice ? window.NMVoice.renderButtonHtml("btnComposerMic", "Голосовой ввод в чат") : ""}
               <button type="submit" class="send-btn" ${state.busy ? "disabled" : ""} aria-label="Отправить">${ICONS.send}</button>
@@ -4095,8 +4110,8 @@
                 ${previewFileList.map((f) => `<option value="${esc(f)}" ${f === state.previewFile ? "selected" : ""}>${esc(f)}</option>`).join("")}
               </select>
               <select class="preview-select" id="previewWidthSel" aria-label="Ширина">
-                <option value="375" ${state.previewWidth === "375" ? "selected" : ""}>Вид с телефона</option>
-                <option value="full" ${state.previewWidth === "full" ? "selected" : ""}>Обычный вид</option>
+                <option value="375" ${state.previewWidth === "375" ? "selected" : ""}>375px</option>
+                <option value="full" ${state.previewWidth === "full" ? "selected" : ""}>100%</option>
               </select>
               <button type="button" class="btn btn-outline btn-xs preview-fs-btn" id="btnPreviewFullscreen" title="${state.previewFullscreen ? "Выйти из полноэкранного режима (Esc)" : "Открыть предпросмотр на весь экран"}">${state.previewFullscreen ? "Свернуть" : "На весь экран"}</button>
             </div>
@@ -4456,9 +4471,7 @@
             </span>
           </button>
         `).join("")
-      : (getPresetTasks().length > 0
-        ? '<div class="mob-drawer-empty">Пока нет правок в работе. Нажмите «+ Новая правка» или выберите пример T1–T8.</div>'
-        : '<div class="mob-drawer-empty">Пока нет правок в работе. Нажмите «+ Новая правка» и опишите задачу.</div>');
+      : '<div class="mob-drawer-empty">Пока нет правок в работе — нажмите «+ Новая правка» или выберите пример T1–T8.</div>';
 
     return `
       <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop">
@@ -4547,7 +4560,7 @@
           focusInfo.start = active.selectionStart;
           focusInfo.end = active.selectionEnd;
           focusInfo.dir = active.selectionDirection || "none";
-        } catch (_err) { /* benign UI/storage fallback */ }
+        } catch (_) {}
       }
     }
     return {
@@ -4621,8 +4634,12 @@
     if (!isRouteChange && saved.focusInfo && saved.focusInfo.id) {
       const target = document.getElementById(saved.focusInfo.id);
       if (target && !target.disabled) {
-        tryFocus(target, { preventScroll: true });
-        trySetSelection(target, saved.focusInfo.start, saved.focusInfo.end);
+        try { target.focus({ preventScroll: true }); } catch (_) { try { target.focus(); } catch (__) {} }
+        if (saved.focusInfo.start !== null && typeof target.setSelectionRange === "function") {
+          try {
+            target.setSelectionRange(saved.focusInfo.start, saved.focusInfo.end, saved.focusInfo.dir);
+          } catch (_) {}
+        }
       }
     }
 
@@ -4745,7 +4762,7 @@
     state.showPass2 = false;
     if (isNewRegistration) {
       state.onboarded = false;
-      safeStorageRemove(localStorage, STORAGE_ONBOARDED);
+      localStorage.removeItem(STORAGE_ONBOARDED);
     }
     const requestedHash = parseHashRoute();
     state.route = APP_ROUTES.has(requestedHash) ? requestedHash : "workspace";
@@ -4816,7 +4833,7 @@
         try {
           start = inp.selectionStart;
           end = inp.selectionEnd;
-        } catch (_err) { /* benign UI/storage fallback */ }
+        } catch {}
       }
       focusedBeforeTap = false;
       const show = inp.type === "password";
@@ -4831,7 +4848,7 @@
           if (start !== null && end !== null) {
             inp.setSelectionRange(start, end);
           }
-        } catch (_err) { /* benign UI/storage fallback */ }
+        } catch {}
       }
     };
   }
@@ -4859,7 +4876,7 @@
         const result = await api("/api/demo-login", { method: "POST", body: "{}", skipAuthRedirect: true });
         state.authSubmitting = false;
         state.onboarded = true;
-        try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch (_err) { /* benign UI/storage fallback */ }
+        try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch {}
         await completeServerAuth(result.user);
       } catch (error) {
         state.authSubmitting = false;
@@ -4994,7 +5011,7 @@
     }
   }
 
-  function bindMobileDrawerEvents() {
+  function bindAppEvents() {
     const openMobDrawer = () => {
       state.profileMenuOpen = false;
       state.mobileDrawerMode = getActiveSite() ? "detail" : "sites";
@@ -5080,12 +5097,14 @@
     document.querySelectorAll("[data-mob-site]").forEach((el) => {
       el.onclick = async () => {
         const sid = Number(el.getAttribute("data-mob-site"));
-        markOnboarded(true);
+        state.onboarded = true;
+        try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch {}
+        syncUserSettingsToDb({ onboarded: true });
         state.mobileDrawerMode = "detail";
         state.mobileMenuOpen = false;
         state.mobilePreviewOpen = false;
         state.route = "workspace";
-        await withBusy("Загружаю сайт...", () => loadServerState(sid, null));
+        await loadServerState(sid, null);
       };
     });
     document.querySelectorAll("[data-mob-task]").forEach((el) => {
@@ -5114,7 +5133,7 @@
       mobOpenBuilder.onclick = () => {
         state.mobileMenuOpen = false;
         state.onboarded = true;
-        try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch (_err) { /* benign UI/storage fallback */ }
+        try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch {}
         state.builderActive = true;
         state.pickerActive = false;
         state.mobilePreviewOpen = true;
@@ -5135,9 +5154,6 @@
     if (mobApi) mobApi.onclick = () => { state.mobileMenuOpen = false; render(); openApiModal(); };
     const mobOut = document.getElementById("mobLogoutBtn");
     if (mobOut) mobOut.onclick = () => { state.mobileMenuOpen = false; performLogout(); };
-  }
-
-  function bindNavigationAndRailEvents() {
     // Profile menu toggle
     const pBtn = document.getElementById("profileTriggerBtn");
     if (pBtn) {
@@ -5171,7 +5187,8 @@
     const btnDemoSite = document.getElementById("btnOpenDemoSite");
     if (btnDemoSite) {
       btnDemoSite.onclick = async () => {
-        markOnboarded(true);
+        state.onboarded = true;
+        localStorage.setItem(STORAGE_ONBOARDED, "1"); syncUserSettingsToDb({ onboarded: true });
         if (!state.sites.length) {
           await loadServerState();
         }
@@ -5225,18 +5242,37 @@
         await withBusy("Загружаю сайт...", () => loadServerState(sid));
       };
       el.oncontextmenu = (event) => {
-        openContextMenu(event, {
-          id: "siteContextMenu",
-          label: "Удалить сайт и чаты",
-          onSelect: () => removeSite(Number(el.getAttribute("data-select-site"))),
-        });
+        event.preventDefault();
+        document.getElementById("siteContextMenu")?.remove();
+        const menu = document.createElement("div");
+        menu.id = "siteContextMenu";
+        menu.className = "picker-menu";
+        menu.setAttribute("role", "menu");
+        menu.style.left = Math.max(8, Math.min(event.clientX, window.innerWidth - 200)) + "px";
+        menu.style.top = Math.max(8, Math.min(event.clientY, window.innerHeight - 55)) + "px";
+        menu.innerHTML = '<button type="button" class="picker-menu-item" role="menuitem">Удалить сайт и чаты</button>';
+        document.body.appendChild(menu);
+        const close = (e) => {
+          if (!menu.contains(e.target)) {
+            menu.remove();
+            document.removeEventListener("pointerdown", close);
+          }
+        };
+        document.addEventListener("pointerdown", close);
+        menu.querySelector("button").onclick = () => {
+          menu.remove();
+          document.removeEventListener("pointerdown", close);
+          removeSite(Number(el.getAttribute("data-select-site")));
+        };
+        menu.querySelector("button").focus();
       };
     });
     document.querySelectorAll("[data-open-site]").forEach((el) => {
       el.onclick = async (e) => {
         if (e.target.closest("button")) return;
         const sid = Number(el.getAttribute("data-open-site"));
-        markOnboarded(true);
+        state.onboarded = true;
+        localStorage.setItem(STORAGE_ONBOARDED, "1"); syncUserSettingsToDb({ onboarded: true });
         state.route = "workspace";
         await withBusy("Открываю сайт...", () => loadServerState(sid));
       };
@@ -5249,42 +5285,53 @@
         render();
       };
       el.oncontextmenu = (event) => {
+        event.preventDefault();
+        document.getElementById("taskContextMenu")?.remove();
         const taskId = Number(el.getAttribute("data-select-task"));
         const task = state.tasks.find((item) => item.id === taskId);
         if (!task) return;
-        openContextMenu(event, {
-          id: "taskContextMenu",
-          label: "Удалить правку",
-          onSelect: () => {
-            const taskName = task.title || task.source_message || "Без названия";
-            const warning = task.status === "accepted"
-              ? `Запись «${taskName}» и история её попыток будут удалены. Изменения на сайте сохранятся, откат через эту запись станет недоступен.`
-              : `Запись «${taskName}» и история её попыток будут удалены.`;
-            confirmAction({
-              title: "Удалить правку",
-              message: warning,
-              confirmLabel: "Удалить правку",
-              onConfirm: () => withBusy("Удаляю правку...", async () => {
-                await api(`/api/tasks/${taskId}`, { method: "DELETE" });
-                if (state.activeTaskId === taskId) state.activeTaskId = null;
-                delete state.answerDrafts[taskId];
-                await loadServerState(state.activeSiteId);
-                toast(`Правка «${taskName}» удалена`, "success");
-              }),
-            });
-          },
-        });
+        const menu = document.createElement("div");
+        menu.id = "taskContextMenu";
+        menu.className = "picker-menu";
+        menu.setAttribute("role", "menu");
+        menu.style.left = Math.max(8, Math.min(event.clientX, window.innerWidth - 200)) + "px";
+        menu.style.top = Math.max(8, Math.min(event.clientY, window.innerHeight - 55)) + "px";
+        menu.innerHTML = '<button type="button" class="picker-menu-item" role="menuitem">Удалить правку</button>';
+        document.body.appendChild(menu);
+        const close = (e) => {
+          if (!menu.contains(e.target)) {
+            menu.remove();
+            document.removeEventListener("pointerdown", close);
+          }
+        };
+        document.addEventListener("pointerdown", close);
+        menu.querySelector("button").onclick = async () => {
+          menu.remove();
+          document.removeEventListener("pointerdown", close);
+          const taskName = task.title || task.source_message || "Без названия";
+          const warning = task.status === "accepted"
+            ? `Запись «${taskName}» и история её попыток будут удалены. Изменения на сайте сохранятся, откат через эту запись станет недоступен.`
+            : `Запись «${taskName}» и история её попыток будут удалены.`;
+          confirmAction({
+            title: "Удалить правку",
+            message: warning,
+            confirmLabel: "Удалить правку",
+            onConfirm: () => withBusy("Удаляю правку...", async () => {
+              await api(`/api/tasks/${taskId}`, { method: "DELETE" });
+              if (state.activeTaskId === taskId) state.activeTaskId = null;
+              delete state.answerDrafts[taskId];
+              await loadServerState(state.activeSiteId);
+              toast(`Правка «${taskName}» удалена`, "success");
+            }),
+          });
+        };
+        menu.querySelector("button").focus();
       };
     });
 
     const btnNewTask = document.getElementById("btnNewTask");
     if (btnNewTask) {
       btnNewTask.onclick = () => {
-        state.activeTaskId = null;
-        state.showRejectBox = false;
-        state.examplesOpen = false;
-        state.chatError = "";
-        render();
         const inp = document.getElementById("composerInput");
         if (inp) inp.focus();
       };
@@ -5306,9 +5353,6 @@
     const btnSync = document.getElementById("btnSyncRepository");
     if (btnSync) btnSync.onclick = () => openRepositorySync(getActiveSite());
 
-  }
-
-  function bindTaskAndComposerEvents() {
     // Quick examples T1-T8
     const suggestions = document.getElementById("btnSiteSuggestions");
     if (suggestions) suggestions.onclick = () => handleSiteSuggestions(false);
@@ -5356,16 +5400,6 @@
     if (btnComposerMic && compInpForMic && window.NMVoice) {
       window.NMVoice.attach(btnComposerMic, compInpForMic, (val) => { state.composerText = val; });
     }
-    const btnDismissErr = document.getElementById("btnDismissChatError");
-    if (btnDismissErr) {
-      btnDismissErr.onclick = () => {
-        state.chatError = "";
-        render();
-      };
-    }
-
-    bindComposerAttach();
-
     const compForm = document.getElementById("composerForm");
     if (compForm) {
       compForm.onsubmit = (e) => {
@@ -5408,42 +5442,27 @@
         bindCardEditorForm(cardForm, task);
       }
 
-      const qInputs = Array.from(document.querySelectorAll("[data-q-input]"));
-      qInputs.forEach((inp) => {
+      document.querySelectorAll("[data-q-input]").forEach((inp) => {
         const idx = Number(inp.getAttribute("data-q-input"));
         inp.onfocus = () => { state.lastFocusedQuestion = { taskId: task.id, idx }; };
-        inp.oninput = (e) => {
-          state.questionDrafts[task.id + ":" + idx] = e.target.value;
-          state.answerDrafts[task.id] ||= {};
-          state.answerDrafts[task.id][idx] = e.target.value;
-        };
-        inp.onkeydown = (e) => {
-          if (e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault();
-            const nextEmpty = qInputs.find((el) => Number(el.getAttribute("data-q-input")) > idx && !el.value.trim());
-            if (nextEmpty) {
-              nextEmpty.focus();
-            } else {
-              handleSubmitQuestionAnswers(task);
-            }
-          }
-        };
+        inp.oninput = (e) => { state.questionDrafts[task.id + ":" + idx] = e.target.value; state.answerDrafts[task.id] ||= {}; state.answerDrafts[task.id][idx] = e.target.value; };
       });
       document.querySelectorAll("[data-q-mic]").forEach((mBtn) => {
         const idx = Number(mBtn.getAttribute("data-q-mic"));
         const inp = document.querySelector(`[data-q-input="${idx}"]`);
         if (inp && window.NMVoice) {
-          window.NMVoice.attach(mBtn, inp, (val) => {
-            state.questionDrafts[task.id + ":" + idx] = val;
-            state.answerDrafts[task.id] ||= {};
-            state.answerDrafts[task.id][idx] = val;
-          });
+          window.NMVoice.attach(mBtn, inp, (val) => { state.questionDrafts[task.id + ":" + idx] = val; });
         }
       });
-      const btnSubmitAll = document.getElementById("btnSubmitAllAnswers");
-      if (btnSubmitAll) {
-        btnSubmitAll.onclick = () => handleSubmitQuestionAnswers(task);
-      }
+      document.querySelectorAll("[data-q-resolve]").forEach((btn) => {
+        btn.onclick = () => {
+          const idx = Number(btn.getAttribute("data-q-resolve"));
+          const inp = document.querySelector(`[data-q-input="${idx}"]`);
+          const ans = inp ? inp.value.trim() : "";
+          delete state.questionDrafts[task.id + ":" + idx];
+          handleResolveQuestion(task, idx, ans);
+        };
+      });
 
       const lastAtt = task.attempts && task.attempts.length ? task.attempts[task.attempts.length - 1] : null;
       const btnAcc = document.getElementById("btnAcceptAttempt");
@@ -5473,10 +5492,24 @@
       });
     }
 
-  }
-
-  function bindPreviewControlEvents() {
     // Preview controls
+    function setPreviewFullscreen(on) {
+      state.previewFullscreen = Boolean(on);
+      const col = document.getElementById("previewCol");
+      const btn = document.getElementById("btnPreviewFullscreen");
+      if (col) {
+        col.classList.toggle("is-fullscreen", state.previewFullscreen);
+        if (state.previewFullscreen) {
+          col.style.width = "";
+        } else if (!state.builderActive && state.previewColWidth) {
+          col.style.width = Math.min(state.previewColWidth, getPreviewMaxWidth()) + "px";
+        }
+      }
+      if (btn) {
+        btn.textContent = state.previewFullscreen ? "Свернуть" : "На весь экран";
+        btn.title = state.previewFullscreen ? "Выйти из полноэкранного режима (Esc)" : "Открыть предпросмотр на весь экран";
+      }
+    }
     const btnPreviewFs = document.getElementById("btnPreviewFullscreen");
     if (btnPreviewFs) {
       btnPreviewFs.onclick = () => setPreviewFullscreen(!state.previewFullscreen);
@@ -5531,7 +5564,7 @@
         const minW = 380;
         const maxW = getPreviewMaxWidth();
 
-        try { if (handleEl.setPointerCapture) handleEl.setPointerCapture(pointerId); } catch (_err) { /* benign UI/storage fallback */ }
+        try { if (handleEl.setPointerCapture) handleEl.setPointerCapture(pointerId); } catch (_) {}
         const shield = document.createElement("div");
         shield.className = "resize-iframe-shield";
         document.body.appendChild(shield);
@@ -5558,11 +5591,11 @@
           window.removeEventListener("pointermove", onMove);
           window.removeEventListener("pointerup", onUp);
           window.removeEventListener("pointercancel", onUp);
-          try { if (handleEl.releasePointerCapture) handleEl.releasePointerCapture(pointerId); } catch (_err) { /* benign UI/storage fallback */ }
+          try { if (handleEl.releasePointerCapture) handleEl.releasePointerCapture(pointerId); } catch (_) {}
           shield.remove();
           document.body.classList.remove("is-resizing-preview");
           if (state.previewColWidth) {
-            try { localStorage.setItem(STORAGE_PREVIEW_COL_WIDTH, String(state.previewColWidth)); } catch (_err) { /* benign UI/storage fallback */ }
+            try { localStorage.setItem(STORAGE_PREVIEW_COL_WIDTH, String(state.previewColWidth)); } catch (_) {}
           }
         }
 
@@ -5616,9 +5649,6 @@
       if (opposite && opposite !== targetPreviewUrl) preloadPreviewUrl(opposite);
     }
 
-  }
-
-  function bindSettingsPageEvents() {
     // Settings page events
     if ((state.route === "settings" || state.route === "profile") && state.settingsDraft) {
       const d = state.settingsDraft;
@@ -5631,19 +5661,8 @@
         setAvatar.onchange = (e) => {
           const file = e.target.files && e.target.files[0];
           if (!file) return;
-          if (!file.type || !file.type.startsWith("image/")) {
-            toast("Выберите файл изображения", "error");
-            e.target.value = "";
-            return;
-          }
-          if (file.size > 2 * 1024 * 1024) {
-            toast("Размер изображения не должен превышать 2 МБ", "error");
-            e.target.value = "";
-            return;
-          }
           const reader = new FileReader();
           reader.onload = () => { d.avatar = String(reader.result || ""); render({ preserveScroll: true }); };
-          reader.onerror = () => { toast("Не удалось прочитать файл изображения", "error"); };
           reader.readAsDataURL(file);
         };
       }
@@ -5685,7 +5704,7 @@
         render({ preserveScroll: true });
         const first = ["cur", "new", "new2"].find((n) => errors[n]);
         const target = document.getElementById(first ? pwFields[first].input : "btnChangePassword");
-        if (target) { try { target.focus({ preventScroll: true }); } catch (_err) { /* benign UI/storage fallback */ } }
+        if (target) { try { target.focus({ preventScroll: true }); } catch {} }
       };
 
       const btnPass = document.getElementById("btnChangePassword");
@@ -5804,14 +5823,6 @@
     }
   });
 
-
-  function bindAppEvents() {
-    bindMobileDrawerEvents();
-    bindNavigationAndRailEvents();
-    bindTaskAndComposerEvents();
-    bindPreviewControlEvents();
-    bindSettingsPageEvents();
-  }
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       const modalRoot = document.getElementById("modalRoot");
@@ -5823,7 +5834,19 @@
     }
     if (e.key === "Escape" && state.previewFullscreen) {
       e.preventDefault();
-      setPreviewFullscreen(false);
+      state.previewFullscreen = false;
+      const col = document.getElementById("previewCol");
+      const btn = document.getElementById("btnPreviewFullscreen");
+      if (col) {
+        col.classList.remove("is-fullscreen");
+        if (!state.builderActive && state.previewColWidth) {
+          col.style.width = Math.min(state.previewColWidth, getPreviewMaxWidth()) + "px";
+        }
+      }
+      if (btn) {
+        btn.textContent = "На весь экран";
+        btn.title = "Открыть предпросмотр на весь экран";
+      }
     }
   });
 

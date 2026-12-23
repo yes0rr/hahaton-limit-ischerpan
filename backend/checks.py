@@ -1,17 +1,17 @@
 import re
-from typing import Any
+from typing import Any, Dict, List
 
 from .sandbox import PRIMARY_SITE_SLUG, get_site_allowed_files
 
 
-def evaluate_handover_gate(task: dict[str, Any]) -> dict[str, Any]:
+def evaluate_handover_gate(task: Dict[str, Any]) -> Dict[str, Any]:
     """
     Реализует handover_rule из task_template.json:
     Передать агенту можно, только если заполнены все обязательные поля,
     acceptance_checks содержит хотя бы один непустой критерий,
     unresolved_critical_questions пуст и человек явно подтвердил карточку.
     """
-    reasons: list[str] = []
+    reasons: List[str] = []
 
     if task.get("out_of_scope_warning"):
         reasons.append(str(task["out_of_scope_warning"]))
@@ -30,26 +30,18 @@ def evaluate_handover_gate(task: dict[str, Any]) -> dict[str, Any]:
         if not str(task.get(key, "")).strip():
             reasons.append(f"Не заполнено обязательное поле: «{label}».")
 
-    checks = [
-        c.strip() for c in (task.get("acceptance_checks") or []) if str(c).strip()
-    ]
+    checks = [c.strip() for c in (task.get("acceptance_checks") or []) if str(c).strip()]
     if not checks:
         reasons.append("Добавьте хотя бы один критерий приёмки.")
 
-    unresolved = [
-        q.strip()
-        for q in (task.get("unresolved_critical_questions") or [])
-        if str(q).strip()
-    ]
+    unresolved = [q.strip() for q in (task.get("unresolved_critical_questions") or []) if str(q).strip()]
     if unresolved:
         reasons.append(
             f"Остались нерешённые критические вопросы ({len(unresolved)} шт.) — уточните у заказчика и закройте их."
         )
 
     if not task.get("human_confirmed"):
-        reasons.append(
-            "Нет явного подтверждения человека (поставьте галочку «Подтверждаю задачу»)."
-        )
+        reasons.append("Нет явного подтверждения человека (поставьте галочку «Подтверждаю задачу»).")
 
     return {
         "can_handover": len(reasons) == 0,
@@ -58,31 +50,20 @@ def evaluate_handover_gate(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_auto_checks(
-    task: dict[str, Any],
-    base_files: dict[str, str],
-    proposed_files: dict[str, str],
-    changed_files: list[str],
-    out_of_scope_files: list[str],
-) -> list[dict[str, Any]]:
+    task: Dict[str, Any],
+    base_files: Dict[str, str],
+    proposed_files: Dict[str, str],
+    changed_files: List[str],
+    out_of_scope_files: List[str],
+) -> List[Dict[str, Any]]:
     """
     Автоматические проверки критериев приёмки (отображаются отдельно от ручных отметок человека).
     """
-    results: list[dict[str, Any]] = []
-
-    # 0. Наличие реальных изменений
-    if not changed_files:
-        results.append(
-            {
-                "id": "has_changes",
-                "title": "Наличие изменений в файлах сайта",
-                "status": "fail",
-                "detail": "Агент не изменил ни одного файла сайта.",
-            }
-        )
+    results: List[Dict[str, Any]] = []
 
     # 1. Песочница
     allowed_set = set(get_site_allowed_files(task.get("site_slug", PRIMARY_SITE_SLUG)))
-    all_allowed = all(f in allowed_set for f in proposed_files)
+    all_allowed = all(f in allowed_set for f in proposed_files.keys())
     results.append(
         {
             "id": "sandbox_only",
@@ -156,11 +137,7 @@ def run_auto_checks(
     all_new_text = "\n".join(proposed_files.values())
     found_targets = []
     for q in quoted:
-        if (
-            f"«{q}» на" in combined_req
-            or f'"{q}" на' in combined_req
-            or f"опечатка: «{q}»" in task.get("source_message", "")
-        ):
+        if f"«{q}» на" in combined_req or f"\"{q}\" на" in combined_req or f"опечатка: «{q}»" in task.get("source_message", ""):
             continue
         if q in all_new_text:
             found_targets.append(q)
@@ -179,11 +156,7 @@ def run_auto_checks(
     for f in changed_files:
         if f.endswith(".html"):
             txt = proposed_files.get(f, "")
-            if (
-                "<html" not in txt.lower()
-                or "</html>" not in txt.lower()
-                or "<body" not in txt.lower()
-            ):
+            if "<html" not in txt.lower() or "</html>" not in txt.lower() or "<body" not in txt.lower():
                 broken_html.append(f)
     if any(f.endswith(".html") for f in changed_files):
         results.append(

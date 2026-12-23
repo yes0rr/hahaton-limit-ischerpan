@@ -1,16 +1,13 @@
 """Transparent reverse proxy for the hosted panel (no roles; DB accounts in server.py)."""
 
-import base64
 import http.client
+import base64
 import json
-import logging
 import os
 import re
-from http.cookies import CookieError, SimpleCookie
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urljoin, urlsplit
-
-logger = logging.getLogger(__name__)
 
 
 MAX_BODY = 12 * 1024 * 1024
@@ -47,16 +44,7 @@ class Gateway(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
-    def write_response(
-        self,
-        status,
-        content,
-        mime,
-        *,
-        extra_headers=None,
-        set_cookies=None,
-        preview=False,
-    ):
+    def write_response(self, status, content, mime, *, extra_headers=None, set_cookies=None, preview=False):
         self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(content)))
@@ -98,11 +86,7 @@ class Gateway(BaseHTTPRequestHandler):
 
     def proxy(self, preview: bool, backend_port: int, mode_cookie=None):
         try:
-            body = (
-                self.read_body(MAX_BODY)
-                if self.command in {"POST", "PUT", "PATCH", "DELETE"}
-                else None
-            )
+            body = self.read_body(MAX_BODY) if self.command in {"POST", "PUT", "PATCH", "DELETE"} else None
         except ValueError:
             self.json_response(413, {"error": "Слишком большой запрос"})
             return
@@ -138,9 +122,7 @@ class Gateway(BaseHTTPRequestHandler):
             connection.close()
 
         if preview and status == 200 and mime.startswith("text/html"):
-            content = self.inline_preview_assets(
-                content, req_headers.get("Cookie"), backend_port
-            )
+            content = self.inline_preview_assets(content, req_headers.get("Cookie"), backend_port)
 
         if mode_cookie and 200 <= status < 300:
             set_cookies.append(mode_cookie)
@@ -154,9 +136,7 @@ class Gateway(BaseHTTPRequestHandler):
             preview=preview,
         )
 
-    def inline_preview_assets(
-        self, content: bytes, cookie_header=None, backend_port=None
-    ) -> bytes:
+    def inline_preview_assets(self, content: bytes, cookie_header=None, backend_port=None) -> bytes:
         # A sandboxed page has an opaque origin, so its asset requests do not carry
         # the session cookie. Embed local assets from the same workspace.
         try:
@@ -177,27 +157,17 @@ class Gateway(BaseHTTPRequestHandler):
             if reference.startswith("/") and not reference.startswith("//"):
                 reference = prefix + reference.lstrip("/")
             parsed = urlsplit(urljoin(relative_to, reference))
-            if (
-                parsed.scheme != "http"
-                or parsed.netloc != "local"
-                or not parsed.path.startswith(prefix)
-                or count >= 50
-            ):
+            if (parsed.scheme != "http" or parsed.netloc != "local" or not parsed.path.startswith(prefix)
+                    or count >= 50):
                 return None
             count += 1
-            connection = http.client.HTTPConnection(
-                "127.0.0.1", backend_port or self.server.backend_port, timeout=10
-            )
+            connection = http.client.HTTPConnection("127.0.0.1", backend_port or self.server.backend_port, timeout=10)
             try:
                 connection.request("GET", parsed.path, headers=asset_headers)
                 response = connection.getresponse()
                 data = response.read(2 * 1024 * 1024 + 1)
                 if response.status == 200 and len(data) <= 2 * 1024 * 1024:
-                    return (
-                        data,
-                        (response.getheader("Content-Type") or "").split(";")[0],
-                        "http://local" + parsed.path,
-                    )
+                    return data, (response.getheader("Content-Type") or "").split(";")[0], "http://local" + parsed.path
             except (OSError, http.client.HTTPException):
                 pass
             finally:
@@ -208,18 +178,9 @@ class Gateway(BaseHTTPRequestHandler):
             if not result:
                 return m.group(0)
             data, mime, _ = result
-            if not (
-                mime.startswith(("image/", "font/"))
-                or mime in {"application/font-woff", "application/vnd.ms-fontobject"}
-            ):
+            if not (mime.startswith("image/") or mime.startswith("font/") or mime in {"application/font-woff", "application/vnd.ms-fontobject"}):
                 return m.group(0)
-            return (
-                'url("data:'
-                + mime
-                + ";base64,"
-                + base64.b64encode(data).decode("ascii")
-                + '")'
-            )
+            return 'url("data:' + mime + ';base64,' + base64.b64encode(data).decode("ascii") + '")'
 
         def stylesheet(m):
             result = asset(m.group(2), base)
@@ -229,90 +190,40 @@ class Gateway(BaseHTTPRequestHandler):
                 source = result[0].decode("utf-8")
             except UnicodeDecodeError:
                 return m.group(0)
-            source = re.sub(
-                r"url\(\s*([\"']?)([^\"')]+)\1\s*\)",
-                lambda x: css_url(x, result[2]),
-                source,
-                flags=re.IGNORECASE,
-            )
-            return (
-                "<style>"
-                + re.sub(r"</style", r"<\\/style", source, flags=re.IGNORECASE)
-                + "</style>"
-            )
+            source = re.sub(r"url\(\s*([\"']?)([^\"')]+)\1\s*\)", lambda x: css_url(x, result[2]), source, flags=re.I)
+            return "<style>" + re.sub(r"</style", r"<\\/style", source, flags=re.I) + "</style>"
 
         def script(m):
             result = asset(m.group(2), base)
-            if not result or result[1] not in {
-                "application/javascript",
-                "text/javascript",
-            }:
+            if not result or result[1] not in {"application/javascript", "text/javascript"}:
                 return m.group(0)
             try:
                 source = result[0].decode("utf-8")
             except UnicodeDecodeError:
                 return m.group(0)
-            module = re.search(
-                r'\btype\s*=\s*["\']module["\']', m.group(0), re.IGNORECASE
-            )
+            module = re.search(r'\btype\s*=\s*["\']module["\']', m.group(0), re.I)
             opening = '<script type="module">' if module else "<script>"
-            return (
-                opening
-                + re.sub(r"</script", r"<\\/script", source, flags=re.IGNORECASE)
-                + "</script>"
-            )
+            return opening + re.sub(r"</script", r"<\\/script", source, flags=re.I) + "</script>"
 
         def image(m):
             result = asset(m.group(3), base)
             if not result or not result[1].startswith("image/"):
                 return m.group(0)
-            return (
-                m.group(1)
-                + m.group(2)
-                + "data:"
-                + result[1]
-                + ";base64,"
-                + base64.b64encode(result[0]).decode("ascii")
-                + m.group(2)
-            )
+            return m.group(1) + m.group(2) + "data:" + result[1] + ";base64," + base64.b64encode(result[0]).decode("ascii") + m.group(2)
 
-        page = re.sub(
-            r'<link\b(?=[^>]*\brel=["\']stylesheet["\'])[^>]*\bhref=(["\'])([^"\']+)\1[^>]*>',
-            stylesheet,
-            page,
-            flags=re.IGNORECASE,
-        )
-        page = re.sub(
-            r'<script\b[^>]*\bsrc=(["\'])([^"\']+)\1[^>]*>\s*</script>',
-            script,
-            page,
-            flags=re.IGNORECASE,
-        )
-        page = re.sub(
-            r'(<img\b[^>]*\bsrc=)(["\'])([^"\']+)\2', image, page, flags=re.IGNORECASE
-        )
-        page = re.sub(
-            r'(<a\b[^>]*\bhref=["\'])/(?!/)([^"\']+)',
-            lambda m: m.group(1) + prefix + m.group(2),
-            page,
-            flags=re.IGNORECASE,
-        )
+        page = re.sub(r'<link\b(?=[^>]*\brel=["\']stylesheet["\'])[^>]*\bhref=(["\'])([^"\']+)\1[^>]*>', stylesheet, page, flags=re.I)
+        page = re.sub(r'<script\b[^>]*\bsrc=(["\'])([^"\']+)\1[^>]*>\s*</script>', script, page, flags=re.I)
+        page = re.sub(r'(<img\b[^>]*\bsrc=)(["\'])([^"\']+)\2', image, page, flags=re.I)
+        page = re.sub(r'(<a\b[^>]*\bhref=["\'])/(?!/)([^"\']+)', lambda m: m.group(1) + prefix + m.group(2), page, flags=re.I)
         return page.encode("utf-8")
 
     def dispatch(self):
-        require_https = os.environ.get(
-            "PANEL_REQUIRE_HTTPS", "1"
-        ).strip().lower() not in ("0", "false", "no")
+        require_https = os.environ.get("PANEL_REQUIRE_HTTPS", "1").strip().lower() not in ("0", "false", "no")
         if require_https and self.headers.get("X-Forwarded-Proto") != "https":
             self.json_response(403, {"error": "Откройте сайт через HTTPS"})
             return
         parsed = urlsplit(self.path)
-        if (
-            parsed.scheme
-            or parsed.netloc
-            or not parsed.path.startswith("/")
-            or self.path.startswith("//")
-        ):
+        if parsed.scheme or parsed.netloc or not parsed.path.startswith("/") or self.path.startswith("//"):
             self.json_response(400, {"error": "Неверный адрес"})
             return
         path = parsed.path
@@ -324,32 +235,23 @@ class Gateway(BaseHTTPRequestHandler):
         cookie = SimpleCookie()
         try:
             cookie.load(self.headers.get("Cookie", ""))
-        except (CookieError, ValueError, TypeError):
+        except Exception:
             cookie = SimpleCookie()
         demo = cookie.get("nm_demo_mode")
         use_demo = demo is not None and demo.value == "1"
         marker = None
-        is_https = (
-            self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
-            == "https"
-        )
+        is_https = self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https"
         secure_attr = "; Secure" if is_https else ""
         if path == "/api/demo-login" and self.command == "POST":
             use_demo = True
             marker = f"nm_demo_mode=1; Path=/; Max-Age=604800{secure_attr}; HttpOnly; SameSite=Lax"
         elif path in {"/api/login", "/api/register"} and self.command == "POST":
             use_demo = False
-            marker = (
-                f"nm_demo_mode=; Path=/; Max-Age=0{secure_attr}; HttpOnly; SameSite=Lax"
-            )
+            marker = f"nm_demo_mode=; Path=/; Max-Age=0{secure_attr}; HttpOnly; SameSite=Lax"
         elif path == "/api/logout" and self.command == "POST":
-            marker = (
-                f"nm_demo_mode=; Path=/; Max-Age=0{secure_attr}; HttpOnly; SameSite=Lax"
-            )
+            marker = f"nm_demo_mode=; Path=/; Max-Age=0{secure_attr}; HttpOnly; SameSite=Lax"
         port = self.server.demo_port if use_demo else self.server.backend_port
-        self.proxy(
-            preview=path.startswith("/site/"), backend_port=port, mode_cookie=marker
-        )
+        self.proxy(preview=path.startswith("/site/"), backend_port=port, mode_cookie=marker)
 
     do_GET = dispatch
     do_HEAD = dispatch
@@ -361,23 +263,12 @@ class Gateway(BaseHTTPRequestHandler):
 
 
 def main():
-    backend_port = int(
-        os.environ.get("PANEL_BACKEND_PORT")
-        or os.environ.get("PANEL_TEAM_PORT")
-        or 8001
-    )
-    gateway_port = int(os.environ.get("PANEL_GATEWAY_PORT", "18081"))
+    backend_port = int(os.environ.get("PANEL_BACKEND_PORT") or os.environ.get("PANEL_TEAM_PORT") or 8001)
+    gateway_port = int(os.environ.get("PANEL_GATEWAY_PORT", 18081))
     server = ThreadingHTTPServer(("127.0.0.1", gateway_port), Gateway)
     server.backend_port = backend_port
-    server.demo_port = int(os.environ.get("PANEL_DEMO_PORT", "8002"))
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s"
-    )
-    logger.info(
-        "Panel proxy is listening at %s -> 127.0.0.1:%s",
-        server.server_address,
-        backend_port,
-    )
+    server.demo_port = int(os.environ.get("PANEL_DEMO_PORT", 8002))
+    print(f"Panel proxy is listening at {server.server_address} -> 127.0.0.1:{backend_port}", flush=True)
     server.serve_forever()
 
 

@@ -8,14 +8,11 @@ from __future__ import annotations
 
 import importlib.util
 import io
-import logging
-
-logger = logging.getLogger(__name__)
 import os
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, Optional
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
@@ -48,13 +45,13 @@ class VoiceTooLargeError(VoiceError):
 _MODEL_LOCK = threading.Lock()
 _TRANSCRIBE_LOCK = threading.Lock()
 _MODEL_INSTANCE: Any = None
-_MODEL_KEY: tuple | None = None
+_MODEL_KEY: Optional[tuple] = None
 _MODEL_LOADING = False
-_MODEL_ERROR: str | None = None
+_MODEL_ERROR: Optional[str] = None
 _PRELOAD_STARTED = False
 
 
-def load_voice_config() -> dict[str, Any]:
+def load_voice_config() -> Dict[str, Any]:
     """Читает настройки голосового распознавания из окружения и .env."""
     env_path = ROOT_DIR / ".env"
     raw = {
@@ -85,22 +82,14 @@ def load_voice_config() -> dict[str, Any]:
     if device not in ALLOWED_DEVICES:
         device = "cpu"
 
-    compute_type = (
-        (raw["VOICE_COMPUTE_TYPE"] or ("int8" if device == "cpu" else "float16"))
-        .strip()
-        .lower()
-    )
+    compute_type = (raw["VOICE_COMPUTE_TYPE"] or ("int8" if device == "cpu" else "float16")).strip().lower()
 
     preload_str = (raw["VOICE_PRELOAD"] or "1").strip().lower()
     preload = preload_str not in ("0", "false", "no", "off")
 
     default_threads = os.cpu_count() or 4
     try:
-        cpu_threads = (
-            int(raw["VOICE_CPU_THREADS"])
-            if raw["VOICE_CPU_THREADS"]
-            else default_threads
-        )
+        cpu_threads = int(raw["VOICE_CPU_THREADS"]) if raw["VOICE_CPU_THREADS"] else default_threads
         if cpu_threads < 1:
             cpu_threads = default_threads
     except ValueError:
@@ -124,7 +113,7 @@ def is_library_installed() -> bool:
     )
 
 
-def get_voice_status() -> dict[str, Any]:
+def get_voice_status() -> Dict[str, Any]:
     """Возвращает статус серверного распознавания для GET /api/voice/status."""
     cfg = load_voice_config()
     installed = is_library_installed()
@@ -138,15 +127,11 @@ def get_voice_status() -> dict[str, Any]:
         "preload": cfg["preload"],
         "max_bytes": MAX_AUDIO_BYTES,
         "max_duration_sec": 60,
-        "error": None
-        if installed
-        else INSTALL_HINT
-        if _MODEL_ERROR is None
-        else _MODEL_ERROR,
+        "error": None if installed else INSTALL_HINT if _MODEL_ERROR is None else _MODEL_ERROR,
     }
 
 
-def _get_or_load_model() -> tuple[Any, dict[str, Any]]:
+def _get_or_load_model() -> tuple[Any, Dict[str, Any]]:
     """Лениво загружает и кеширует модель faster-whisper (потокобезопасно)."""
     global _MODEL_INSTANCE, _MODEL_KEY, _MODEL_LOADING, _MODEL_ERROR
 
@@ -156,11 +141,11 @@ def _get_or_load_model() -> tuple[Any, dict[str, Any]]:
     cfg = load_voice_config()
     key = (cfg["model"], cfg["device"], cfg["compute_type"], cfg["cpu_threads"])
 
-    if _MODEL_INSTANCE is not None and key == _MODEL_KEY:
+    if _MODEL_INSTANCE is not None and _MODEL_KEY == key:
         return _MODEL_INSTANCE, cfg
 
     with _MODEL_LOCK:
-        if _MODEL_INSTANCE is not None and key == _MODEL_KEY:
+        if _MODEL_INSTANCE is not None and _MODEL_KEY == key:
             return _MODEL_INSTANCE, cfg
 
         _MODEL_LOADING = True
@@ -178,9 +163,7 @@ def _get_or_load_model() -> tuple[Any, dict[str, Any]]:
             _MODEL_KEY = key
             return _MODEL_INSTANCE, cfg
         except Exception as exc:
-            _MODEL_ERROR = (
-                f"Не удалось загрузить модель Whisper ({cfg['model']}): {exc}"
-            )
+            _MODEL_ERROR = f"Не удалось загрузить модель Whisper ({cfg['model']}): {exc}"
             raise VoiceUnavailableError(_MODEL_ERROR) from exc
         finally:
             _MODEL_LOADING = False
@@ -206,7 +189,7 @@ def preload_model_async() -> None:
                 flush=True,
             )
         except Exception as exc:
-            logger.warning("[voice] Прогрев Whisper пропущен: %s", exc)
+            print(f"[voice] Прогрев Whisper пропущен: {exc}", flush=True)
 
     threading.Thread(target=_worker, name="whisper-preload", daemon=True).start()
 
@@ -258,7 +241,7 @@ def transcribe_audio(
     raw_bytes: bytes,
     content_type: str = "",
     language: str = "ru",
-) -> dict[str, Any]:
+) -> Dict[str, Any]:
     """Распознаёт переданное аудио и возвращает словарь с текстом и метриками."""
     if not raw_bytes:
         raise VoiceBadAudioError("Пустой аудиофайл.")

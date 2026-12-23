@@ -3,15 +3,13 @@
 import base64
 import ipaddress
 import json
-import logging
-
-logger = logging.getLogger(__name__)
 import os
 import re
 import shutil
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -20,53 +18,23 @@ from urllib.parse import urlsplit
 
 from .sandbox import SITE_PROJECTS_DIR
 
-_HOST_RE = re.compile(
-    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
-)
+_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 _PATH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
 _BRANCH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,99}$")
 _UNCOMPILED_SCRIPT_RE = re.compile(
     r'<script\b[^>]*\bsrc\s*=\s*["\'][^"\']*\.(?:tsx|jsx|ts|vue)(?:\?[^"\']*)?["\']',
-    re.IGNORECASE,
+    re.I,
 )
 _PREFERRED_STATIC_DIRS = (
-    "dist",
-    "build",
-    "out",
-    "public",
-    "docs",
-    "site",
-    "web",
-    "frontend",
-    "www",
-    "static",
+    "dist", "build", "out", "public", "docs", "site", "web", "frontend", "www", "static",
 )
-_SKIP_SCAN_DIRS = {
-    ".git",
-    "node_modules",
-    ".venv",
-    "venv",
-    "__pycache__",
-    ".next",
-    ".nuxt",
-    ".cache",
-}
+_SKIP_SCAN_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".next", ".nuxt", ".cache"}
 _MAX_REPO_BYTES = 100 * 1024 * 1024
 _MAX_DOWNLOAD_BYTES = 120 * 1024 * 1024
 _MIN_FREE_DISK_BYTES = 250 * 1024 * 1024
 _FORBIDDEN_HOST_SUFFIXES = (
-    ".localhost",
-    ".local",
-    ".internal",
-    ".invalid",
-    ".lan",
-    ".home",
-    ".nip.io",
-    ".sslip.io",
-    ".xip.io",
-    ".localtest.me",
-    ".lvh.me",
-    ".vcap.me",
+    ".localhost", ".local", ".internal", ".invalid", ".lan", ".home",
+    ".nip.io", ".sslip.io", ".xip.io", ".localtest.me", ".lvh.me", ".vcap.me",
 )
 _NETWORK_GIT_COMMANDS = {"clone", "fetch", "ls-remote", "push"}
 
@@ -75,9 +43,7 @@ _locks_guard = threading.Lock()
 
 
 class RepositoryError(RuntimeError):
-    def __init__(
-        self, message, status=400, *, code="", reason="", hint="", detected_paths=None
-    ):
+    def __init__(self, message, status=400, *, code="", reason="", hint="", detected_paths=None):
         super().__init__(message)
         self.status = status
         self.code = code
@@ -104,18 +70,14 @@ def remove_import(path):
     if target.parent != root or not target.name.startswith(".import-"):
         raise RepositoryError("Некорректная временная папка импорта.", 500)
     if target.exists():
-
         def unlock_and_retry(function, name, _):
             os.chmod(name, stat.S_IWRITE)
             function(name)
-
         shutil.rmtree(target, onerror=unlock_and_retry)
 
 
 def write_metadata(path, info):
-    fd, filename = tempfile.mkstemp(
-        prefix=".repository-", suffix=".tmp", dir=path.parent
-    )
+    fd, filename = tempfile.mkstemp(prefix=".repository-", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as file:
             json.dump(info, file, ensure_ascii=False)
@@ -247,11 +209,7 @@ def _clean_repo_segments(segments):
         )
     cleaned = []
     for index, seg in enumerate(segments):
-        part = (
-            seg[:-4]
-            if index == len(segments) - 1 and seg.lower().endswith(".git")
-            else seg
-        )
+        part = seg[:-4] if index == len(segments) - 1 and seg.lower().endswith(".git") else seg
         if not part or part in {".", ".."} or not _PATH_SEGMENT_RE.fullmatch(part):
             raise RepositoryError(
                 "Некорректный адрес репозитория.",
@@ -273,14 +231,7 @@ def parse_repository_input(value, branch="", site_path=""):
             hint="Откройте репозиторий в браузере и скопируйте HTTPS-ссылку вида https://github.com/owner/repository.",
         )
     parsed = urlsplit(raw)
-    if (
-        parsed.scheme.lower() != "https"
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
-        or parsed.port is not None
-    ):
+    if parsed.scheme.lower() != "https" or parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment or parsed.port is not None:
         raise RepositoryError(
             "Укажите HTTPS-ссылку на публичный Git-репозиторий без токена, порта и параметров.",
             code="invalid_url",
@@ -305,17 +256,13 @@ def parse_repository_input(value, branch="", site_path=""):
         marker_idx = None
         if segments[2] in {"tree", "blob", "content"}:
             marker_idx = 2
-        elif (
-            len(segments) >= 5
-            and segments[2] == "-"
-            and segments[3] in {"tree", "blob"}
-        ):
+        elif len(segments) >= 5 and segments[2] == "-" and segments[3] in {"tree", "blob"}:
             marker_idx = 3
         if marker_idx is not None and len(segments) > marker_idx + 1:
             marker = segments[marker_idx]
             repo_segments = segments[:2]
             url_branch = segments[marker_idx + 1]
-            tail = segments[marker_idx + 2 :]
+            tail = segments[marker_idx + 2:]
             if marker == "blob" and tail:
                 tail = tail[:-1]
             if not detected_branch and url_branch:
@@ -365,15 +312,8 @@ def normalize_url(value):
 
 def validate_branch(value):
     branch = str(value or "").strip()
-    if (
-        not branch
-        or not _BRANCH.fullmatch(branch)
-        or ".." in branch
-        or "//" in branch
-        or "@{" in branch
-        or branch.endswith(("/", ".", ".lock"))
-        or "/." in branch
-    ):
+    if (not branch or not _BRANCH.fullmatch(branch) or ".." in branch or "//" in branch
+            or "@{" in branch or branch.endswith(("/", ".", ".lock")) or "/." in branch):
         raise RepositoryError(
             "Укажите корректное название ветки.",
             code="invalid_branch",
@@ -387,9 +327,7 @@ def validate_site_path(value):
     if raw in ("", "."):
         return ""
     parts = raw.split("/")
-    if any(
-        part in ("", ".", "..") or part.startswith(".") or ":" in part for part in parts
-    ):
+    if any(part in ("", ".", "..") or part.startswith(".") or ":" in part for part in parts):
         raise RepositoryError(
             "Путь к сайту должен находиться внутри репозитория.",
             code="invalid_site_path",
@@ -399,11 +337,7 @@ def validate_site_path(value):
 
 
 def _environment(url, token):
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.upper().startswith("GIT_")
-    }
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
     env.update(
         GIT_CONFIG_NOSYSTEM="1",
         GIT_CONFIG_GLOBAL=os.devnull,
@@ -421,11 +355,7 @@ def _environment(url, token):
     if os.name == "nt":
         configs.append(("http.sslbackend", "schannel"))
     if token:
-        if (
-            not isinstance(token, str)
-            or len(token) > 1024
-            or any(ch in token for ch in "\r\n\x00")
-        ):
+        if not isinstance(token, str) or len(token) > 1024 or any(ch in token for ch in "\r\n\x00"):
             raise RepositoryError(
                 "Проверьте токен доступа.",
                 code="invalid_token",
@@ -451,14 +381,10 @@ def _safe_log_git_error(subcommand, stderr_text, token=""):
     cleaned = str(stderr_text or "").strip()
     if token:
         cleaned = cleaned.replace(token, "***")
-    cleaned = re.sub(
-        r"Basic\s+[A-Za-z0-9+/=]+", "Basic ***", cleaned, flags=re.IGNORECASE
-    )
-    first_lines = " | ".join(
-        line.strip() for line in cleaned.splitlines()[:4] if line.strip()
-    )
+    cleaned = re.sub(r"Basic\s+[A-Za-z0-9+/=]+", "Basic ***", cleaned, flags=re.I)
+    first_lines = " | ".join(line.strip() for line in cleaned.splitlines()[:4] if line.strip())
     if first_lines:
-        logger.warning("[repository.git] %s failed: %s", subcommand, first_lines[:400])
+        print(f"[repository.git] {subcommand} failed: {first_lines[:400]}", file=sys.stderr, flush=True)
 
 
 def _classify_git_error(raw_output, *, token_used=False, requested_branch=""):
@@ -470,11 +396,7 @@ def _classify_git_error(raw_output, *, token_used=False, requested_branch=""):
             code="non_fast_forward",
             hint="Нажмите «Обновить из Git», чтобы подтянуть изменения команды, затем повторите выгрузку.",
         )
-    if (
-        ("remote branch" in failure and "not found" in failure)
-        or "couldn't find remote ref" in failure
-        or "did not match any" in failure
-    ):
+    if ("remote branch" in failure and "not found" in failure) or "couldn't find remote ref" in failure or "did not match any" in failure:
         br_label = f" «{requested_branch}»" if requested_branch else ""
         return RepositoryError(
             f"Ветка{br_label} не найдена в репозитории.",
@@ -483,35 +405,25 @@ def _classify_git_error(raw_output, *, token_used=False, requested_branch=""):
             reason=f"В удалённом репозитории нет ветки{br_label}.",
             hint="Оставьте поле «Ветка» пустым (подключится основная ветка автоматически) или проверьте точное имя ветки (например, main или master).",
         )
-    if any(
-        m in failure
-        for m in (
-            "appears to have cloned an empty repository",
-            "does not have any commits yet",
-            "not a valid object name head",
-        )
-    ):
+    if any(m in failure for m in ("appears to have cloned an empty repository", "does not have any commits yet", "not a valid object name head")):
         return RepositoryError(
             "Репозиторий пустой — в нём ещё нет ни одного коммита.",
             400,
             code="empty_repository",
             hint="Добавьте в репозиторий хотя бы index.html и сделайте первый коммит, затем повторите подключение.",
         )
-    if any(
-        m in failure
-        for m in (
-            "authentication failed",
-            "http basic: access denied",
-            "error: 403",
-            "http 403",
-            "returned error: 403",
-            "returned error: 401",
-            "could not read username",
-            "terminal prompts disabled",
-            "repository not found",
-            "not found",
-        )
-    ):
+    if any(m in failure for m in (
+        "authentication failed",
+        "http basic: access denied",
+        "error: 403",
+        "http 403",
+        "returned error: 403",
+        "returned error: 401",
+        "could not read username",
+        "terminal prompts disabled",
+        "repository not found",
+        "not found",
+    )):
         if token_used:
             return RepositoryError(
                 "Репозиторий отклонил доступ по указанному токену или не найден.",
@@ -527,17 +439,7 @@ def _classify_git_error(raw_output, *, token_used=False, requested_branch=""):
             reason="По указанному адресу репозиторий недоступен без авторизации.",
             hint="Проверьте ссылку на опечатки. Если репозиторий приватный — вставьте Personal Access Token в поле «Токен», либо сделайте репозиторий публичным.",
         )
-    if any(
-        m in failure
-        for m in (
-            "ssl certificate",
-            "certificate verify failed",
-            "unable to get local issuer",
-            "schannel",
-            "tls",
-            "gnutls",
-        )
-    ):
+    if any(m in failure for m in ("ssl certificate", "certificate verify failed", "unable to get local issuer", "schannel", "tls", "gnutls")):
         return RepositoryError(
             "Ошибка проверки SSL-сертификата при подключении к Git-серверу.",
             502,
@@ -553,19 +455,16 @@ def _classify_git_error(raw_output, *, token_used=False, requested_branch=""):
             reason="Репозиторий перенаправляет на другой адрес (возможно, изменилось имя владельца или репозитория), а редиректы отключены для безопасности.",
             hint="Откройте репозиторий в браузере, скопируйте актуальную HTTPS-ссылку из адресной строки и вставьте её заново.",
         )
-    if any(
-        m in failure
-        for m in (
-            "could not resolve host",
-            "failed to connect",
-            "connection timed out",
-            "operation timed out",
-            "network is unreachable",
-            "connection reset",
-            "unable to access",
-            "couldn't connect to server",
-        )
-    ):
+    if any(m in failure for m in (
+        "could not resolve host",
+        "failed to connect",
+        "connection timed out",
+        "operation timed out",
+        "network is unreachable",
+        "connection reset",
+        "unable to access",
+        "couldn't connect to server",
+    )):
         return RepositoryError(
             "Сервер не смог подключиться к Git-хостингу по сети.",
             502,
@@ -587,7 +486,7 @@ def _extract_requested_branch(args):
         if arg == "--branch" and idx + 1 < len(args):
             return args[idx + 1]
         if isinstance(arg, str) and arg.startswith("refs/heads/"):
-            return arg[len("refs/heads/") :]
+            return arg[len("refs/heads/"):]
         if isinstance(arg, str) and ":refs/heads/" in arg:
             return arg.split(":refs/heads/", 1)[1]
     return ""
@@ -627,11 +526,7 @@ def _run_git_monitored(args, cwd, env, timeout, monitor_dir, max_bytes):
     timed_out = False
     try:
         while proc.poll() is None:
-            if (
-                monitor_dir is not None
-                and max_bytes is not None
-                and _dir_size_bytes(monitor_dir) > max_bytes
-            ):
+            if monitor_dir is not None and max_bytes is not None and _dir_size_bytes(monitor_dir) > max_bytes:
                 size_exceeded = True
                 proc.kill()
                 break
@@ -695,7 +590,6 @@ def git(args, cwd, url, token="", timeout=90):
                 encoding="utf-8",
                 errors="replace",
                 timeout=timeout,
-                check=False,
             )
     except subprocess.TimeoutExpired as error:
         raise RepositoryError(
@@ -714,9 +608,7 @@ def git(args, cwd, url, token="", timeout=90):
             hint="Убедитесь, что Git установлен на сервере и доступен в переменной PATH.",
         ) from error
     if result.returncode:
-        _safe_log_git_error(
-            subcmd or "git", result.stderr or result.stdout, token=token
-        )
+        _safe_log_git_error(subcmd or "git", result.stderr or result.stdout, token=token)
         raise _classify_git_error(
             (result.stdout or "") + "\n" + (result.stderr or ""),
             token_used=bool(token),
@@ -732,7 +624,9 @@ def _is_uncompiled_source_html(index_file, repo):
         return False
     if _UNCOMPILED_SCRIPT_RE.search(content):
         return True
-    return bool("/@vite/client" in content or "%PUBLIC_URL%" in content)
+    if "/@vite/client" in content or "%PUBLIC_URL%" in content:
+        return True
+    return False
 
 
 def _detect_project_stack(repo):
@@ -780,11 +674,7 @@ def _detect_project_stack(repo):
             "Node.js / npm",
             "Песочница открывает готовые статические сайты (HTML/CSS/JS с `index.html`) без серверной сборки. Соберите статическую версию и укажите папку с `index.html`.",
         )
-    if (
-        (repo / "manage.py").is_file()
-        or (repo / "requirements.txt").is_file()
-        or (repo / "pyproject.toml").is_file()
-    ):
+    if (repo / "manage.py").is_file() or (repo / "requirements.txt").is_file() or (repo / "pyproject.toml").is_file():
         return (
             "Python-проект",
             "Серверный Python-код (Django/FastAPI/Flask) нельзя запустить напрямую в статической песочнице. Укажите подпапку со статическим `index.html` (например `frontend` или `docs`), если она есть.",
@@ -809,9 +699,7 @@ def _find_index_candidates(repo):
         if not path.is_file() or path.name.lower() not in {"index.html", "index.htm"}:
             continue
         rel = path.relative_to(repo)
-        if any(
-            part in _SKIP_SCAN_DIRS or part.startswith(".") for part in rel.parts[:-1]
-        ):
+        if any(part in _SKIP_SCAN_DIRS or part.startswith(".") for part in rel.parts[:-1]):
             continue
         if not path.resolve().is_relative_to(repo_resolved):
             continue
@@ -828,11 +716,7 @@ def _find_index_candidates(repo):
             return (0, 0, "")
         parts = folder.split("/")
         last = parts[-1].lower()
-        pref = (
-            _PREFERRED_STATIC_DIRS.index(last)
-            if last in _PREFERRED_STATIC_DIRS
-            else len(_PREFERRED_STATIC_DIRS)
-        )
+        pref = _PREFERRED_STATIC_DIRS.index(last) if last in _PREFERRED_STATIC_DIRS else len(_PREFERRED_STATIC_DIRS)
         return (1, pref, len(parts), folder)
 
     static_candidates.sort(key=rank)
@@ -872,8 +756,9 @@ def _resolve_site_root(repo, site_path):
                 )
             else:
                 hint = stack_hint
-            reason = f"В папке «{site_path}» нет файла index.html" + (
-                f" (обнаружен {stack})." if stack else "."
+            reason = (
+                f"В папке «{site_path}» нет файла index.html"
+                + (f" (обнаружен {stack})." if stack else ".")
             )
             raise RepositoryError(
                 reason,
@@ -912,11 +797,7 @@ def _resolve_site_root(repo, site_path):
 
     if len(static_candidates) > 1:
         # Если есть ровно одна приоритетная папка сборки/статики верхнего уровня (например dist/docs/public/frontend), выбираем её
-        top_preferred = [
-            p
-            for p in static_candidates
-            if "/" not in p and p.lower() in _PREFERRED_STATIC_DIRS
-        ]
+        top_preferred = [p for p in static_candidates if "/" not in p and p.lower() in _PREFERRED_STATIC_DIRS]
         if len(top_preferred) == 1:
             chosen = top_preferred[0]
             return (repo / chosen).resolve(), chosen, True
@@ -932,7 +813,9 @@ def _resolve_site_root(repo, site_path):
     # Готового статического index.html не нашли вообще — объясняем почему и как исправить
     stack, stack_hint = _detect_project_stack(repo)
     if uncompiled_candidates:
-        reason = f"Обнаружен исходный проект ({stack or 'TypeScript/JSX/Vue'}), который требует предварительной сборки."
+        reason = (
+            f"Обнаружен исходный проект ({stack or 'TypeScript/JSX/Vue'}), который требует предварительной сборки."
+        )
         raise RepositoryError(
             reason,
             400,
@@ -987,7 +870,7 @@ def prepare_import(url, branch, site_path, token):
                 hint="Удалите символические ссылки/подмодули из репозитория (они заблокированы политикой безопасности песочницы) и повторите подключение.",
             )
         git(["checkout", "--force", branch], repo, url)
-        _root, resolved_site_path, auto_detected = _resolve_site_root(repo, site_path)
+        root, resolved_site_path, auto_detected = _resolve_site_root(repo, site_path)
         total = 0
         for path in repo.rglob("*"):
             if ".git" in path.relative_to(repo).parts:
@@ -1071,9 +954,7 @@ def sync(slug, token):
                 hint=f"Откройте окно «Версии» и переключитесь на ветку «{branch}».",
             )
         head = git(["rev-parse", "HEAD"], repo, url)
-        remote = git(
-            ["ls-remote", "--heads", url, f"refs/heads/{branch}"], repo, url, token
-        )
+        remote = git(["ls-remote", "--heads", url, f"refs/heads/{branch}"], repo, url, token)
         remote_head = remote.split()[0] if remote else ""
         if not remote_head:
             raise RepositoryError(
@@ -1132,10 +1013,7 @@ def sync(slug, token):
                 hint="Проверьте, что в удалённой ветке сохранился index.html и история не была перезаписана через force-push.",
             ) from error
         if git(["rev-parse", "HEAD"], repo, url) != head:
-            raise RepositoryError(
-                "Локальная версия изменилась во время обновления. Повторите операцию.",
-                409,
-            )
+            raise RepositoryError("Локальная версия изменилась во время обновления. Повторите операцию.", 409)
         git(["merge", "--ff-only", "FETCH_HEAD"], repo, url)
         info["base_commit"] = fetched
         write_metadata(metadata_path(slug), info)
@@ -1176,9 +1054,7 @@ def publish(slug, token):
             )
         head = git(["rev-parse", "HEAD"], repo, url)
         base = info["base_commit"]
-        remote = git(
-            ["ls-remote", "--heads", url, f"refs/heads/{branch}"], repo, url, token
-        )
+        remote = git(["ls-remote", "--heads", url, f"refs/heads/{branch}"], repo, url, token)
         remote_head = remote.split()[0] if remote else ""
         if remote_head != base:
             if remote_head == head:
@@ -1198,10 +1074,7 @@ def publish(slug, token):
                 409,
             ) from error
         if git(["rev-parse", "HEAD"], repo, url) != head:
-            raise RepositoryError(
-                "Локальная версия изменилась во время отправки. Повторите операцию.",
-                409,
-            )
+            raise RepositoryError("Локальная версия изменилась во время отправки. Повторите операцию.", 409)
         git(["push", "--", url, f"{head}:refs/heads/{branch}"], repo, url, token)
         info["base_commit"] = head
         write_metadata(metadata_path(slug), info)

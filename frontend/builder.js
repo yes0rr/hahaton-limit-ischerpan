@@ -6,22 +6,14 @@
     ? window.crypto.randomUUID()
     : ("bd-" + Math.random().toString(36).slice(2) + Date.now().toString(36));
 
-  const utils = window.NMUtils || {};
-  const esc = utils.esc || function (str) {
-    return String(str === null || str === undefined ? "" : str)
+  function esc(str) {
+    return String(str == null ? "" : str)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
-  };
-  const boundedMapSet = utils.boundedMapSet || function (map, key, value, maxSize) {
-    if (map.has(key)) map.delete(key);
-    map.set(key, value);
-    while (map.size > (maxSize || 20)) map.delete(map.keys().next().value);
-  };
-  const trySetSelection = utils.trySetSelection || function (el, s, e) { try { el.setSelectionRange(s, e); } catch (_err) { /* ignore */ } };
-  const tryFocus = utils.tryFocus || function (el, o) { try { el.focus(o); } catch (_err) { /* ignore */ } };
+  }
 
   function rgbToHex(color) {
     if (!color) return "#0f172a";
@@ -974,101 +966,27 @@
       "  }, true);",
       "  window.addEventListener('scroll', refreshBoxes, true);",
       "  window.addEventListener('resize', refreshBoxes);",
-      "  var SAFE_ATTRS = { alt: 1, title: 1, placeholder: 1, 'aria-label': 1, class: 1, role: 1, target: 1, rel: 1, href: 1, src: 1 };",
-      "  function isSafeAttrUrl(attrVal) {",
-      "    var cleanUrl = attrVal.replace(/[\\x00-\\x20]+/g, '').trim();",
-      "    var lowUrl = cleanUrl.toLowerCase();",
-      "    if (lowUrl.indexOf('javascript:') === 0 || lowUrl.indexOf('vbscript:') === 0 || lowUrl.indexOf('data:') === 0) return false;",
-      "    if (!cleanUrl || cleanUrl[0] === '/' || cleanUrl[0] === '#' || cleanUrl[0] === '.') return true;",
-      "    if (lowUrl.indexOf('http://') === 0 || lowUrl.indexOf('https://') === 0 || lowUrl.indexOf('mailto:') === 0 || lowUrl.indexOf('tel:') === 0) return true;",
-      "    return !/^[a-z][a-z0-9+.-]*:/i.test(cleanUrl);",
-      "  }",
-      "  function applySafeAttrs(el, attrMap) {",
-      "    Object.keys(attrMap).forEach(function(k) {",
-      "      var attrName = String(k || '').toLowerCase().trim();",
-      "      if (!SAFE_ATTRS[attrName]) return;",
-      "      var attrVal = String(attrMap[k] === null || attrMap[k] === undefined ? '' : attrMap[k]);",
-      "      if ((attrName === 'href' || attrName === 'src') && !isSafeAttrUrl(attrVal)) return;",
-      "      el.setAttribute(attrName, attrVal);",
-      "    });",
-      "  }",
-      "  function applySingleOp(op) {",
-      "    if (!op || !op.op) return null;",
-      "    var t = null;",
-      "    if (op.target_selector === '__SELECTED__') {",
-      "      if (selectedEl && document.contains(selectedEl)) t = selectedEl;",
-      "    } else if (op.target_selector) {",
-      "      try { t = document.querySelector(op.target_selector); } catch (_err) { t = null; }",
-      "    }",
-      "    if (op.op === 'add' && op.block) {",
-      "      var node = createBlockNode(op.block);",
-      "      var host = document.querySelector('main') || document.body;",
-      "      if (op.position === 'after' && t && t.parentElement && !isUiNode(t)) {",
-      "        t.parentElement.insertBefore(node, t.nextSibling);",
-      "      } else if (op.position === 'before' && t && t.parentElement && !isUiNode(t)) {",
-      "        t.parentElement.insertBefore(node, t);",
-      "      } else if (op.position === 'start') {",
-      "        host.insertBefore(node, host.firstChild);",
-      "      } else {",
-      "        var foot = host.querySelector('footer');",
-      "        if (op.block.type === 'footer') host.appendChild(node);",
-      "        else if (foot && foot.parentNode === host) host.insertBefore(node, foot);",
-      "        else host.appendChild(node);",
-      "      }",
-      "      return node;",
-      "    }",
-      "    if (!t || isUiNode(t)) return null;",
-      "    if (op.op === 'update') {",
-      "      if (typeof op.text === 'string' && op.text) t.textContent = op.text;",
-      "      if (op.style && typeof op.style === 'object') {",
-      "        Object.keys(op.style).forEach(function(k) { t.style[k] = op.style[k]; });",
-      "      }",
-      "      if (op.attr && typeof op.attr === 'object') applySafeAttrs(t, op.attr);",
-      "      return t;",
-      "    }",
-      "    if (op.op === 'remove') {",
-      "      if (selectedEl === t) selectedEl = null;",
-      "      if (hoveredEl === t) hoveredEl = null;",
-      "      t.remove();",
-      "      return null;",
-      "    }",
-      "    if (op.op === 'move' && t.parentElement) {",
-      "      if (op.direction === 'up' && t.previousElementSibling && !isUiNode(t.previousElementSibling)) {",
-      "        t.parentElement.insertBefore(t, t.previousElementSibling);",
-      "      } else if (op.direction === 'down' && t.nextElementSibling && !isUiNode(t.nextElementSibling)) {",
-      "        t.parentElement.insertBefore(t.nextElementSibling, t);",
-      "      }",
-      "      return t;",
-      "    }",
-      "    return null;",
-      "  }",
-      "  function resolveTarget(d) {",
-      "    var target = null;",
-      "    if (d.selector) { try { target = document.querySelector(d.selector); } catch (_err) { target = null; } }",
-      "    if (!target && selectedEl && document.contains(selectedEl)) target = selectedEl;",
-      "    return (target && !isUiNode(target)) ? target : null;",
-      "  }",
-      "  function notifyMutated(el) {",
-      "    refreshBoxes();",
-      "    post('nm-builder:mutated', { element: el ? getElementInfo(el) : null, blocks: collectSummary(), undoCount: undoStack.length });",
-      "  }",
-      "  var MESSAGE_HANDLERS = {",
-      "    'nm-builder:get-summary': function() {",
+      "  window.addEventListener('message', function(e) {",
+      "    var d = e.data;",
+      "    if (!d || d.token !== TOKEN) return;",
+      "    if (d.type === 'nm-builder:get-summary') {",
       "      post('nm-builder:summary', { blocks: collectSummary(), undoCount: undoStack.length });",
-      "    },",
-      "    'nm-builder:set-mode': function(d) {",
+      "      return;",
+      "    }",
+      "    if (d.type === 'nm-builder:set-mode') {",
       "      interactionMode = d.mode === 'select' ? 'select' : 'drag';",
       "      document.body.style.cursor = interactionMode === 'select' ? 'crosshair' : '';",
       "      document.documentElement.classList.toggle('nm-builder-select-mode', interactionMode === 'select');",
       "      refreshBoxes();",
-      "    },",
-      "    'nm-builder:clear-selection': function() {",
+      "      return;",
+      "    }",
+      "    if (d.type === 'nm-builder:clear-selection') {",
       "      selectedEl = null;",
       "      selectedEls = [];",
       "      refreshBoxes();",
-      "    },",
-      "    'nm-builder:reorder': function(d) {",
-      "      if (!d.sourceSelector || !d.targetSelector) return;",
+      "      return;",
+      "    }",
+      "    if (d.type === 'nm-builder:reorder' && d.sourceSelector && d.targetSelector) {",
       "      try {",
       "        var srcN = document.querySelector(d.sourceSelector);",
       "        var tgtN = document.querySelector(d.targetSelector);",
@@ -1076,47 +994,84 @@
       "          tgtN.parentNode.insertBefore(srcN, d.position === 'before' ? tgtN : tgtN.nextSibling);",
       "          refreshBoxes();",
       "        }",
-      "      } catch (_err) { /* invalid selector */ }",
-      "    },",
-      "    'nm-builder:undo': function() {",
+      "      } catch (e) {}",
+      "      return;",
+      "    }",
+      "    if (d.type === 'nm-builder:undo') {",
       "      if (!undoStack.length) return;",
       "      document.body.innerHTML = undoStack.pop();",
       "      reattachOverlays();",
       "      selectedEl = null;",
       "      hoveredEl = null;",
-      "      notifyMutated(null);",
-      "    },",
-      "    'nm-builder:apply-ops': function(d) {",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', { element: null, blocks: collectSummary(), undoCount: undoStack.length });",
+      "      return;",
+      "    }",
+      "    if (d.type === 'nm-builder:apply-ops') {",
       "      var ops = Array.isArray(d.operations) ? d.operations : [];",
       "      if (!ops.length) return;",
       "      pushUndo();",
       "      var lastNode = null;",
       "      ops.forEach(function(op) {",
-      "        var res = applySingleOp(op);",
-      "        if (res) lastNode = res;",
+      "        if (!op || !op.op) return;",
+      "        var t = null;",
+      "        if (op.target_selector === '__SELECTED__') {",
+      "          if (selectedEl && document.contains(selectedEl)) t = selectedEl;",
+      "        } else if (op.target_selector) {",
+      "          try { t = document.querySelector(op.target_selector); } catch (_) {}",
+      "        }",
+      "        if (op.op === 'add' && op.block) {",
+      "          var node = createBlockNode(op.block);",
+      "          var host = document.querySelector('main') || document.body;",
+      "          if (op.position === 'after' && t && t.parentElement && !isUiNode(t)) {",
+      "            t.parentElement.insertBefore(node, t.nextSibling);",
+      "          } else if (op.position === 'before' && t && t.parentElement && !isUiNode(t)) {",
+      "            t.parentElement.insertBefore(node, t);",
+      "          } else if (op.position === 'start') {",
+      "            host.insertBefore(node, host.firstChild);",
+      "          } else {",
+      "            var foot = host.querySelector('footer');",
+      "            if (op.block.type === 'footer') host.appendChild(node);",
+      "            else if (foot && foot.parentNode === host) host.insertBefore(node, foot);",
+      "            else host.appendChild(node);",
+      "          }",
+      "          lastNode = node;",
+      "        } else if (op.op === 'update' && t && !isUiNode(t)) {",
+      "          if (typeof op.text === 'string' && op.text) t.textContent = op.text;",
+      "          if (op.style && typeof op.style === 'object') {",
+      "            Object.keys(op.style).forEach(function(k) { t.style[k] = op.style[k]; });",
+      "          }",
+      "          if (op.attr && typeof op.attr === 'object') {",
+      "            Object.keys(op.attr).forEach(function(k) { t.setAttribute(k, op.attr[k]); });",
+      "          }",
+      "          lastNode = t;",
+      "        } else if (op.op === 'remove' && t && !isUiNode(t)) {",
+      "          if (selectedEl === t) selectedEl = null;",
+      "          if (hoveredEl === t) hoveredEl = null;",
+      "          t.remove();",
+      "        } else if (op.op === 'move' && t && t.parentElement && !isUiNode(t)) {",
+      "          if (op.direction === 'up' && t.previousElementSibling && !isUiNode(t.previousElementSibling)) {",
+      "            t.parentElement.insertBefore(t, t.previousElementSibling);",
+      "          } else if (op.direction === 'down' && t.nextElementSibling && !isUiNode(t.nextElementSibling)) {",
+      "            t.parentElement.insertBefore(t.nextElementSibling, t);",
+      "          }",
+      "          lastNode = t;",
+      "        }",
       "      });",
       "      reattachOverlays();",
       "      if (lastNode && document.contains(lastNode)) {",
       "        selectedEl = lastNode;",
-      "        try { lastNode.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_err) { /* ignore */ }",
+      "        try { lastNode.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}",
       "      }",
-      "      notifyMutated(selectedEl);",
-      "    },",
-      "    'nm-builder:replace-page': function(d) {",
-      "      var blocks = d.page && Array.isArray(d.page.blocks) ? d.page.blocks : [];",
-      "      if (!blocks.length) return;",
-      "      pushUndo();",
-      "      var host = document.querySelector('main') || document.body;",
-      "      Array.from(host.children).forEach(function(ch) { if (!isUiNode(ch)) ch.remove(); });",
-      "      blocks.forEach(function(blk) { host.appendChild(createBlockNode(blk || {})); });",
-      "      if (d.page.page_title) { document.title = String(d.page.page_title); }",
-      "      reattachOverlays();",
-      "      selectedEl = null;",
-      "      selectedEls = [];",
-      "      hoveredEl = null;",
-      "      notifyMutated(null);",
-      "    },",
-      "    'nm-builder:add-block': function(d) {",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', {",
+      "        element: selectedEl ? getElementInfo(selectedEl) : null,",
+      "        blocks: collectSummary(),",
+      "        undoCount: undoStack.length",
+      "      });",
+      "      return;",
+      "    }",
+      "    if (d.type === 'nm-builder:add-block') {",
       "      pushUndo();",
       "      var node = createBlockNode(d.block || {});",
       "      var host = document.querySelector('main') || document.body;",
@@ -1126,40 +1081,39 @@
       "      else host.appendChild(node);",
       "      reattachOverlays();",
       "      selectedEl = node;",
-      "      try { node.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_err) { /* ignore */ }",
-      "      notifyMutated(node);",
-      "    },",
-      "    'nm-builder:set-text': function(d) {",
-      "      var target = resolveTarget(d);",
-      "      if (!target) return;",
+      "      try { node.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', { element: getElementInfo(node), blocks: collectSummary(), undoCount: undoStack.length });",
+      "      return;",
+      "    }",
+      "    var target = null;",
+      "    if (d.selector) { try { target = document.querySelector(d.selector); } catch (_) {} }",
+      "    if (!target && selectedEl && document.contains(selectedEl)) target = selectedEl;",
+      "    if (!target || isUiNode(target)) return;",
+      "    if (d.type === 'nm-builder:set-text') {",
       "      pushUndo();",
       "      target.textContent = String(d.text || '');",
       "      selectedEl = target;",
-      "      notifyMutated(target);",
-      "    },",
-      "    'nm-builder:set-style': function(d) {",
-      "      var target = resolveTarget(d);",
-      "      if (!target) return;",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', { element: getElementInfo(target), blocks: collectSummary(), undoCount: undoStack.length });",
+      "    } else if (d.type === 'nm-builder:set-style') {",
       "      pushUndo();",
       "      var st = d.style || {};",
       "      if (st.color) target.style.color = st.color;",
       "      if (st.backgroundColor) target.style.backgroundColor = st.backgroundColor;",
       "      if (st.fontSize) target.style.fontSize = st.fontSize;",
       "      selectedEl = target;",
-      "      notifyMutated(target);",
-      "    },",
-      "    'nm-builder:set-attr': function(d) {",
-      "      var target = resolveTarget(d);",
-      "      if (!target) return;",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', { element: getElementInfo(target), blocks: collectSummary(), undoCount: undoStack.length });",
+      "    } else if (d.type === 'nm-builder:set-attr') {",
       "      pushUndo();",
       "      if (d.attr === 'alt') target.setAttribute('alt', String(d.val || ''));",
       "      selectedEl = target;",
-      "      notifyMutated(target);",
-      "    },",
-      "    'nm-builder:move': function(d) {",
-      "      var target = resolveTarget(d);",
-      "      if (!target || !target.parentElement) return;",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', { element: getElementInfo(target), blocks: collectSummary(), undoCount: undoStack.length });",
+      "    } else if (d.type === 'nm-builder:move') {",
       "      var parent = target.parentElement;",
+      "      if (!parent) return;",
       "      if (d.dir === 'up') {",
       "        var prev = target.previousElementSibling;",
       "        while (prev && prev.hasAttribute('data-nm-builder-ui')) prev = prev.previousElementSibling;",
@@ -1170,34 +1124,25 @@
       "        if (next) { pushUndo(); parent.insertBefore(next, target); }",
       "      }",
       "      selectedEl = target;",
-      "      notifyMutated(target);",
-      "    },",
-      "    'nm-builder:duplicate': function(d) {",
-      "      var target = resolveTarget(d);",
-      "      if (!target || !target.parentElement) return;",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', { element: getElementInfo(target), blocks: collectSummary(), undoCount: undoStack.length });",
+      "    } else if (d.type === 'nm-builder:duplicate') {",
       "      pushUndo();",
       "      var clone = target.cloneNode(true);",
       "      clone.removeAttribute('id');",
       "      clone.setAttribute('data-nm-block', 'nm-dup-' + (blockCounter++));",
       "      target.parentElement.insertBefore(clone, target.nextSibling);",
       "      selectedEl = clone;",
-      "      notifyMutated(clone);",
-      "    },",
-      "    'nm-builder:delete': function(d) {",
-      "      var target = resolveTarget(d);",
-      "      if (!target) return;",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', { element: getElementInfo(clone), blocks: collectSummary(), undoCount: undoStack.length });",
+      "    } else if (d.type === 'nm-builder:delete') {",
       "      pushUndo();",
       "      target.remove();",
       "      selectedEl = null;",
       "      hoveredEl = null;",
-      "      notifyMutated(null);",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', { element: null, blocks: collectSummary(), undoCount: undoStack.length });",
       "    }",
-      "  };",
-      "  window.addEventListener('message', function(e) {",
-      "    var d = e.data;",
-      "    if (!d || d.token !== TOKEN) return;",
-      "    var handler = MESSAGE_HANDLERS[d.type];",
-      "    if (handler) handler(d);",
       "  });",
       "  post('nm-builder:ready', { blocks: collectSummary(), undoCount: 0 });",
       "})();"
@@ -1246,7 +1191,7 @@
 
   function abortIf(ctrl) {
     if (ctrl) {
-      try { ctrl.abort(); } catch (_err) { /* ignore already aborted controller */ }
+      try { ctrl.abort(); } catch (_) {}
     }
     return null;
   }
@@ -1289,115 +1234,144 @@
     renderPanel();
   }
 
-  async function fetchTwoStageHints(cfg) {
-    const seq = cfg.nextSeq();
-    cfg.setLoading(true);
-    cfg.setAiLoading(false);
-    if (cfg.onStart) cfg.onStart();
-    renderPanel();
+  async function fetchProactiveHints() {
+    if (!hostApi || !bState.active) return;
+    hintsAbort = abortIf(hintsAbort);
+    const seq = ++hintsSeq;
+    const basePayload = {
+      kind: "page_review",
+      blocks_summary: bState.blocksSummary,
+      page_title: bState.generatedPage ? bState.generatedPage.page_title : bState.pageFile,
+      api_config: hostApi.getApiConfig ? hostApi.getApiConfig() : undefined,
+    };
 
+    // Этап 1: мгновенно показываем проверки по правилам
+    bState.hintsLoading = bState.hints.length === 0;
+    bState.hintsAiLoading = false;
+    renderPanel();
     let ruleTips = [];
     try {
       const ruleRes = await hostApi.api("/api/constructor/hint", {
         method: "POST",
-        body: JSON.stringify(Object.assign({}, cfg.basePayload, { hints_mode: "rules" })),
+        body: JSON.stringify(Object.assign({}, basePayload, { hints_mode: "rules" })),
       });
-      if (!cfg.isCurrent(seq) || !bState.active) return;
-      ruleTips = cfg.filterTips(ruleRes.suggestions || []);
-      cfg.setHints(ruleTips);
-      cfg.setNote(ruleRes.note || "Проверки по правилам");
-    } catch (_err) {
-      if (!cfg.isCurrent(seq)) return;
-      cfg.onRuleError();
+      if (seq !== hintsSeq || !bState.active) return;
+      ruleTips = (ruleRes.suggestions || []).filter(function (s) { return !bState.dismissedHintIds.has(s.id); });
+      bState.hints = ruleTips;
+      bState.hintsNote = ruleRes.note || "Проверки по правилам";
+    } catch (_) {
+      if (seq !== hintsSeq) return;
+      bState.hintsNote = "Не удалось загрузить подсказки";
     } finally {
-      if (cfg.isCurrent(seq)) {
-        cfg.setLoading(false);
+      if (seq === hintsSeq) {
+        bState.hintsLoading = false;
         renderPanel();
       }
     }
 
+    // Этап 2: запрашиваем советы ИИ только если модель реально подключена
     if (!bState.aiStatus.connected) {
-      cfg.setNote("Подсказки по правилам, ИИ не подключён");
+      bState.hintsNote = "Подсказки по правилам, ИИ не подключён";
       renderPanel();
       return;
     }
-    const ctrl = new AbortController();
-    cfg.setAbort(ctrl);
-    cfg.setAiLoading(true);
+    hintsAbort = new AbortController();
+    bState.hintsAiLoading = true;
     renderPanel();
     try {
       const aiRes = await hostApi.api("/api/constructor/hint", {
         method: "POST",
-        signal: ctrl.signal,
-        body: JSON.stringify(Object.assign({}, cfg.basePayload, { hints_mode: "llm" })),
+        signal: hintsAbort.signal,
+        body: JSON.stringify(Object.assign({}, basePayload, { hints_mode: "llm" })),
       });
-      if (!cfg.isCurrent(seq) || !bState.active) return;
-      const aiTips = cfg.filterTips(aiRes.suggestions || []);
+      if (seq !== hintsSeq || !bState.active) return;
+      const aiTips = (aiRes.suggestions || []).filter(function (s) { return !bState.dismissedHintIds.has(s.id); });
       if (aiTips.length) {
-        cfg.setHints(mergeHintsUnique(aiTips, ruleTips));
+        bState.hints = mergeHintsUnique(aiTips, ruleTips);
       }
-      if (aiRes.note) cfg.setNote(aiRes.note);
+      if (aiRes.note) bState.hintsNote = aiRes.note;
     } catch (err) {
-      if (!cfg.isCurrent(seq)) return;
+      if (seq !== hintsSeq) return;
       if (err && err.name === "AbortError") {
-        cfg.setNote(cfg.abortNote);
+        bState.hintsNote = "Подсказки ИИ отменены, показаны проверки по правилам";
       }
     } finally {
-      if (cfg.isCurrent(seq)) {
-        cfg.setAiLoading(false);
-        cfg.setAbort(null);
+      if (seq === hintsSeq) {
+        bState.hintsAiLoading = false;
+        hintsAbort = null;
         renderPanel();
       }
     }
-  }
-
-  async function fetchProactiveHints() {
-    if (!hostApi || !bState.active) return;
-    hintsAbort = abortIf(hintsAbort);
-    await fetchTwoStageHints({
-      nextSeq: function () { return ++hintsSeq; },
-      isCurrent: function (seq) { return seq === hintsSeq; },
-      setAbort: function (ctrl) { hintsAbort = ctrl; },
-      setLoading: function (v) { bState.hintsLoading = v && bState.hints.length === 0; },
-      setAiLoading: function (v) { bState.hintsAiLoading = v; },
-      setHints: function (list) { bState.hints = list; },
-      setNote: function (note) { bState.hintsNote = note; },
-      filterTips: function (list) {
-        return list.filter(function (s) { return !bState.dismissedHintIds.has(s.id); });
-      },
-      onRuleError: function () { bState.hintsNote = "Не удалось загрузить подсказки"; },
-      abortNote: "Подсказки ИИ отменены, показаны проверки по правилам",
-      basePayload: {
-        kind: "page_review",
-        blocks_summary: bState.blocksSummary,
-        page_title: bState.generatedPage ? bState.generatedPage.page_title : bState.pageFile,
-        api_config: hostApi.getApiConfig ? hostApi.getApiConfig() : undefined,
-      },
-    });
   }
 
   async function fetchBlockHints(kind) {
     if (!hostApi || !bState.selected) return;
     blockHintsAbort = abortIf(blockHintsAbort);
-    await fetchTwoStageHints({
-      nextSeq: function () { return ++blockHintsSeq; },
-      isCurrent: function (seq) { return seq === blockHintsSeq; },
-      setAbort: function (ctrl) { blockHintsAbort = ctrl; },
-      onStart: function () { bState.blockHints = []; },
-      setLoading: function (v) { bState.blockHintsLoading = v; },
-      setAiLoading: function (v) { bState.blockHintsAiLoading = v; },
-      setHints: function (list) { bState.blockHints = list; },
-      setNote: function (note) { bState.blockHintsNote = note; },
-      filterTips: function (list) { return list; },
-      onRuleError: function () { hostApi.toast("Не удалось получить подсказки для блока", "error"); },
-      abortNote: "Запрос к ИИ отменён",
-      basePayload: {
-        kind: kind,
-        block: bState.selected,
-        blocks_summary: bState.blocksSummary,
-        api_config: hostApi.getApiConfig ? hostApi.getApiConfig() : undefined,
-      },
-    });
+    const seq = ++blockHintsSeq;
+    const basePayload = {
+      kind: kind,
+      block: bState.selected,
+      blocks_summary: bState.blocksSummary,
+      api_config: hostApi.getApiConfig ? hostApi.getApiConfig() : undefined,
+    };
+
+    // Этап 1: быстрые подсказки по правилам
+    bState.blockHintsLoading = true;
+    bState.blockHintsAiLoading = false;
+    bState.blockHints = [];
+    renderPanel();
+    let ruleTips = [];
+    try {
+      const ruleRes = await hostApi.api("/api/constructor/hint", {
+        method: "POST",
+        body: JSON.stringify(Object.assign({}, basePayload, { hints_mode: "rules" })),
+      });
+      if (seq !== blockHintsSeq || !bState.active) return;
+      ruleTips = ruleRes.suggestions || [];
+      bState.blockHints = ruleTips;
+      bState.blockHintsNote = ruleRes.note || "Проверки по правилам";
+    } catch (_) {
+      if (seq === blockHintsSeq) hostApi.toast("Не удалось получить подсказки для блока", "error");
+    } finally {
+      if (seq === blockHintsSeq) {
+        bState.blockHintsLoading = false;
+        renderPanel();
+      }
+    }
+
+    // Этап 2: советы ИИ только если модель реально подключена
+    if (!bState.aiStatus.connected) {
+      bState.blockHintsNote = "Подсказки по правилам, ИИ не подключён";
+      renderPanel();
+      return;
+    }
+    blockHintsAbort = new AbortController();
+    bState.blockHintsAiLoading = true;
+    renderPanel();
+    try {
+      const aiRes = await hostApi.api("/api/constructor/hint", {
+        method: "POST",
+        signal: blockHintsAbort.signal,
+        body: JSON.stringify(Object.assign({}, basePayload, { hints_mode: "llm" })),
+      });
+      if (seq !== blockHintsSeq || !bState.active) return;
+      const aiTips = aiRes.suggestions || [];
+      if (aiTips.length) {
+        bState.blockHints = mergeHintsUnique(aiTips, ruleTips);
+      }
+      if (aiRes.note) bState.blockHintsNote = aiRes.note;
+    } catch (err) {
+      if (seq !== blockHintsSeq) return;
+      if (err && err.name === "AbortError") {
+        bState.blockHintsNote = "Запрос к ИИ отменён";
+      }
+    } finally {
+      if (seq === blockHintsSeq) {
+        bState.blockHintsAiLoading = false;
+        blockHintsAbort = null;
+        renderPanel();
+      }
+    }
   }
 
   function applySuggestion(s) {
@@ -1529,8 +1503,9 @@
     renderPanel();
   }
 
-  function putDraft() {
-    return hostApi.api("/api/constructor/draft", {
+  function saveDraftSilent() {
+    if (!hostApi || !hostApi.api) return;
+    hostApi.api("/api/constructor/draft", {
       method: "PUT",
       body: JSON.stringify({
         site_id: bState.siteId,
@@ -1539,19 +1514,21 @@
         generated_page: bState.generatedPage,
         chat_history: bState.chatMessages.slice(-40),
       }),
-    });
-  }
-
-  function saveDraftSilent() {
-    if (!hostApi || !hostApi.api) return;
-    putDraft().catch(function (err) {
-      console.warn("[builder] silent draft save failed:", err);
-    });
+    }).catch(function () {});
   }
 
   async function saveDraft() {
     try {
-      const res = await putDraft();
+      const res = await hostApi.api("/api/constructor/draft", {
+        method: "PUT",
+        body: JSON.stringify({
+          site_id: bState.siteId,
+          page_file: bState.pageFile,
+          changes: bState.changes,
+          generated_page: bState.generatedPage,
+          chat_history: bState.chatMessages.slice(-40),
+        }),
+      });
       bState.savedDraft = res.draft || null;
       hostApi.toast("Черновик сохранён в базе данных", "success");
     } catch (e) {
@@ -1611,10 +1588,7 @@
         method: "PUT",
         body: JSON.stringify({ site_id: bState.siteId, page_file: bState.pageFile, clear: true }),
       });
-    } catch (e) {
-      hostApi.toast((e && e.message) || "Не удалось удалить черновик", "error");
-      return;
-    }
+    } catch (_) {}
     bState.savedDraft = null;
     bState.draftNoticeDismissed = true;
     hostApi.toast("Черновик удалён", "info");
@@ -1702,7 +1676,7 @@
       })
       .then(function (rawHtml) {
         if (rawHtml === null) return;
-        boundedMapSet(builderHtmlCache, url, rawHtml, 20);
+        builderHtmlCache.set(url, rawHtml);
         if (seq !== fetchSeq || !bState.active) return;
         const curIframe = document.getElementById("previewIframe");
         if (!curIframe) return;
@@ -1753,7 +1727,7 @@
       focusInfo = { id: active.id, start: null, end: null };
       const tag = (active.tagName || "").toLowerCase();
       if (tag === "textarea" || (tag === "input" && /^(text|search|email|password|url|tel|number)$/i.test(active.type || "text"))) {
-        try { focusInfo.start = active.selectionStart; focusInfo.end = active.selectionEnd; } catch (_err) { focusInfo.start = null; }
+        try { focusInfo.start = active.selectionStart; focusInfo.end = active.selectionEnd; } catch (_) {}
       }
     }
     return { map: map, focusInfo: focusInfo, winX: window.scrollX, winY: window.scrollY };
@@ -1764,8 +1738,10 @@
     if (saved.focusInfo && saved.focusInfo.id) {
       const t = root.querySelector("#" + saved.focusInfo.id);
       if (t && !t.disabled) {
-        tryFocus(t, { preventScroll: true });
-        trySetSelection(t, saved.focusInfo.start, saved.focusInfo.end);
+        try { t.focus({ preventScroll: true }); } catch (_) {}
+        if (saved.focusInfo.start !== null && typeof t.setSelectionRange === "function") {
+          try { t.setSelectionRange(saved.focusInfo.start, saved.focusInfo.end); } catch (_) {}
+        }
       }
     }
     const apply = function () {
@@ -1816,7 +1792,7 @@
           }).join("")
         : '<div class="builder-muted">Замечаний нет, страница выглядит аккуратно.</div>';
 
-    let tabBody;
+    let tabBody = "";
 
     if (bState.tab === "block") {
       tabBody =
@@ -1955,9 +1931,7 @@
       : Boolean(bState.hintsCollapsed);
 
     const dockedChatForm = bState.tab === "chat"
-      ? (hostApi && typeof hostApi.renderAttachChips === "function" ? hostApi.renderAttachChips() : '') +
-        '<form class="builder-chat-form builder-chat-dock" id="bdChatForm">' +
-          (hostApi && typeof hostApi.renderClipButton === "function" ? hostApi.renderClipButton("btnBuilderClip") : '') +
+      ? '<form class="builder-chat-form builder-chat-dock" id="bdChatForm">' +
           '<input type="text" id="bdChatInput" placeholder="Вопрос или правка: сделай кнопку..." value="' + esc(bState.chatInput) + '"' + (bState.chatLoading ? ' disabled' : '') + ' />' +
           (window.NMVoice ? window.NMVoice.renderButtonHtml("btnBdMic", "Голосовой ввод") : '') +
           '<button type="submit" class="btn btn-primary btn-xs"' + (bState.chatLoading ? ' disabled' : '') + '>Отправить</button>' +
@@ -2288,12 +2262,9 @@
 
     const btnSend = root.querySelector("#btnBdSendTask");
     if (btnSend) btnSend.onclick = function () { handleSendAsTask(); };
-
-    if (hostApi && typeof hostApi.bindAttach === "function") hostApi.bindAttach();
   }
 
   window.addEventListener("message", function (e) {
-    if (e.origin !== "null" && e.origin !== window.location.origin) return;
     const iframe = document.getElementById("previewIframe");
     if (!iframe || e.source !== iframe.contentWindow) return;
     const data = e.data;
@@ -2352,8 +2323,6 @@
     },
     sync: function (opts) {
       const wasActive = bState.active;
-      const prevSiteId = bState.siteId;
-      const prevPage = bState.pageFile;
       bState.active = !!(opts && opts.active);
       bState.siteId = (opts && opts.siteId) || 1;
       bState.pageFile = (opts && opts.pageFile) || "index.html";
@@ -2365,10 +2334,7 @@
         renderPanel();
         return;
       }
-      const pageChanged = !wasActive || prevSiteId !== bState.siteId || prevPage !== bState.pageFile;
-      if (prevSiteId !== bState.siteId) {
-        builderHtmlCache.clear();
-      }
+      const pageChanged = !wasActive;
       renderPanel();
       if (pageChanged) {
         bState.savedDraft = null;

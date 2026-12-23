@@ -1,5 +1,6 @@
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -44,9 +45,7 @@ class ResetDemoSiteTest(unittest.TestCase):
 
     def test_reset_only_study_site_preserves_other_users_and_sites(self):
         # 1. Создаём пользователя и второй сайт с задачами, черновиком и файлами
-        user = db.create_user(
-            "other@example.com", "Другой Пользователь", "Password123!"
-        )
+        user = db.create_user("other@example.com", "Другой Пользователь", "Password123!")
         other_site = db.create_site(
             "Мой рабочий сайт",
             "work.local",
@@ -54,23 +53,15 @@ class ResetDemoSiteTest(unittest.TestCase):
             owner_user_id=user["id"],
         )
         other_slug = other_site["slug"]
-        git_ops.create_starter_site_files(
-            other_slug, other_site["name"], other_site["domain"]
-        )
+        git_ops.create_starter_site_files(other_slug, other_site["name"], other_site["domain"])
         other_ws = sandbox.get_site_workspace_dir(other_slug)
-        (other_ws / "index.html").write_text(
-            "<html><body>KEEP_OTHER_SITE</body></html>", encoding="utf-8", newline="\n"
-        )
+        (other_ws / "index.html").write_text("<html><body>KEEP_OTHER_SITE</body></html>", encoding="utf-8", newline="\n")
 
-        other_task = db.create_custom_task(
-            "Правка на другом сайте", site_id=other_site["id"]
-        )
+        other_task = db.create_custom_task("Правка на другом сайте", site_id=other_site["id"])
         other_staging = self.staging_dir / f"task_{other_task}"
         other_staging.mkdir(parents=True, exist_ok=True)
         (other_staging / "keep.txt").write_text("keep", encoding="utf-8")
-        db.save_constructor_draft(
-            other_site["id"], user["id"], "index.html", changes=[{"op": "keep"}]
-        )
+        db.save_constructor_draft(other_site["id"], user["id"], "index.html", changes=[{"op": "keep"}])
 
         # 2. Меняем учебный сайт: файлы, коммит, задача, черновик, архивация, staging
         study_task = db.create_custom_task("Лишняя задача на учебном сайте", site_id=1)
@@ -83,9 +74,7 @@ class ResetDemoSiteTest(unittest.TestCase):
             {"index.html": "<html><body>DIRTY_STUDY_SITE</body></html>"},
             site_slug=sandbox.PRIMARY_SITE_SLUG,
         )
-        db.save_constructor_draft(
-            1, user["id"], "index.html", changes=[{"op": "dirty"}]
-        )
+        db.save_constructor_draft(1, user["id"], "index.html", changes=[{"op": "dirty"}])
         db.archive_site(1, user_id=user["id"])
 
         # 3. Запускаем узкий сброс учебного сайта
@@ -94,26 +83,15 @@ class ResetDemoSiteTest(unittest.TestCase):
         self.assertGreaterEqual(len(res["deleted_task_ids"]), 9)
 
         # 4. Учебный сайт восстановлен
-        orig_index = (
-            (sandbox.SITE_ORIGINAL_DIR / "index.html")
-            .read_text(encoding="utf-8")
-            .replace("\r\n", "\n")
-        )
-        live_index = (
-            (self.ws_dir / "index.html")
-            .read_text(encoding="utf-8")
-            .replace("\r\n", "\n")
-        )
+        orig_index = (sandbox.SITE_ORIGINAL_DIR / "index.html").read_text(encoding="utf-8").replace("\r\n", "\n")
+        live_index = (self.ws_dir / "index.html").read_text(encoding="utf-8").replace("\r\n", "\n")
         self.assertEqual(live_index, orig_index)
         self.assertEqual(len(git_ops.get_git_log(sandbox.PRIMARY_SITE_SLUG)), 1)
         self.assertFalse(study_staging.exists())
 
         study_tasks = db.list_tasks(site_id=1)
         self.assertEqual(len(study_tasks), 8)
-        self.assertEqual(
-            {t["source_message_id"] for t in study_tasks},
-            {"T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8"},
-        )
+        self.assertEqual({t["source_message_id"] for t in study_tasks}, {"T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8"})
         draft_after = db.get_constructor_draft(1, user["id"], "index.html")
         self.assertTrue(draft_after is None or draft_after.get("changes") == [])
         self.assertNotIn(1, db.list_archived_site_ids())
@@ -121,19 +99,12 @@ class ResetDemoSiteTest(unittest.TestCase):
         # 5. Другой пользователь и его сайт не затронуты
         self.assertIsNotNone(db.get_user_by_id(user["id"]))
         self.assertIsNotNone(db.get_site(other_site["id"]))
-        self.assertIn(
-            "KEEP_OTHER_SITE", (other_ws / "index.html").read_text(encoding="utf-8")
-        )
+        self.assertIn("KEEP_OTHER_SITE", (other_ws / "index.html").read_text(encoding="utf-8"))
         self.assertTrue((other_staging / "keep.txt").is_file())
         other_tasks = db.list_tasks(site_id=other_site["id"])
         self.assertEqual(len(other_tasks), 1)
         self.assertEqual(other_tasks[0]["id"], other_task)
-        self.assertEqual(
-            db.get_constructor_draft(other_site["id"], user["id"], "index.html")[
-                "changes"
-            ],
-            [{"op": "keep"}],
-        )
+        self.assertEqual(db.get_constructor_draft(other_site["id"], user["id"], "index.html")["changes"], [{"op": "keep"}])
 
 
 if __name__ == "__main__":

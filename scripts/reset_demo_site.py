@@ -6,7 +6,6 @@
 Запуск:
     python -m scripts.reset_demo_site --yes
 """
-
 import argparse
 import sys
 from pathlib import Path
@@ -38,9 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if not args.yes:
-        print(
-            "Будет сброшен ТОЛЬКО учебный сайт «Центр „Открытый город“» (файлы, задачи, черновики и журнал этого сайта)."
-        )
+        print("Будет сброшен ТОЛЬКО учебный сайт «Центр „Открытый город“» (файлы, задачи, черновики и журнал этого сайта).")
         print("Остальные пользователи и сайты останутся без изменений.")
         confirm = input("Введите СБРОСИТЬ для подтверждения: ").strip()
         if confirm != "СБРОСИТЬ":

@@ -22,9 +22,9 @@ if str(ROOT_DIR) not in sys.path:
 
 os.environ.setdefault("VOICE_PRELOAD", "0")
 
-from backend import db as backend_db
-from backend import server as backend_server
-from backend import speech as backend_speech
+from backend import db as backend_db  # noqa: E402
+from backend import server as backend_server  # noqa: E402
+from backend import speech as backend_speech  # noqa: E402
 
 
 class VoiceEndpointTest(unittest.TestCase):
@@ -48,13 +48,11 @@ class VoiceEndpointTest(unittest.TestCase):
         status, data, headers = cls._raw_request(
             "POST",
             "/api/register",
-            body=json.dumps(
-                {
-                    "email": "voice_tester@example.com",
-                    "name": "Voice Tester",
-                    "password": "StrongPassword123!",
-                }
-            ).encode("utf-8"),
+            body=json.dumps({
+                "email": "voice_tester@example.com",
+                "name": "Voice Tester",
+                "password": "StrongPassword123!",
+            }).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
         assert status in (200, 201), f"register failed: {status} {data}"
@@ -139,9 +137,7 @@ class VoiceEndpointTest(unittest.TestCase):
             conn.close()
 
     def test_missing_library_returns_503(self):
-        with mock.patch.object(
-            backend_speech, "is_library_installed", return_value=False
-        ):
+        with mock.patch.object(backend_speech, "is_library_installed", return_value=False):
             status, data, _ = self._raw_request(
                 "POST",
                 "/api/voice/transcribe",
@@ -171,9 +167,7 @@ class VoiceEndpointTest(unittest.TestCase):
             "elapsed_ms": 420,
             "model": "small",
         }
-        with mock.patch.object(
-            backend_server, "transcribe_audio", return_value=fake_res
-        ) as mocked:
+        with mock.patch.object(backend_server, "transcribe_audio", return_value=fake_res) as mocked:
             # 1. Сырой аудио-поток
             status, data, _ = self._raw_request(
                 "POST",
@@ -193,7 +187,7 @@ class VoiceEndpointTest(unittest.TestCase):
                 "Content-Type: audio/webm\r\n\r\n"
                 "MULTIPART_AUDIO_BYTES\r\n"
                 f"--{boundary}--\r\n"
-            ).encode()
+            ).encode("utf-8")
             status2, data2, _ = self._raw_request(
                 "POST",
                 "/api/voice/transcribe",

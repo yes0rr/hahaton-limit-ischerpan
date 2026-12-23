@@ -12,5 +12,3 @@ site_projects/
 *.log
 .venv/
 venv/
-
-data/uploads/

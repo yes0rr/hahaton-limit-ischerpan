@@ -3,6 +3,7 @@ import json
 import re
 import shutil
 from pathlib import Path
+from typing import Dict, List, Tuple
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SITE_ORIGINAL_DIR = ROOT_DIR / "site_original"
@@ -26,52 +27,15 @@ ALLOWED_SET = set(ALLOWED_FILES)
 ALLOWED_EXTS = {".html", ".htm", ".css", ".js"}
 MAX_EDITABLE_FILE_BYTES = 512 * 1024
 PREVIEW_ASSET_EXTS = {
-    ".html",
-    ".htm",
-    ".css",
-    ".js",
-    ".mjs",
-    ".json",
-    ".webmanifest",
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".gif",
-    ".webp",
-    ".avif",
-    ".svg",
-    ".ico",
-    ".woff",
-    ".woff2",
-    ".ttf",
-    ".otf",
-    ".eot",
-    ".map",
-    ".txt",
-    ".xml",
-    ".mp4",
-    ".webm",
-    ".mp3",
-    ".ogg",
-    ".wav",
+    ".html", ".htm", ".css", ".js", ".mjs", ".json", ".webmanifest",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
+    ".woff", ".woff2", ".ttf", ".otf", ".eot", ".map", ".txt", ".xml",
+    ".mp4", ".webm", ".mp3", ".ogg", ".wav",
 }
 STAGING_COPY_EXTS = {
-    ".mjs",
-    ".json",
-    ".webmanifest",
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".gif",
-    ".webp",
-    ".avif",
-    ".svg",
-    ".ico",
-    ".woff",
-    ".woff2",
-    ".ttf",
-    ".otf",
-    ".eot",
+    ".mjs", ".json", ".webmanifest",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
+    ".woff", ".woff2", ".ttf", ".otf", ".eot",
 }
 
 
@@ -108,7 +72,7 @@ def get_site_original_dir(site_slug: str = PRIMARY_SITE_SLUG) -> Path:
     return SITE_PROJECTS_DIR / clean / "original"
 
 
-def get_site_allowed_files(site_slug: str = PRIMARY_SITE_SLUG) -> list[str]:
+def get_site_allowed_files(site_slug: str = PRIMARY_SITE_SLUG) -> List[str]:
     if site_slug == PRIMARY_SITE_SLUG:
         return list(ALLOWED_FILES)
     ws = get_site_workspace_dir(site_slug)
@@ -116,31 +80,16 @@ def get_site_allowed_files(site_slug: str = PRIMARY_SITE_SLUG) -> list[str]:
         return ["index.html", "styles.css"]
     files = []
     for path in ws.rglob("*"):
-        if (
-            not path.is_file()
-            or path.is_symlink()
-            or not path.resolve().is_relative_to(ws.resolve())
-            or any(
-                part.startswith(".") or part == "node_modules"
-                for part in path.relative_to(ws).parts
-            )
-            or path.suffix.lower() not in ALLOWED_EXTS
-            or path.stat().st_size > MAX_EDITABLE_FILE_BYTES
-        ):
+        if (not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(ws.resolve())
+                or any(part.startswith(".") or part == "node_modules" for part in path.relative_to(ws).parts)
+                or path.suffix.lower() not in ALLOWED_EXTS or path.stat().st_size > MAX_EDITABLE_FILE_BYTES):
             continue
         try:
             path.read_text(encoding="utf-8")
         except (UnicodeError, OSError):
             continue
         files.append(path.relative_to(ws).as_posix())
-    files.sort(
-        key=lambda p: (
-            0
-            if p.lower() in {"index.html", "index.htm"}
-            else (1 if p.lower().endswith((".html", ".htm")) else 2),
-            p,
-        )
-    )
+    files.sort(key=lambda p: (0 if p.lower() in {"index.html", "index.htm"} else (1 if p.lower().endswith((".html", ".htm")) else 2), p))
     return files or ["index.html", "styles.css"]
 
 
@@ -148,11 +97,10 @@ def validate_filename(filename: str, site_slug: str = PRIMARY_SITE_SLUG) -> str:
     if not isinstance(filename, str) or not filename.strip():
         raise SandboxViolation("Пустое имя файла запрещено.")
     clean = filename.strip().replace("\\", "/")
-    clean = clean.removeprefix("./")
+    if clean.startswith("./"):
+        clean = clean[2:]
     parts = clean.split("/")
-    if clean.startswith("/") or any(
-        part in ("", ".", "..") or part.startswith(".") or ":" in part for part in parts
-    ):
+    if (clean.startswith("/") or any(part in ("", ".", "..") or part.startswith(".") or ":" in part for part in parts)):
         raise SandboxViolation(
             f"Доступ запрещён: путь «{filename}» выходит за пределы папки сайта."
         )
@@ -169,9 +117,7 @@ def safe_asset(root: Path, filename: str) -> Path:
     if not clean:
         clean = "index.html"
     parts = clean.split("/")
-    if any(
-        part in ("", ".", "..") or part.startswith(".") or ":" in part for part in parts
-    ):
+    if (any(part in ("", ".", "..") or part.startswith(".") or ":" in part for part in parts)):
         raise SandboxViolation("Недопустимый путь к файлу сайта.")
     path = root.joinpath(*parts)
     if path.is_dir():
@@ -180,32 +126,22 @@ def safe_asset(root: Path, filename: str) -> Path:
             if candidate.is_file():
                 path = candidate
                 break
-    elif (
-        clean == "index.html" and not path.is_file() and (root / "index.htm").is_file()
-    ):
+    elif clean == "index.html" and not path.is_file() and (root / "index.htm").is_file():
         path = root / "index.htm"
-    if (
-        not path.resolve().is_relative_to(root.resolve())
-        or any(p.is_symlink() for p in [path, *path.parents] if p != root)
-        or path.suffix.lower() not in PREVIEW_ASSET_EXTS
-        or not path.is_file()
-        or path.stat().st_size > 5 * 1024 * 1024
-    ):
+    if (not path.resolve().is_relative_to(root.resolve()) or any(p.is_symlink() for p in [path, *path.parents] if p != root)
+            or path.suffix.lower() not in PREVIEW_ASSET_EXTS
+            or not path.is_file() or path.stat().st_size > 5 * 1024 * 1024):
         raise SandboxViolation("Файл сайта недоступен.")
     return path
 
 
 def read_workspace_files(
-    filenames: list[str] | None = None, site_slug: str = PRIMARY_SITE_SLUG
-) -> dict[str, str]:
+    filenames: List[str] | None = None, site_slug: str = PRIMARY_SITE_SLUG
+) -> Dict[str, str]:
     ws = get_site_workspace_dir(site_slug)
     allowed = get_site_allowed_files(site_slug)
-    targets = (
-        allowed
-        if filenames is None
-        else [validate_filename(f, site_slug) for f in filenames]
-    )
-    result: dict[str, str] = {}
+    targets = allowed if filenames is None else [validate_filename(f, site_slug) for f in filenames]
+    result: Dict[str, str] = {}
     for name in targets:
         path = ws / name
         if path.exists():
@@ -213,9 +149,7 @@ def read_workspace_files(
     return result
 
 
-def build_structured_diff(
-    old_text: str, new_text: str, filename: str
-) -> tuple[str, list[dict], int, int]:
+def build_structured_diff(old_text: str, new_text: str, filename: str) -> Tuple[str, List[dict], int, int]:
     old_lines = old_text.replace("\r\n", "\n").splitlines(keepends=True)
     new_lines = new_text.replace("\r\n", "\n").splitlines(keepends=True)
     unified = list(
@@ -228,12 +162,12 @@ def build_structured_diff(
         )
     )
     diff_text = "".join(unified)
-    parsed_lines: list[dict] = []
+    parsed_lines: List[dict] = []
     added = 0
     removed = 0
     for line in unified:
         clean = line.rstrip("\r\n")
-        if clean.startswith(("+++", "---")):
+        if clean.startswith("+++") or clean.startswith("---"):
             kind = "meta"
         elif clean.startswith("@@"):
             kind = "hunk"
@@ -252,8 +186,8 @@ def build_structured_diff(
 def materialize_staging(
     task_id: int,
     attempt_num: int,
-    proposed_files: dict[str, str],
-    declared_task_files: list[str],
+    proposed_files: Dict[str, str],
+    declared_task_files: List[str],
     site_slug: str = PRIMARY_SITE_SLUG,
 ) -> dict:
     """
@@ -263,7 +197,7 @@ def materialize_staging(
     if not proposed_files:
         raise SandboxViolation("Агент не предложил ни одного файла для изменения.")
 
-    validated: dict[str, str] = {}
+    validated: Dict[str, str] = {}
     for raw_name, content in proposed_files.items():
         clean_name = validate_filename(raw_name, site_slug)
         if not isinstance(content, str) or not content.strip():
@@ -295,26 +229,22 @@ def materialize_staging(
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content.replace("\r\n", "\n"), encoding="utf-8", newline="\n")
 
-    changed_files: list[str] = []
-    out_of_scope_files: list[str] = []
-    diff_parts: list[str] = []
-    diff_files: list[dict] = []
+    changed_files: List[str] = []
+    out_of_scope_files: List[str] = []
+    diff_parts: List[str] = []
+    diff_files: List[dict] = []
     declared_set = set(declared_task_files or [])
 
     for name, new_content in validated.items():
         old_content = base_files.get(name, "")
         target = staging_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            new_content.replace("\r\n", "\n"), encoding="utf-8", newline="\n"
-        )
+        target.write_text(new_content.replace("\r\n", "\n"), encoding="utf-8", newline="\n")
         if old_content.replace("\r\n", "\n") != new_content.replace("\r\n", "\n"):
             changed_files.append(name)
             if declared_set and name not in declared_set:
                 out_of_scope_files.append(name)
-            d_text, d_lines, added, removed = build_structured_diff(
-                old_content, new_content, name
-            )
+            d_text, d_lines, added, removed = build_structured_diff(old_content, new_content, name)
             diff_parts.append(d_text)
             diff_files.append(
                 {

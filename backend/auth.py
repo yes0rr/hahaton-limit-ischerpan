@@ -5,7 +5,8 @@ import re
 import secrets
 import threading
 import time
-from http.cookies import CookieError, SimpleCookie
+from http.cookies import SimpleCookie
+from typing import Dict, List, Tuple
 
 SESSION_COOKIE_NAME = "nm_session"
 SESSION_TTL_SECONDS = 7 * 24 * 60 * 60  # 7 дней
@@ -27,26 +28,26 @@ _RATE_LIMIT_WINDOW_SEC = 10 * 60  # 10 минут
 _RATE_LIMIT_SWEEP_INTERVAL_SEC = 5 * 60  # чистим устаревшие ключи раз в 5 минут
 _rate_lock = threading.Lock()
 _last_rate_sweep = 0.0
-_failed_logins_pair: dict[tuple[str, str], list[float]] = {}
-_failed_logins_email: dict[str, list[float]] = {}
-_failed_logins_ip: dict[str, list[float]] = {}
-_register_attempts_ip: dict[str, list[float]] = {}
-_failed_pw_change_user: dict[int, list[float]] = {}
-_failed_pw_change_ip: dict[str, list[float]] = {}
+_failed_logins_pair: Dict[Tuple[str, str], List[float]] = {}
+_failed_logins_email: Dict[str, List[float]] = {}
+_failed_logins_ip: Dict[str, List[float]] = {}
+_register_attempts_ip: Dict[str, List[float]] = {}
+_failed_pw_change_user: Dict[int, List[float]] = {}
+_failed_pw_change_ip: Dict[str, List[float]] = {}
 
 
 def normalize_email(email: str) -> str:
     return str(email or "").strip().lower()
 
 
-def validate_email(email: str) -> tuple[bool, str]:
+def validate_email(email: str) -> Tuple[bool, str]:
     norm = normalize_email(email)
     if not norm or len(norm) > 254 or not _EMAIL_RE.match(norm):
         return False, "Введите корректный адрес электронной почты."
     return True, norm
 
 
-def validate_name(name: str) -> tuple[bool, str]:
+def validate_name(name: str) -> Tuple[bool, str]:
     cleaned = str(name or "").strip()
     if not cleaned:
         return False, "Укажите имя."
@@ -55,7 +56,7 @@ def validate_name(name: str) -> tuple[bool, str]:
     return True, cleaned
 
 
-def validate_password(password: str) -> tuple[bool, str]:
+def validate_password(password: str) -> Tuple[bool, str]:
     raw = str(password or "")
     if len(raw) < 8:
         return False, "Пароль должен содержать не менее 8 символов."
@@ -101,7 +102,7 @@ def verify_password(password: str, stored_hash: str) -> bool:
             dklen=len(expected),
             maxmem=max(_SCRYPT_MAXMEM, 128 * r * n * 2),
         )
-    except (ValueError, TypeError):
+    except Exception:
         return False
     return hmac.compare_digest(dk, expected)
 
@@ -110,7 +111,7 @@ def hash_session_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
-def generate_session_token() -> tuple[str, str]:
+def generate_session_token() -> Tuple[str, str]:
     raw = secrets.token_urlsafe(32)
     return raw, hash_session_token(raw)
 
@@ -121,7 +122,7 @@ def parse_session_cookie(cookie_header: str) -> str:
     jar = SimpleCookie()
     try:
         jar.load(cookie_header)
-    except (CookieError, ValueError, TypeError):
+    except Exception:
         return ""
     morsel = jar.get(SESSION_COOKIE_NAME)
     if not morsel:
@@ -129,9 +130,7 @@ def parse_session_cookie(cookie_header: str) -> str:
     return morsel.value.strip()
 
 
-def build_session_cookie(
-    raw_token: str, secure: bool = False, max_age: int = SESSION_TTL_SECONDS
-) -> str:
+def build_session_cookie(raw_token: str, secure: bool = False, max_age: int = SESSION_TTL_SECONDS) -> str:
     parts = [
         f"{SESSION_COOKIE_NAME}={raw_token}",
         "HttpOnly",
@@ -148,7 +147,7 @@ def build_clear_session_cookie(secure: bool = False) -> str:
     return build_session_cookie("", secure=secure, max_age=0)
 
 
-def _prune(bucket: dict, key, cutoff: float) -> list[float]:
+def _prune(bucket: dict, key, cutoff: float) -> List[float]:
     timestamps = [t for t in bucket.get(key, []) if t > cutoff]
     if timestamps:
         bucket[key] = timestamps
@@ -186,16 +185,11 @@ def check_login_rate_limit(client_ip: str, email_lower: str) -> bool:
         _sweep_stale_buckets(now, cutoff)
         if len(_prune(_failed_logins_pair, pair_key, cutoff)) >= _RATE_LIMIT_MAX_FAILS:
             return False
-        if (
-            email_key
-            and len(_prune(_failed_logins_email, email_key, cutoff))
-            >= _RATE_LIMIT_MAX_FAILS
-        ):
+        if email_key and len(_prune(_failed_logins_email, email_key, cutoff)) >= _RATE_LIMIT_MAX_FAILS:
             return False
-        return (
-            not len(_prune(_failed_logins_ip, ip_key, cutoff))
-            >= _RATE_LIMIT_IP_MAX_FAILS
-        )
+        if len(_prune(_failed_logins_ip, ip_key, cutoff)) >= _RATE_LIMIT_IP_MAX_FAILS:
+            return False
+        return True
 
 
 def record_login_failure(client_ip: str, email_lower: str) -> None:
@@ -258,10 +252,9 @@ def check_password_change_rate_limit(client_ip: str, user_id: int) -> bool:
         _sweep_stale_buckets(now, cutoff)
         if len(_prune(_failed_pw_change_user, user_id, cutoff)) >= _PW_CHANGE_LIMIT_MAX:
             return False
-        return (
-            not len(_prune(_failed_pw_change_ip, ip_key, cutoff))
-            >= _PW_CHANGE_IP_LIMIT_MAX
-        )
+        if len(_prune(_failed_pw_change_ip, ip_key, cutoff)) >= _PW_CHANGE_IP_LIMIT_MAX:
+            return False
+        return True
 
 
 def record_password_change_failure(client_ip: str, user_id: int) -> None:

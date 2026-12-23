@@ -9,8 +9,8 @@ from pathlib import Path
 from unittest import mock
 
 import backend.db as db_mod
-import backend.git_ops as git_ops_mod
 import backend.llm_service as llm_mod
+import backend.git_ops as git_ops_mod
 import backend.sandbox as sandbox_mod
 import backend.server as server_mod
 
@@ -65,11 +65,7 @@ class LlmDefaultsAndDemoFlagTest(unittest.TestCase):
         return sc.split(";", 1)[0]
 
     def test_01_load_env_config_defaults_to_local_ollama_qwen(self):
-        with mock.patch.dict(
-            os.environ,
-            {"LLM_BASE_URL": "", "LLM_MODEL": "", "LLM_API_KEY": ""},
-            clear=False,
-        ):
+        with mock.patch.dict(os.environ, {"LLM_BASE_URL": "", "LLM_MODEL": "", "LLM_API_KEY": ""}, clear=False):
             cfg = llm_mod.load_env_config()
             self.assertEqual(cfg["LLM_BASE_URL"], "http://127.0.0.1:11434/v1")
             self.assertEqual(cfg["LLM_MODEL"], "qwen3:4b")
@@ -80,11 +76,7 @@ class LlmDefaultsAndDemoFlagTest(unittest.TestCase):
         external_cases = [
             ("https://gigachat.devices.sberbank.ru/api/v1", "GigaChat", "secret-giga"),
             ("https://openrouter.ai/api/v1", "openai/gpt-4o-mini", "sk-or-123"),
-            (
-                "https://generativelanguage.googleapis.com/v1beta",
-                "gemini-2.0-flash",
-                "AIza123",
-            ),
+            ("https://generativelanguage.googleapis.com/v1beta", "gemini-2.0-flash", "AIza123"),
         ]
         for url, model, key in external_cases:
             with mock.patch.dict(
@@ -137,9 +129,7 @@ class LlmDefaultsAndDemoFlagTest(unittest.TestCase):
                 },
                 cookie=cookie,
             )
-        self.assertEqual(
-            st_c, 422, f"Expected 422 instead of 500, got {st_c}: {body_c}"
-        )
+        self.assertEqual(st_c, 422, f"Expected 422 instead of 500, got {st_c}: {body_c}")
         err = body_c.get("error", "")
         self.assertIn("Ollama", err)
         self.assertNotIn("GigaChat", err)
@@ -160,9 +150,7 @@ class LlmDefaultsAndDemoFlagTest(unittest.TestCase):
             self.assertTrue(me_data2.get("demo_login_enabled"))
 
     def test_05_frontend_has_no_external_presets_and_migrates_legacy_config(self):
-        app_js = (
-            Path(__file__).resolve().parent.parent / "frontend" / "app.js"
-        ).read_text(encoding="utf-8")
+        app_js = (Path(__file__).resolve().parent.parent / "frontend" / "app.js").read_text(encoding="utf-8")
         self.assertNotIn("presetGigaChat", app_js)
         self.assertNotIn("presetOpenRouter", app_js)
         self.assertNotIn("presetGemini", app_js)

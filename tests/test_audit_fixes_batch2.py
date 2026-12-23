@@ -9,7 +9,6 @@
 - 14: устаревшие /api/constructor/generate и /api/constructor/ask удалены (404)
 - 18: viewport в frontend/index.html разрешает масштабирование на телефоне
 """
-
 import json
 import os
 import subprocess
@@ -32,9 +31,7 @@ class ApiClient:
     def __init__(self, base_url: str):
         self.base_url = base_url.rstrip("/")
         self.jar = CookieJar()
-        self.opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(self.jar)
-        )
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
 
     def request(self, method: str, path: str, body=None, headers=None):
         url = self.base_url + path
@@ -78,9 +75,7 @@ class AuditFixesBatch2Test(unittest.TestCase):
         deadline = time.time() + 10
         while time.time() < deadline:
             try:
-                with urllib.request.urlopen(
-                    cls.base_url + "/api/me?optional=1", timeout=2
-                ) as r:
+                with urllib.request.urlopen(cls.base_url + "/api/me?optional=1", timeout=2) as r:
                     if r.status == 200:
                         break
             except Exception:
@@ -118,22 +113,14 @@ class AuditFixesBatch2Test(unittest.TestCase):
             st, _ = c.request(
                 "POST",
                 "/api/register",
-                {
-                    "name": "Spam",
-                    "email": f"spam_{ts}_{i}@test.local",
-                    "password": "Password123!",
-                },
+                {"name": "Spam", "email": f"spam_{ts}_{i}@test.local", "password": "Password123!"},
                 headers={"X-Forwarded-For": spam_ip},
             )
             self.assertIn(st, (201, 409))
         st11, body11 = c.request(
             "POST",
             "/api/register",
-            {
-                "name": "Spam",
-                "email": f"spam_{ts}_11@test.local",
-                "password": "Password123!",
-            },
+            {"name": "Spam", "email": f"spam_{ts}_11@test.local", "password": "Password123!"},
             headers={"X-Forwarded-For": spam_ip},
         )
         self.assertEqual(st11, 429)
@@ -152,14 +139,12 @@ class AuditFixesBatch2Test(unittest.TestCase):
         self.assertEqual(st_del, 200)
         st_get, _ = c.request("GET", f"/api/tasks?site_id={sid}")
         self.assertEqual(st_get, 404)
-        st_post, _ = c.request(
-            "POST", "/api/tasks", {"source_message": "Правка", "site_id": sid}
-        )
+        st_post, _ = c.request("POST", "/api/tasks", {"source_message": "Правка", "site_id": sid})
         self.assertEqual(st_post, 404)
 
     def test_03_demo_login_preserves_settings_and_system_theme(self):
         c = ApiClient(self.base_url)
-        st1, _d1 = c.request("POST", "/api/demo-login", {})
+        st1, d1 = c.request("POST", "/api/demo-login", {})
         self.assertEqual(st1, 200)
         st_p, patched = c.request(
             "PATCH",
@@ -214,10 +199,7 @@ class AuditFixesBatch2Test(unittest.TestCase):
             st_bad, _ = c1.request(
                 "PATCH",
                 "/api/me",
-                {
-                    "current_password": "WrongPassword999!",
-                    "new_password": "AnotherPassword789!",
-                },
+                {"current_password": "WrongPassword999!", "new_password": "AnotherPassword789!"},
                 headers={"X-Forwarded-For": "10.0.0.3"},
             )
             self.assertEqual(st_bad, 400)
@@ -231,9 +213,7 @@ class AuditFixesBatch2Test(unittest.TestCase):
 
     def test_05_legacy_constructor_endpoints_removed(self):
         c, _, _ = self._register_fresh("leg", ip="10.0.0.4")
-        st_g, _ = c.request(
-            "POST", "/api/constructor/generate", {"description": "test"}
-        )
+        st_g, _ = c.request("POST", "/api/constructor/generate", {"description": "test"})
         self.assertEqual(st_g, 404)
         st_a, _ = c.request("POST", "/api/constructor/ask", {"question": "test"})
         self.assertEqual(st_a, 404)
