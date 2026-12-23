@@ -1360,6 +1360,59 @@
     renderPanel();
   }
 
+  function captureBuilderScroll(root) {
+    const map = {};
+    root.querySelectorAll("[data-scroll-key]").forEach(function (el) {
+      const k = el.getAttribute("data-scroll-key");
+      if (!k) return;
+      map[k] = {
+        top: el.scrollTop,
+        left: el.scrollLeft,
+        scrollHeight: el.scrollHeight,
+        atBottom: (el.scrollHeight - el.scrollTop - el.clientHeight) < 40,
+      };
+    });
+    let focusInfo = null;
+    const active = document.activeElement;
+    if (active && root.contains(active) && active.id) {
+      focusInfo = { id: active.id, start: null, end: null };
+      const tag = (active.tagName || "").toLowerCase();
+      if (tag === "textarea" || (tag === "input" && /^(text|search|email|password|url|tel|number)$/i.test(active.type || "text"))) {
+        try { focusInfo.start = active.selectionStart; focusInfo.end = active.selectionEnd; } catch (_) {}
+      }
+    }
+    return { map: map, focusInfo: focusInfo, winX: window.scrollX, winY: window.scrollY };
+  }
+
+  function restoreBuilderScroll(root, saved) {
+    if (!saved) return;
+    if (saved.focusInfo && saved.focusInfo.id) {
+      const t = root.querySelector("#" + saved.focusInfo.id);
+      if (t && !t.disabled) {
+        try { t.focus({ preventScroll: true }); } catch (_) {}
+        if (saved.focusInfo.start !== null && typeof t.setSelectionRange === "function") {
+          try { t.setSelectionRange(saved.focusInfo.start, saved.focusInfo.end); } catch (_) {}
+        }
+      }
+    }
+    const apply = function () {
+      root.querySelectorAll("[data-scroll-key]").forEach(function (el) {
+        const k = el.getAttribute("data-scroll-key");
+        const pos = saved.map[k];
+        if (!pos) return;
+        if (k === "builder-chat-log" && pos.atBottom && el.scrollHeight > pos.scrollHeight + 4) {
+          el.scrollTop = el.scrollHeight;
+        } else {
+          el.scrollTop = pos.top;
+          el.scrollLeft = pos.left;
+        }
+      });
+      window.scrollTo(saved.winX, saved.winY);
+    };
+    apply();
+    requestAnimationFrame(apply);
+  }
+
   function renderPanel() {
     const root = document.getElementById("builderPanelRoot");
     if (!root) return;
@@ -1367,6 +1420,7 @@
       root.innerHTML = "";
       return;
     }
+    const savedBuilderScroll = captureBuilderScroll(root);
 
     const sel = bState.selected;
     const selColorHex = sel ? rgbToHex(sel.color) : "#0f172a";
@@ -1478,7 +1532,7 @@
             '<button type="button" class="btn btn-ghost btn-xs" data-bd-chat-sample="Добавь блок с контактами">Контакты</button>' +
             '<button type="button" class="btn btn-ghost btn-xs" data-bd-chat-sample="Сделай текст крупнее">Текст крупнее</button>' +
           '</div>' +
-          '<div class="builder-chat-log" id="bdChatLog">' +
+          '<div class="builder-chat-log" id="bdChatLog" data-scroll-key="builder-chat-log">' +
             (bState.chatMessages.length === 0
               ? '<div class="builder-muted">Напишите вопрос о сайте или точечную правку: например, «сделай кнопку Записаться под заголовком», «поменяй цвет шапки на тёмно-зелёный» или «добавь блок с контактами».</div>'
               : bState.chatMessages.map(function (m, idx) {
@@ -1516,7 +1570,7 @@
     }
 
     const diffHtml = bState.showDiff && bState.changes.length
-      ? '<div class="builder-diff-list">' +
+      ? '<div class="builder-diff-list" data-scroll-key="builder-diff-list">' +
           bState.changes.map(function (c, i) {
             return '<div class="builder-diff-row">' + (i + 1) + '. <code>' + esc(c.selector.slice(0, 26)) + '</code>: ' + esc(c.summary) + '</div>';
           }).join("") +
@@ -1544,8 +1598,8 @@
           '<button type="button" class="btn btn-outline btn-xs" id="btnBdDraft">Черновик</button>' +
         '</div>' +
       '</div>' +
-      '<div class="builder-scroll-area" id="builderScrollArea">' +
-        '<div class="builder-hints-box' + (hintsAreCollapsed ? ' is-collapsed' : '') + '">' +
+      '<div class="builder-scroll-area" id="builderScrollArea" data-scroll-key="builder-scroll-area">' +
+        '<div class="builder-hints-box' + (hintsAreCollapsed ? ' is-collapsed' : '') + '" data-scroll-key="builder-hints-box">' +
           '<div class="builder-hints-head">' +
             '<div class="builder-hints-title">Что можно улучшить (' + bState.hints.length + ')</div>' +
             '<div class="builder-hints-head-actions">' +
@@ -1586,7 +1640,7 @@
           '<button type="button" class="builder-tab ' + (bState.tab === "block" ? "active" : "") + '" data-bd-tab="block">Блок</button>' +
           '<button type="button" class="builder-tab ' + (bState.tab === "chat" ? "active" : "") + '" data-bd-tab="chat">Чат с ИИ</button>' +
         '</div>' +
-        '<div class="builder-body">' + tabBody + '</div>' +
+        '<div class="builder-body" data-scroll-key="builder-body">' + tabBody + '</div>' +
       '</div>' +
       dockedChatForm +
       '<div class="builder-foot">' +
@@ -1598,6 +1652,7 @@
       '</div>';
 
     bindPanelEvents(root);
+    restoreBuilderScroll(root, savedBuilderScroll);
   }
 
   function bindPanelEvents(root) {

@@ -1095,7 +1095,7 @@
           <h3>${esc(title)}</h3>
           <button type="button" class="btn btn-ghost btn-xs" id="modalCloseBtn">✕</button>
         </div>
-        <div class="modal-body">${bodyHtml}</div>
+        <div class="modal-body" data-scroll-key="modal-body">${bodyHtml}</div>
         ${footHtml ? `<div class="modal-foot">${footHtml}</div>` : ""}
       </div>
     `;
@@ -2783,7 +2783,7 @@
   function renderAuth() {
     const isReg = state.authTab === "register";
     return `
-      <div class="auth-page">
+      <div class="auth-page" data-scroll-key="auth-page">
         <header class="auth-header">
           <div class="brand">
             <div class="brand-mark">N</div>
@@ -2925,7 +2925,7 @@
   function renderStandardSidebar(mode = "nav") {
     const p = state.profile || { name: "Пользователь" };
     return `
-      <aside class="sidebar">
+      <aside class="sidebar" data-scroll-key="sidebar">
         <div class="brand">
           <div class="brand-mark sm">N</div>
           <div>
@@ -2979,7 +2979,7 @@
   function renderEmptyWorkspace() {
     const firstName = String((state.profile && state.profile.name) || "Пользователь").split(/\s+/)[0];
     return `
-      <div class="shell">
+      <div class="shell" data-scroll-key="shell">
         ${renderStandardSidebar("empty")}
 
         <section class="chat-col">
@@ -3029,7 +3029,7 @@
           </div>
         </section>
 
-        <section class="preview-col">
+        <section class="preview-col" data-scroll-key="preview-col">
           <div class="col-head">
             <div class="col-head-left">
               ${ICONS.monitor}
@@ -3040,7 +3040,7 @@
             <button type="button" class="preview-tab" disabled>До</button>
             <button type="button" class="preview-tab" disabled>После</button>
           </div>
-          <div class="preview-stage">
+          <div class="preview-stage" data-scroll-key="preview-stage">
             <div class="preview-empty">
               <svg width="72" height="58" viewBox="0 0 72 58" fill="none">
                 <rect x="6" y="8" width="60" height="42" rx="7" fill="#eef4ff" stroke="#a5b8d9" stroke-width="2"/>
@@ -3389,7 +3389,7 @@
     `).join("");
 
     const examplesHtml = state.examplesOpen ? `
-      <div class="examples-popover">
+      <div class="examples-popover" data-scroll-key="examples-popover">
         <div style="font-weight:700;font-size:12px;padding:4px 8px;color:var(--text-muted)">Готовые сообщения кейса (T1–T8)</div>
         ${state.tasks.map((t) => `
           <button type="button" class="example-row" data-preset-task="${t.id}">
@@ -3404,7 +3404,7 @@
     ` : "";
 
     return `
-      <div class="shell ${state.builderActive ? "builder-open" : ""}">
+      <div class="shell ${state.builderActive ? "builder-open" : ""}" data-scroll-key="shell">
         <nav class="site-rail" aria-label="Сайты и навигация">
           <div class="brand-mark sm">N</div>
           <div class="profile-trigger">
@@ -3414,7 +3414,7 @@
             ${renderProfileMenu(true)}
           </div>
           <button type="button" class="rail-add" id="btnRailAddSite" title="Подключить сайт">+</button>
-          <div class="rail-sites">${railSitesHtml}</div>
+          <div class="rail-sites" data-scroll-key="rail-sites">${railSitesHtml}</div>
           <div class="rail-bottom">
             <button type="button" class="rail-ico-btn" data-nav="sites" title="Мои сайты">${ICONS.layers}</button>
             <button type="button" class="rail-ico-btn" data-nav="profile" title="Профиль">${ICONS.user}</button>
@@ -3431,7 +3431,7 @@
             <button type="button" class="btn btn-ghost btn-xs" id="btnOpenTreeHead" title="Дерево версий и сброс">•••</button>
           </div>
 
-          <div class="tasks-list">
+          <div class="tasks-list" data-scroll-key="tasks-list">
             <button type="button" class="task-row" id="btnCurrentVersionRow">
               <span class="task-row-ico">${ICONS.globe}</span>
               <span class="task-row-body">
@@ -3477,7 +3477,7 @@
             </div>
           </div>
 
-          <div class="chat-feed" id="chatFeed">
+          <div class="chat-feed" id="chatFeed" data-scroll-key="chat-feed">
             ${renderTaskChat(task, site)}
           </div>
 
@@ -3510,7 +3510,7 @@
         </section>
 
         <div class="preview-resizer" id="previewResizer" title="Потяните, чтобы изменить ширину предпросмотра" role="separator" aria-orientation="vertical"></div>
-        <section class="preview-col ${state.previewFullscreen ? "is-fullscreen" : ""}" id="previewCol" ${(!state.builderActive && !state.previewFullscreen && state.previewColWidth) ? `style="width:${Math.min(state.previewColWidth, getPreviewMaxWidth())}px"` : ""}>
+        <section class="preview-col ${state.previewFullscreen ? "is-fullscreen" : ""}" id="previewCol" data-scroll-key="preview-col" ${(!state.builderActive && !state.previewFullscreen && state.previewColWidth) ? `style="width:${Math.min(state.previewColWidth, getPreviewMaxWidth())}px"` : ""}>
           <div class="col-head">
             <div class="col-head-left">
               ${ICONS.monitor}
@@ -3546,7 +3546,7 @@
           </div>
 
           <div class="preview-builder-row ${state.builderActive ? "is-open" : ""}">
-            <div class="preview-stage ${state.pickerActive || state.builderActive ? "picker-on" : ""}">
+            <div class="preview-stage ${state.pickerActive || state.builderActive ? "picker-on" : ""}" data-scroll-key="preview-stage">
               <iframe
                 id="previewIframe"
                 class="preview-iframe"
@@ -3600,9 +3600,9 @@
     }).join("");
 
     return `
-      <div class="shell">
+      <div class="shell" data-scroll-key="shell">
         ${renderStandardSidebar("nav")}
-        <main class="page-main">
+        <main class="page-main" data-scroll-key="page-main-sites">
           <div class="page-head">
             <div>
               <div style="display:flex;align-items:center;gap:8px"><button type="button" class="btn btn-outline btn-xs mobile-menu-btn" id="btnMobileMenu" aria-label="Открыть меню">☰ Меню</button><h1>Мои сайты</h1></div>
@@ -3640,9 +3640,9 @@
     }
     const d = state.settingsDraft;
     return `
-      <div class="shell">
+      <div class="shell" data-scroll-key="shell">
         ${renderStandardSidebar("nav")}
-        <main class="page-main">
+        <main class="page-main" data-scroll-key="page-main-profile">
           <div class="page-head">
             <div>
               <div style="display:flex;align-items:center;gap:8px"><button type="button" class="btn btn-outline btn-xs mobile-menu-btn" id="btnMobileMenu" aria-label="Открыть меню">☰ Меню</button><h1>Профиль</h1></div>
@@ -3716,9 +3716,9 @@
     }
     const d = state.settingsDraft;
     return `
-      <div class="shell">
+      <div class="shell" data-scroll-key="shell">
         ${renderStandardSidebar("nav")}
-        <main class="page-main">
+        <main class="page-main" data-scroll-key="page-main-settings">
           <div class="page-head">
             <div>
               <div style="display:flex;align-items:center;gap:8px"><button type="button" class="btn btn-outline btn-xs mobile-menu-btn" id="btnMobileMenu" aria-label="Открыть меню">☰ Меню</button><h1>Настройки</h1></div>
@@ -3838,7 +3838,7 @@
 
     return `
       <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop">
-        <div class="mobile-drawer" role="dialog" aria-label="Меню навигации">
+        <div class="mobile-drawer" data-scroll-key="mobile-drawer" role="dialog" aria-label="Меню навигации">
           <div class="mobile-drawer-head">
             <strong>${esc((state.profile && state.profile.name) || "Меню")}</strong>
             <button type="button" class="btn btn-ghost btn-sm mobile-drawer-close" id="btnCloseMobileDrawer" aria-label="Закрыть меню">✕</button>
@@ -3875,68 +3875,216 @@
     `;
   }
 
+  let lastRenderedViewKey = null;
+
+  function getCurrentViewKey() {
+    if (!state.authChecked) return "loading";
+    if (!state.profile) return "auth:" + (state.authTab || "login");
+    return "app:" + (state.route || "workspace");
+  }
+
   function captureScrollState() {
-    const feed = document.getElementById("chatFeed");
-    const shell = document.querySelector(".shell");
-    const pageMain = document.querySelector(".page-main");
+    const docEl = document.scrollingElement || document.documentElement;
+    const containers = {};
+    document.querySelectorAll("[data-scroll-key]").forEach((el) => {
+      const key = el.getAttribute("data-scroll-key");
+      if (!key) return;
+      containers[key] = {
+        top: el.scrollTop,
+        left: el.scrollLeft,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        atBottom: (el.scrollHeight - el.scrollTop - el.clientHeight) < 48,
+      };
+    });
+    const byId = {};
+    const appRoot = document.getElementById("app");
+    if (appRoot) {
+      appRoot.querySelectorAll("[id]").forEach((el) => {
+        if (el.hasAttribute("data-scroll-key")) return;
+        if (el.scrollTop > 0 || el.scrollLeft > 0) {
+          byId[el.id] = { top: el.scrollTop, left: el.scrollLeft };
+        }
+      });
+    }
+    let focusInfo = null;
+    const active = document.activeElement;
+    if (active && appRoot && appRoot.contains(active) && active.id) {
+      focusInfo = { id: active.id, start: null, end: null, dir: "none" };
+      const tag = (active.tagName || "").toLowerCase();
+      if (tag === "textarea" || (tag === "input" && /^(text|search|email|password|url|tel)$/i.test(active.type || "text"))) {
+        try {
+          focusInfo.start = active.selectionStart;
+          focusInfo.end = active.selectionEnd;
+          focusInfo.dir = active.selectionDirection || "none";
+        } catch (_) {}
+      }
+    }
     return {
+      viewKey: lastRenderedViewKey,
+      activeTaskId: state.activeTaskId,
       winX: window.scrollX,
       winY: window.scrollY,
-      shellTop: shell ? shell.scrollTop : 0,
-      shellLeft: shell ? shell.scrollLeft : 0,
-      pageMainTop: pageMain ? pageMain.scrollTop : null,
-      pageMainLeft: pageMain ? pageMain.scrollLeft : null,
-      feedTop: feed ? feed.scrollTop : null,
-      feedAtBottom: feed ? (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48) : true,
+      docTop: docEl ? docEl.scrollTop : 0,
+      docLeft: docEl ? docEl.scrollLeft : 0,
+      containers,
+      byId,
+      focusInfo,
     };
   }
 
-  function restoreScrollState(saved, opts = {}) {
-    if (!saved) return;
-    const shell = document.querySelector(".shell");
-    const feed = document.getElementById("chatFeed");
-    const pageMain = document.querySelector(".page-main");
-    if (opts.preserveScroll) {
-      if (shell) {
-        shell.scrollTop = saved.shellTop;
-        shell.scrollLeft = saved.shellLeft;
+  function applyScrollSnapshot(saved, opts = {}, isRouteChange = false) {
+    const docEl = document.scrollingElement || document.documentElement;
+    if (isRouteChange && !opts.preserveScroll) {
+      window.scrollTo(0, 0);
+      if (docEl) { docEl.scrollTop = 0; docEl.scrollLeft = 0; }
+      const shell = document.querySelector("[data-scroll-key='shell']");
+      if (shell) { shell.scrollTop = 0; shell.scrollLeft = 0; }
+      const pm = document.querySelector(".page-main");
+      if (pm) { pm.scrollTop = 0; pm.scrollLeft = 0; }
+      const feed = document.getElementById("chatFeed");
+      if (feed && state.route === "workspace") {
+        feed.scrollTop = feed.scrollHeight;
       }
-      if (pageMain && saved.pageMainTop !== null) {
-        pageMain.scrollTop = saved.pageMainTop;
-        if (saved.pageMainLeft !== null) pageMain.scrollLeft = saved.pageMainLeft;
-      }
-      if (feed && saved.feedTop !== null) {
-        feed.scrollTop = saved.feedTop;
-      }
-      window.scrollTo(saved.winX, saved.winY);
-      requestAnimationFrame(() => {
-        const pm2 = document.querySelector(".page-main");
-        const sh2 = document.querySelector(".shell");
-        if (pm2 && saved.pageMainTop !== null) pm2.scrollTop = saved.pageMainTop;
-        if (sh2) sh2.scrollTop = saved.shellTop;
-      });
       return;
     }
-    if (feed && state.route === "workspace") {
-      if (saved.feedTop === null || saved.feedAtBottom || opts.scrollChatToBottom) {
-        feed.scrollTop = feed.scrollHeight;
-      } else {
-        feed.scrollTop = saved.feedTop;
+
+    document.querySelectorAll("[data-scroll-key]").forEach((el) => {
+      const key = el.getAttribute("data-scroll-key");
+      const pos = saved.containers && saved.containers[key];
+      if (key === "chat-feed") {
+        const taskSwitched = saved.activeTaskId !== state.activeTaskId;
+        const grewWhileAtBottom = Boolean(pos && pos.atBottom && el.scrollHeight > pos.scrollHeight + 4);
+        if (!pos || opts.scrollChatToBottom || taskSwitched || grewWhileAtBottom) {
+          el.scrollTop = el.scrollHeight;
+        } else {
+          el.scrollTop = pos.top;
+          el.scrollLeft = pos.left;
+        }
+        return;
+      }
+      if (!pos) return;
+      el.scrollTop = pos.top;
+      el.scrollLeft = pos.left;
+    });
+
+    if (saved.byId) {
+      Object.keys(saved.byId).forEach((id) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.scrollTop = saved.byId[id].top;
+        el.scrollLeft = saved.byId[id].left;
+      });
+    }
+
+    window.scrollTo(saved.winX, saved.winY);
+    if (docEl && (docEl.scrollTop !== saved.docTop || docEl.scrollLeft !== saved.docLeft)) {
+      docEl.scrollTop = saved.docTop;
+      docEl.scrollLeft = saved.docLeft;
+    }
+  }
+
+  function restoreScrollState(saved, opts = {}, nextViewKey = "") {
+    if (!saved) return;
+    const isRouteChange = Boolean(saved.viewKey && nextViewKey && saved.viewKey !== nextViewKey);
+
+    if (!isRouteChange && saved.focusInfo && saved.focusInfo.id) {
+      const target = document.getElementById(saved.focusInfo.id);
+      if (target && !target.disabled) {
+        try { target.focus({ preventScroll: true }); } catch (_) { try { target.focus(); } catch (__) {} }
+        if (saved.focusInfo.start !== null && typeof target.setSelectionRange === "function") {
+          try {
+            target.setSelectionRange(saved.focusInfo.start, saved.focusInfo.end, saved.focusInfo.dir);
+          } catch (_) {}
+        }
       }
     }
+
+    applyScrollSnapshot(saved, opts, isRouteChange);
+    requestAnimationFrame(() => {
+      applyScrollSnapshot(saved, opts, isRouteChange);
+    });
+  }
+
+  function syncElementAttrs(target, source, skipAttrs = new Set()) {
+    Array.from(target.attributes).forEach((a) => {
+      if (skipAttrs.has(a.name)) return;
+      if (!source.hasAttribute(a.name)) target.removeAttribute(a.name);
+    });
+    Array.from(source.attributes).forEach((a) => {
+      if (skipAttrs.has(a.name)) return;
+      if (target.getAttribute(a.name) !== a.value) target.setAttribute(a.name, a.value);
+    });
+  }
+
+  function patchKeepingChild(parent, newParent, keepChild, newKeepChild) {
+    const newChildren = Array.from(newParent.childNodes);
+    const keepIdx = newChildren.indexOf(newKeepChild);
+    if (keepIdx === -1) return false;
+
+    while (keepChild.previousSibling) {
+      parent.removeChild(keepChild.previousSibling);
+    }
+    while (keepChild.nextSibling) {
+      parent.removeChild(keepChild.nextSibling);
+    }
+    for (let i = 0; i < keepIdx; i++) {
+      parent.insertBefore(newChildren[i], keepChild);
+    }
+    for (let i = keepIdx + 1; i < newChildren.length; i++) {
+      parent.appendChild(newChildren[i]);
+    }
+    return true;
+  }
+
+  function tryPatchWorkspaceKeepingIframe(app, newHtml) {
+    const curIframe = document.getElementById("previewIframe");
+    if (!curIframe || !app.contains(curIframe) || !curIframe.hasAttribute("srcdoc")) return false;
+    const curStage = curIframe.parentElement;
+    const curRow = curStage && curStage.classList.contains("preview-stage") ? curStage.parentElement : null;
+    const curCol = curRow && curRow.classList.contains("preview-builder-row") ? curRow.parentElement : null;
+    const curShell = curCol && curCol.id === "previewCol" ? curCol.parentElement : null;
+    if (!curShell || curShell.parentElement !== app) return false;
+
+    const tmp = document.createElement("div");
+    tmp.innerHTML = newHtml;
+    const newIframe = tmp.querySelector("#previewIframe");
+    if (!newIframe) return false;
+    const newStage = newIframe.parentElement;
+    const newRow = newStage && newStage.classList.contains("preview-stage") ? newStage.parentElement : null;
+    const newCol = newRow && newRow.classList.contains("preview-builder-row") ? newRow.parentElement : null;
+    const newShell = newCol && newCol.id === "previewCol" ? newCol.parentElement : null;
+    if (!newShell || newShell.parentElement !== tmp) return false;
+
+    syncElementAttrs(curShell, newShell);
+    syncElementAttrs(curCol, newCol);
+    syncElementAttrs(curRow, newRow);
+    syncElementAttrs(curStage, newStage);
+    syncElementAttrs(curIframe, newIframe, new Set(["src", "srcdoc", "data-loaded-key", "data-builder-url"]));
+
+    patchKeepingChild(app, tmp, curShell, newShell);
+    patchKeepingChild(curShell, newShell, curCol, newCol);
+    patchKeepingChild(curCol, newCol, curRow, newRow);
+    patchKeepingChild(curRow, newRow, curStage, newStage);
+    patchKeepingChild(curStage, newStage, curIframe, newIframe);
+    return true;
   }
 
   function render(opts = {}) {
     document.body.classList.toggle("mobile-drawer-open", Boolean(state.mobileMenuOpen && state.profile));
     const app = document.getElementById("app");
     const savedScroll = captureScrollState();
+    const nextViewKey = getCurrentViewKey();
     if (!state.authChecked) {
-      app.innerHTML = '<div class="auth-page" style="align-items:center;justify-content:center;color:var(--text-muted)">Загрузка...</div>';
+      app.innerHTML = '<div class="auth-page" data-scroll-key="auth-page" style="align-items:center;justify-content:center;color:var(--text-muted)">Загрузка...</div>';
+      lastRenderedViewKey = nextViewKey;
       return;
     }
     if (!state.profile) {
       app.innerHTML = renderAuth();
+      lastRenderedViewKey = nextViewKey;
       bindAuthEvents();
+      restoreScrollState(savedScroll, opts, nextViewKey);
       return;
     }
 
@@ -3947,10 +4095,15 @@
     } else if (state.route === "settings") {
       app.innerHTML = renderSettings() + renderMobileDrawer();
     } else {
-      app.innerHTML = renderWorkspace() + renderMobileDrawer();
+      const wsHtml = renderWorkspace() + renderMobileDrawer();
+      const sameWorkspace = savedScroll.viewKey === "app:workspace";
+      if (!sameWorkspace || !tryPatchWorkspaceKeepingIframe(app, wsHtml)) {
+        app.innerHTML = wsHtml;
+      }
     }
+    lastRenderedViewKey = nextViewKey;
     bindAppEvents();
-    restoreScrollState(savedScroll, opts);
+    restoreScrollState(savedScroll, opts, nextViewKey);
   }
 
   async function completeServerAuth(user, isNewRegistration = false) {
