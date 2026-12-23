@@ -1,120 +1,77 @@
-"""Same-origin access for the hosted panel; the team and demo servers stay on loopback."""
+"""Transparent reverse proxy for the hosted panel (no roles; DB accounts in server.py)."""
 
-import hashlib
-import hmac
 import http.client
 import json
 import os
 import re
-import secrets
-import threading
-import time
-from collections import deque
-from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 
-COOKIE = "__Host-nm-panel"
-SESSION_TTL = 12 * 60 * 60
-MAX_SESSIONS = 512
-MAX_BODY = 2 * 1024 * 1024
-PUBLIC_ASSETS = {"/", "/index.html", "/app.js", "/styles.css"}
-TEAM_PROFILE = {"name": "Команда", "email": "team@example.invalid", "avatar": ""}
-DEMO_PROFILE = {"name": "Демо-аккаунт", "email": "demo@example.invalid", "avatar": ""}
-SITE_POLICY = (
-    "sandbox allow-scripts; default-src 'none'; "
-    "script-src https://yes0rr-notamedia-panel.loophole.site 'unsafe-inline'; "
-    "style-src https://yes0rr-notamedia-panel.loophole.site 'unsafe-inline'; "
-    "img-src https://yes0rr-notamedia-panel.loophole.site data:; connect-src 'none'; "
-    "form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+MAX_BODY = 4 * 1024 * 1024
+FORWARDED_REQUEST_HEADERS = (
+    "Content-Type",
+    "Cookie",
+    "Accept",
+    "Origin",
+    "Referer",
+    "User-Agent",
+    "X-Forwarded-Proto",
+    "X-Forwarded-For",
+)
+FORWARDED_RESPONSE_HEADERS = (
+    "Content-Type",
+    "Cache-Control",
+    "Location",
 )
 
 
-def password_digest(password, salt):
-    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=32768, r=8, p=1, maxmem=64 * 1024 * 1024)
-
-
-def session_header(token="", age=0):
-    return f"{COOKIE}={token}; Path=/; Max-Age={age}; Secure; HttpOnly; SameSite=Lax"
-
-
-class Access:
-    def __init__(self, hash_file, team_port, demo_port):
-        with open(hash_file, encoding="utf-8") as file:
-            data = json.load(file)
-        self.salt = bytes.fromhex(data["salt"])
-        self.digest = bytes.fromhex(data["digest"])
-        self.ports = {"team": team_port, "demo": demo_port}
-        self.sessions = {}
-        self.attempts = deque()
-        self.lock = threading.Lock()
-
-    def login(self, username, password):
-        if not isinstance(username, str) or not isinstance(password, str) or len(password) > 256:
-            return 400, None
-        now = time.monotonic()
-        with self.lock:
-            while self.attempts and self.attempts[0] <= now - 60:
-                self.attempts.popleft()
-            if len(self.attempts) >= 30:
-                return 429, None
-            self.attempts.append(now)
-        valid = hmac.compare_digest(password_digest(password, self.salt), self.digest)
-        if username != "team" or not valid:
-            return 401, None
-        return 200, self.issue("team")
-
-    def issue(self, role):
-        now = time.monotonic()
-        with self.lock:
-            self.sessions = {key: value for key, value in self.sessions.items() if value[1] > now}
-            if len(self.sessions) >= MAX_SESSIONS:
-                # Demo traffic cannot evict an active team session.
-                demo = next((key for key, value in self.sessions.items() if value[0] == "demo"), None)
-                if demo is None:
-                    return None
-                del self.sessions[demo]
-            token = secrets.token_urlsafe(32)
-            self.sessions[token] = (role, now + SESSION_TTL)
-            return token
-
-    def role(self, token):
-        with self.lock:
-            entry = self.sessions.get(token)
-            return entry[0] if entry and entry[1] > time.monotonic() else None
-
-    def revoke(self, token):
-        with self.lock:
-            self.sessions.pop(token, None)
-
-
-def public_profile(role):
-    return {"role": role, "profile": TEAM_PROFILE if role == "team" else DEMO_PROFILE if role == "demo" else None}
+def build_site_policy() -> str:
+    origin = os.environ.get("PANEL_ORIGIN", "").strip().rstrip("/")
+    src = origin if origin else "'self'"
+    return (
+        "sandbox allow-scripts; default-src 'none'; "
+        f"script-src {src} 'unsafe-inline'; "
+        f"style-src {src} 'unsafe-inline'; "
+        f"img-src {src} data:; connect-src 'none'; "
+        "form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+    )
 
 
 class Gateway(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
-    def write_response(self, status, content, mime, *, cookie=None, preview=False):
+    def write_response(self, status, content, mime, *, extra_headers=None, set_cookies=None, preview=False):
         self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(content)))
-        self.send_header("Cache-Control", "no-store")
+        has_cache_control = False
+        if extra_headers:
+            for k, v in extra_headers:
+                if k.lower() == "content-type":
+                    continue
+                if k.lower() == "cache-control":
+                    has_cache_control = True
+                self.send_header(k, v)
+        if not has_cache_control:
+            self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "same-origin")
-        if cookie is not None:
-            self.send_header("Set-Cookie", cookie)
+        if set_cookies:
+            for cookie in set_cookies:
+                self.send_header("Set-Cookie", cookie)
         if preview:
-            self.send_header("Content-Security-Policy", SITE_POLICY)
+            self.send_header("Content-Security-Policy", build_site_policy())
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(content)
 
-    def json_response(self, status, data, cookie=None):
+    def json_response(self, status, data):
         self.write_response(
-            status, json.dumps(data, ensure_ascii=False).encode(), "application/json; charset=utf-8", cookie=cookie
+            status,
+            json.dumps(data, ensure_ascii=False).encode("utf-8"),
+            "application/json; charset=utf-8",
         )
 
     def read_body(self, limit):
@@ -123,88 +80,76 @@ class Gateway(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         if length < 0 or length > limit:
             raise ValueError("Request is too large")
-        return self.rfile.read(length)
+        return self.rfile.read(length) if length > 0 else b""
 
-    def session_token(self):
+    def proxy(self, preview: bool):
         try:
-            cookie = SimpleCookie(self.headers.get("Cookie", ""))
-        except CookieError:
-            return ""
-        return cookie[COOKIE].value if COOKIE in cookie else ""
-
-    def change_session(self, path, token):
-        access = self.server.access
-        if self.command == "DELETE" and path == "/api/session":
-            access.revoke(token)
-            self.json_response(200, public_profile(None), session_header())
-            return
-        if self.command != "POST":
-            self.json_response(405, {"error": "Операция недоступна"})
-            return
-        role = "demo" if path == "/api/session/demo" else "team"
-        if role == "demo":
-            new_token = access.issue(role)
-        else:
-            try:
-                payload = json.loads(self.read_body(4096))
-                if not isinstance(payload, dict):
-                    raise ValueError("Expected object")
-            except (ValueError, UnicodeError):
-                self.json_response(400, {"error": "Проверьте поля входа"})
-                return
-            status, new_token = access.login(payload.get("username"), payload.get("password"))
-            if status != 200:
-                error = "Слишком много попыток. Попробуйте через минуту." if status == 429 else "Неверный логин или пароль"
-                self.json_response(status, {"error": error})
-                return
-        if not new_token:
-            self.json_response(503, {"error": "Слишком много активных сеансов. Попробуйте позже."})
-            return
-        access.revoke(token)
-        self.json_response(200, public_profile(role), session_header(new_token, SESSION_TTL))
-
-    def proxy(self, role, preview):
-        try:
-            body = self.read_body(MAX_BODY) if self.command in {"POST", "PUT"} else None
+            body = self.read_body(MAX_BODY) if self.command in {"POST", "PUT", "PATCH", "DELETE"} else None
         except ValueError:
             self.json_response(413, {"error": "Слишком большой запрос"})
             return
-        connection = http.client.HTTPConnection("127.0.0.1", self.server.access.ports[role], timeout=205)
+
+        req_headers = {}
+        for name in FORWARDED_REQUEST_HEADERS:
+            val = self.headers.get(name)
+            if val is not None:
+                req_headers[name] = val
+
+        backend_port = self.server.backend_port
+        connection = http.client.HTTPConnection("127.0.0.1", backend_port, timeout=205)
         try:
             connection.request(
                 "GET" if self.command == "HEAD" else self.command,
                 self.path,
                 body=body,
-                headers={"Content-Type": self.headers.get("Content-Type", "application/json")},
+                headers=req_headers,
             )
             response = connection.getresponse()
-            status, content, mime = response.status, response.read(), response.getheader("Content-Type")
+            status = response.status
+            content = response.read()
+            mime = response.getheader("Content-Type") or "application/octet-stream"
+            set_cookies = response.headers.get_all("Set-Cookie") or []
+            extra_headers = []
+            for h in FORWARDED_RESPONSE_HEADERS:
+                val = response.getheader(h)
+                if val is not None:
+                    extra_headers.append((h, val))
         except (OSError, http.client.HTTPException):
             self.json_response(502, {"error": "Сервер панели не ответил"})
             return
         finally:
             connection.close()
-        if preview and status == 200 and mime and mime.startswith("text/html"):
-            content = self.inline_preview_assets(role, content)
-        self.write_response(status, content, mime or "application/octet-stream", preview=preview)
 
-    def inline_preview_assets(self, role, content):
+        if preview and status == 200 and mime.startswith("text/html"):
+            content = self.inline_preview_assets(content, req_headers.get("Cookie"))
+
+        self.write_response(
+            status,
+            content,
+            mime,
+            extra_headers=extra_headers,
+            set_cookies=set_cookies,
+            preview=preview,
+        )
+
+    def inline_preview_assets(self, content: bytes, cookie_header=None) -> bytes:
         # A sandboxed page has an opaque origin, so its asset requests do not carry
-        # the session cookie. Embed the two local assets from the same workspace.
+        # the session cookie. Embed local assets from the same workspace.
         try:
             page = content.decode("utf-8")
         except UnicodeDecodeError:
             return content
         directory = urlsplit(self.path).path.rsplit("/", 1)[0]
+        asset_headers = {"Cookie": cookie_header} if cookie_header else {}
         for filename, pattern, tag in (
             ("styles.css", r'<link\b[^>]*href=["\']styles\.css["\'][^>]*>', "style"),
             ("catalog.js", r'<script\b[^>]*src=["\']catalog\.js["\'][^>]*>\s*</script>', "script"),
         ):
             if not re.search(pattern, page, re.I):
                 continue
-            connection = http.client.HTTPConnection("127.0.0.1", self.server.access.ports[role], timeout=10)
+            connection = http.client.HTTPConnection("127.0.0.1", self.server.backend_port, timeout=10)
             try:
-                connection.request("GET", directory + "/" + filename)
+                connection.request("GET", directory + "/" + filename, headers=asset_headers)
                 response = connection.getresponse()
                 asset = response.read()
                 if response.status != 200:
@@ -218,7 +163,8 @@ class Gateway(BaseHTTPRequestHandler):
         return page.encode("utf-8")
 
     def dispatch(self):
-        if self.headers.get("X-Forwarded-Proto") != "https":
+        require_https = os.environ.get("PANEL_REQUIRE_HTTPS", "1").strip().lower() not in ("0", "false", "no")
+        if require_https and self.headers.get("X-Forwarded-Proto") != "https":
             self.json_response(403, {"error": "Откройте сайт через HTTPS"})
             return
         parsed = urlsplit(self.path)
@@ -226,41 +172,28 @@ class Gateway(BaseHTTPRequestHandler):
             self.json_response(400, {"error": "Неверный адрес"})
             return
         path = parsed.path
-        safe = self.command in {"GET", "HEAD"}
-        if not safe and self.headers.get("Sec-Fetch-Site") != "same-origin":
+        safe = self.command in {"GET", "HEAD", "OPTIONS"}
+        sec_fetch = self.headers.get("Sec-Fetch-Site")
+        if not safe and sec_fetch and sec_fetch != "same-origin":
             self.json_response(403, {"error": "Откройте панель в браузере"})
             return
-        token = self.session_token()
-        role = self.server.access.role(token)
-        if path in {"/api/session", "/api/session/demo"}:
-            if safe and path == "/api/session":
-                self.json_response(200, public_profile(role))
-            else:
-                self.change_session(path, token)
-            return
-        if safe and path in PUBLIC_ASSETS:
-            self.proxy("team", False)
-            return
-        if not role:
-            self.json_response(401, {"error": "Сначала войдите в панель"})
-            return
-        self.proxy(role, path.startswith("/site/"))
+        self.proxy(preview=path.startswith("/site/"))
 
     do_GET = dispatch
     do_HEAD = dispatch
     do_POST = dispatch
     do_PUT = dispatch
+    do_PATCH = dispatch
     do_DELETE = dispatch
+    do_OPTIONS = dispatch
 
 
 def main():
-    access = Access(
-        os.environ["PANEL_PASSWORD_FILE"], int(os.environ.get("PANEL_TEAM_PORT", 8001)),
-        int(os.environ.get("PANEL_DEMO_PORT", 8002)),
-    )
-    server = ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("PANEL_GATEWAY_PORT", 18081))), Gateway)
-    server.access = access
-    print(f"Panel access is listening at {server.server_address}", flush=True)
+    backend_port = int(os.environ.get("PANEL_BACKEND_PORT") or os.environ.get("PANEL_TEAM_PORT") or 8001)
+    gateway_port = int(os.environ.get("PANEL_GATEWAY_PORT", 18081))
+    server = ThreadingHTTPServer(("127.0.0.1", gateway_port), Gateway)
+    server.backend_port = backend_port
+    print(f"Panel proxy is listening at {server.server_address} -> 127.0.0.1:{backend_port}", flush=True)
     server.serve_forever()
 
 

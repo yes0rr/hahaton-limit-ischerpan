@@ -247,8 +247,6 @@
     authFormEmail: "",
     settings: Object.assign(defaultSettings(), loadJson(localStorage, STORAGE_SETTINGS, {})),
     onboarded: localStorage.getItem(STORAGE_ONBOARDED) === "1",
-    secureLogin: false,
-    demoAccount: false,
     authTab: "login", // login | register
     authError: "",
     showPass1: false,
@@ -2079,8 +2077,7 @@
 
   // ===== RENDER: AUTH =====
   function renderAuth() {
-    const secure = state.secureLogin;
-    const isReg = !secure && state.authTab === "register";
+    const isReg = state.authTab === "register";
     return `
       <div class="auth-page">
         <header class="auth-header">
@@ -2098,10 +2095,10 @@
             <h1>${isReg ? "Создайте аккаунт" : "Добро пожаловать"}</h1>
             <p class="auth-lead">${isReg ? "Зарегистрируйтесь, чтобы начать работать с сайтами" : "Войдите, чтобы работать с сайтами и правками"}</p>
 
-            ${secure ? "" : `<div class="seg-tabs">
+            <div class="seg-tabs">
               <button type="button" class="seg-tab ${!isReg ? "active" : ""}" id="tabLogin">Войти</button>
               <button type="button" class="seg-tab ${isReg ? "active" : ""}" id="tabRegister">Создать аккаунт</button>
-            </div>`}
+            </div>
 
             <form id="authForm" novalidate>
               ${isReg ? `
@@ -2143,15 +2140,11 @@
               <button type="submit" class="btn btn-green btn-full" ${state.authSubmitting ? "disabled" : ""}>${state.authSubmitting ? "Подождите..." : (isReg ? "Создать аккаунт" : "Войти")}</button>
             </form>
 
-            ${secure ? `
-              <div class="auth-divider">Учебные данные</div>
-              <button type="button" class="btn btn-outline btn-full" id="btnGuestLogin">Войти в демо</button>
-              <p class="auth-lead demo-login-note">Откроется панель с примерами отдельно от рабочей копии команды.</p>
-            ` : `<div class="auth-divider">или продолжить с</div>
+            <div class="auth-divider">или продолжить с</div>
             <div class="oauth-grid">
               <button type="button" class="btn btn-outline" id="oauthGoogle">${ICONS.google}<span>Google</span></button>
               <button type="button" class="btn btn-outline" id="oauthYandex">${ICONS.yandex}<span>Яндекс</span></button>
-            </div>`}
+            </div>
           </section>
 
           <aside class="auth-aside">
@@ -3101,9 +3094,6 @@
     } else {
       app.innerHTML = renderWorkspace() + renderMobileDrawer();
     }
-    if (state.demoAccount) {
-      app.insertAdjacentHTML("afterbegin", '<div class="demo-session-note" role="status">Демо-аккаунт · учебная копия сайта</div>');
-    }
     bindAppEvents();
     const feed = document.getElementById("chatFeed");
     if (feed && state.route === "workspace") {
@@ -3147,33 +3137,7 @@
     render();
   }
 
-  async function doSecureLogin(path, details) {
-    try {
-      const session = await api(path, { method: "POST", body: JSON.stringify(details) });
-      state.demoAccount = session.role === "demo";
-      state.onboarded = true;
-      completeDemoLogin(session.profile.name, session.profile.email);
-    } catch (error) {
-      state.authError = error.message;
-      render();
-    }
-  }
-
-  async function endSecureLogin() {
-    if (!state.secureLogin) return true;
-    try {
-      await api("/api/session", { method: "DELETE" });
-      state.demoAccount = false;
-      return true;
-    } catch (error) {
-      toast(error.message, "error");
-      return false;
-    }
-  }
-
   function bindAuthEvents() {
-    const guest = document.getElementById("btnGuestLogin");
-    if (guest) guest.onclick = () => doSecureLogin("/api/session/demo", {});
     const tabLogin = document.getElementById("tabLogin");
     const tabReg = document.getElementById("tabRegister");
     if (tabLogin) tabLogin.onclick = () => { state.authTab = "login"; state.authError = ""; render(); };
