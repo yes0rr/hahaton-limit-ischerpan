@@ -2743,3 +2743,15 @@ body.is-resizing-preview {
 .builder-foot {
   padding: 10px 14px;
 }
+
+@media (max-height: 720px) {
+  .builder-hints-box {
+    max-height: 120px;
+  }
+}
+@media (max-width: 900px) {
+  .builder-panel {
+    width: 100% !important;
+    max-height: 62vh;
+  }
+}
