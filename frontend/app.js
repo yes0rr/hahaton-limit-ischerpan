@@ -3967,7 +3967,6 @@
                 ${ICONS.edit}<span>Конструктор</span>
               </button>
             </div>
-            <span class="picker-hint" title="Укажите элемент на сайте или откройте конструктор">${state.builderActive ? "Клик по блоку · Esc выход" : (state.pickerActive ? "Клик или ПКМ · Esc выход" : "Выбор блока / конструктор")}</span>
           </div>
 
           <div class="preview-builder-row ${state.builderActive ? "is-open" : ""}">
