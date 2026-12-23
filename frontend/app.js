@@ -551,7 +551,7 @@
   document.addEventListener("gesturestart", (e) => { e.preventDefault(); }, { passive: false });
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", () => {
-      const isMob = window.innerWidth <= 768;
+      const isMob = window.innerWidth <= 1100;
       const kbd = isMob && window.visualViewport.height < window.innerHeight * 0.78;
       document.body.classList.toggle("mob-kbd-open", kbd);
     });
@@ -3523,7 +3523,7 @@
     `;
   }
 
-  // ===== MOBILE TOPBAR & BOTTOM NAV (visible only on <=768px) =====
+  // ===== MOBILE TOPBAR & BOTTOM NAV (visible only on <=1100px) =====
   function renderMobileTopbar(showPreviewTrigger = false) {
     const task = getActiveTask();
     const hasReview = Boolean(task && task.status === "review");
