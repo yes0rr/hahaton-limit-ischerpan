@@ -22,14 +22,17 @@ from backend.auth import (
     build_clear_session_cookie,
     build_session_cookie,
     check_login_rate_limit,
+    check_password_change_rate_limit,
     check_register_rate_limit,
     clear_login_failures,
+    clear_password_change_failures,
     generate_session_token,
     hash_password,
     hash_session_token,
     normalize_email,
     parse_session_cookie,
     record_login_failure,
+    record_password_change_failure,
     record_register_attempt,
     validate_email,
     validate_name,
@@ -68,6 +71,7 @@ from backend.db import (
     create_site,
     create_user,
     delete_constructor_draft,
+    delete_other_sessions,
     delete_session,
     get_attempt,
     get_attempt_proposed_files,
@@ -862,14 +866,23 @@ class AppHandler(BaseHTTPRequestHandler):
                     new_name = name_or_err
 
                 if "new_password" in body:
+                    client_ip = self._get_client_ip()
+                    if not check_password_change_rate_limit(client_ip, user["id"]):
+                        return self._send_json(
+                            {"error": "Слишком много неверных попыток смены пароля. Попробуйте позже."},
+                            429,
+                        )
                     cur_pw = str(body.get("current_password", ""))
                     new_pw = str(body.get("new_password", ""))
                     full_user = get_user_by_id(user["id"])
                     if not full_user or not verify_password(cur_pw, full_user.get("password_hash", "")):
+                        record_password_change_failure(client_ip, user["id"])
                         return self._send_json({"error": "Текущий пароль указан неверно."}, 400)
                     ok_p, pw_or_err = validate_password(new_pw)
                     if not ok_p:
                         return self._send_json({"error": pw_or_err}, 400)
+                    if pw_or_err == cur_pw:
+                        return self._send_json({"error": "Новый пароль должен отличаться от текущего."}, 400)
                     new_pw_hash = hash_password(pw_or_err)
 
                 if "avatar_data" in body:
@@ -907,6 +920,11 @@ class AppHandler(BaseHTTPRequestHandler):
                     avatar_data=new_avatar,
                     settings=new_settings,
                 )
+                if new_pw_hash is not None:
+                    clear_password_change_failures(user["id"])
+                    cur_raw_token = parse_session_cookie(self.headers.get("Cookie", ""))
+                    cur_token_hash = hash_session_token(cur_raw_token) if cur_raw_token else ""
+                    delete_other_sessions(user["id"], cur_token_hash)
                 return self._send_json({"user": self._public_user(updated_user)})
 
             self.send_error(404, "Not found")

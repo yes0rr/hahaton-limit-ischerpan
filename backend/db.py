@@ -1776,6 +1776,23 @@ def delete_session(token_hash: str) -> None:
         conn.close()
 
 
+def delete_other_sessions(user_id: int, keep_token_hash: str) -> int:
+    """Удаляет все сессии пользователя, кроме текущей."""
+    conn = get_conn()
+    try:
+        with conn:
+            if keep_token_hash:
+                cur = conn.execute(
+                    "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+                    (user_id, keep_token_hash),
+                )
+            else:
+                cur = conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            return int(cur.rowcount or 0)
+    finally:
+        conn.close()
+
+
 def cleanup_expired_sessions() -> int:
     now_ts = utc_now_str()
     conn = get_conn()
