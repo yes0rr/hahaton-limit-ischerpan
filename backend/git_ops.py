@@ -399,6 +399,22 @@ def rollback_task_change(
     return rev.stdout.strip()
 
 
+def reset_demo_study_site_workspace(task_ids: Optional[List[int]] = None) -> None:
+    """Сбрасывает файлы и git-историю только учебного сайта (open-city), не трогая site_projects."""
+    for tid in task_ids or []:
+        task_staging = SITE_STAGING_DIR / f"task_{int(tid)}"
+        if task_staging.exists():
+            shutil.rmtree(task_staging, onerror=_on_rm_error)
+    if SITE_WORKSPACE_DIR.exists():
+        shutil.rmtree(SITE_WORKSPACE_DIR, onerror=_on_rm_error)
+    SITE_WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+    for fname in ALLOWED_FILES:
+        src = SITE_ORIGINAL_DIR / fname
+        if src.exists():
+            shutil.copy2(src, SITE_WORKSPACE_DIR / fname)
+    ensure_workspace_initialized(PRIMARY_SITE_SLUG)
+
+
 def reset_demo_workspace() -> None:
     if SITE_STAGING_DIR.exists():
         shutil.rmtree(SITE_STAGING_DIR, onerror=_on_rm_error)

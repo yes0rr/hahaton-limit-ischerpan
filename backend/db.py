@@ -784,6 +784,85 @@ def seed_preset_messages() -> None:
         conn.close()
 
 
+def reset_demo_study_site() -> Dict[str, Any]:
+    """Сбрасывает только учебный сайт (open-city) к исходным пресетам, не трогая других пользователей и сайты."""
+    init_db()
+    conn = get_conn()
+    deleted_task_ids: List[int] = []
+    backend = conn.backend
+    try:
+        with conn:
+            site_row = conn.execute("SELECT id FROM sites WHERE slug = ?", (PRIMARY_SITE_SLUG,)).fetchone()
+            if site_row:
+                site_id = int(site_row["id"])
+                task_rows = conn.execute("SELECT id FROM tasks WHERE site_id = ?", (site_id,)).fetchall()
+                deleted_task_ids = [int(r["id"]) for r in task_rows]
+                conn.execute(
+                    "DELETE FROM attempt_files WHERE attempt_id IN ("
+                    "SELECT id FROM attempts WHERE task_id IN (SELECT id FROM tasks WHERE site_id = ?))",
+                    (site_id,),
+                )
+                conn.execute(
+                    "DELETE FROM task_questions WHERE task_id IN (SELECT id FROM tasks WHERE site_id = ?)",
+                    (site_id,),
+                )
+                conn.execute(
+                    "DELETE FROM audit_log WHERE task_id IN (SELECT id FROM tasks WHERE site_id = ?)",
+                    (site_id,),
+                )
+                conn.execute(
+                    "DELETE FROM attempts WHERE task_id IN (SELECT id FROM tasks WHERE site_id = ?)",
+                    (site_id,),
+                )
+                conn.execute("DELETE FROM tasks WHERE site_id = ?", (site_id,))
+                conn.execute("DELETE FROM constructor_drafts WHERE site_id = ?", (site_id,))
+                conn.execute("DELETE FROM site_audit_log WHERE site_id = ?", (site_id,))
+                conn.execute("DELETE FROM archived_sites WHERE site_id = ?", (site_id,))
+                conn.execute(
+                    """
+                    UPDATE sites
+                    SET name = ?, domain = ?, description = ?, is_primary = 1
+                    WHERE id = ?
+                    """,
+                    (
+                        "Центр «Открытый город»",
+                        "open-city.local",
+                        "Учебный сайт кейса Notamedia (каталог занятий, карточка, запись, о центре)",
+                        site_id,
+                    ),
+                )
+    finally:
+        conn.close()
+
+    seed_preset_messages()
+
+    conn = get_conn()
+    try:
+        with conn:
+            site_row = conn.execute("SELECT id FROM sites WHERE slug = ?", (PRIMARY_SITE_SLUG,)).fetchone()
+            primary_id = int(site_row["id"]) if site_row else 1
+            conn.execute(
+                """
+                INSERT INTO site_audit_log (site_id, task_id, user_id, event_type, actor, message, details_json, created_at)
+                VALUES (?, NULL, NULL, 'demo_site_reset', 'Администратор (CLI)', ?, ?, ?)
+                """,
+                (
+                    primary_id,
+                    "Учебный сайт «Центр „Открытый город“» сброшен к исходному состоянию.",
+                    json.dumps({"deleted_tasks": len(deleted_task_ids)}, ensure_ascii=False),
+                    now_str(),
+                ),
+            )
+    finally:
+        conn.close()
+
+    return {
+        "site_id": primary_id,
+        "deleted_task_ids": deleted_task_ids,
+        "backend": backend,
+    }
+
+
 def reset_db() -> None:
     init_db()
     conn = get_conn()
