@@ -3288,9 +3288,9 @@
     return `
       <div class="profile-menu ${fromRail ? "from-rail" : ""}">
         <button type="button" class="menu-item desk-only" data-nav="workspace">${ICONS.home}<span>Обзор</span></button>
-        <button type="button" class="menu-item" data-nav="sites">${ICONS.layers}<span>Мои сайты</span></button>
+        <button type="button" class="menu-item desk-only" data-nav="sites">${ICONS.layers}<span>Мои сайты</span></button>
         <button type="button" class="menu-item" data-nav="profile">${ICONS.user}<span>Профиль</span></button>
-        <button type="button" class="menu-item" data-nav="settings">${ICONS.settings}<span>Настройки</span></button>
+        <button type="button" class="menu-item desk-only" data-nav="settings">${ICONS.settings}<span>Настройки</span></button>
         <button type="button" class="menu-item" data-profile-action="switch">${ICONS.user}<span>Сменить профиль</span></button>
         <button type="button" class="menu-item danger" data-profile-action="logout">${ICONS.logout}<span>Выйти</span></button>
       </div>
@@ -3393,6 +3393,9 @@
   function renderMobileBottomNav() {
     return `
       <nav class="mob-bottom-nav" aria-label="Основная навигация">
+        <button type="button" class="mob-nav-item ${state.route === "workspace" ? "active" : ""}" data-nav="workspace">
+          ${ICONS.home}<span>Рабочая зона</span>
+        </button>
         <button type="button" class="mob-nav-item ${state.route === "sites" ? "active" : ""}" data-nav="sites">
           ${ICONS.layers}<span>Мои сайты</span>
         </button>
@@ -3416,7 +3419,7 @@
             <div class="col-head-left">
               <button type="button" class="btn btn-outline btn-xs mobile-menu-btn" id="btnMobileMenu" aria-label="Открыть меню">☰ Меню</button>
               ${ICONS.monitor}
-              <div class="col-head-title">Начало работы</div>
+              <div class="col-head-title">Рабочая зона</div>
             </div>
           </div>
 

@@ -3658,7 +3658,7 @@ body.mobile-drawer-open {
   }
   .mob-bottom-nav {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(3, 1fr);
     padding: 6px 8px max(8px, env(safe-area-inset-bottom));
     background: var(--bg-surface);
     border-top: 1px solid var(--border);
@@ -4032,7 +4032,7 @@ body.mobile-drawer-open {
 
   /* Slimmer bottom nav + hide while keyboard is open */
   .mob-bottom-nav {
-    grid-template-columns: repeat(2, 1fr) !important;
+    grid-template-columns: repeat(3, 1fr) !important;
     padding: 4px 6px max(4px, env(safe-area-inset-bottom)) !important;
   }
   .mob-nav-item {
