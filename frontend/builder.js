@@ -1955,7 +1955,9 @@
       : Boolean(bState.hintsCollapsed);
 
     const dockedChatForm = bState.tab === "chat"
-      ? '<form class="builder-chat-form builder-chat-dock" id="bdChatForm">' +
+      ? (hostApi && typeof hostApi.renderAttachChips === "function" ? hostApi.renderAttachChips() : '') +
+        '<form class="builder-chat-form builder-chat-dock" id="bdChatForm">' +
+          (hostApi && typeof hostApi.renderClipButton === "function" ? hostApi.renderClipButton("btnBuilderClip") : '') +
           '<input type="text" id="bdChatInput" placeholder="Вопрос или правка: сделай кнопку..." value="' + esc(bState.chatInput) + '"' + (bState.chatLoading ? ' disabled' : '') + ' />' +
           (window.NMVoice ? window.NMVoice.renderButtonHtml("btnBdMic", "Голосовой ввод") : '') +
           '<button type="submit" class="btn btn-primary btn-xs"' + (bState.chatLoading ? ' disabled' : '') + '>Отправить</button>' +
@@ -2286,6 +2288,8 @@
 
     const btnSend = root.querySelector("#btnBdSendTask");
     if (btnSend) btnSend.onclick = function () { handleSendAsTask(); };
+
+    if (hostApi && typeof hostApi.bindAttach === "function") hostApi.bindAttach();
   }
 
   window.addEventListener("message", function (e) {

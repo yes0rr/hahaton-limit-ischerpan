@@ -2342,6 +2342,11 @@
   async function handleBuilderSendTask(text) {
     const site = getActiveSite();
     if (!site || !text) return;
+    if (attachmentsBlockSend()) return;
+    const readyAttachments = takeReadyAttachments();
+    state.attachments = [];
+    state.attachNotice = "";
+    state.pendingAttachments = readyAttachments;
     state.builderActive = false;
     if (state.previewFullscreen) setPreviewFullscreen(false);
     if (window.NMBuilder) window.NMBuilder.sync({ active: false });
@@ -2351,7 +2356,12 @@
     const ok = await withBusy("Отправляю правки конструктора как задачу...", async () => {
       const created = await api("/api/tasks", {
         method: "POST",
-        body: JSON.stringify({ source_message: text, site_id: site.id, from_constructor: true }),
+        body: JSON.stringify({
+          source_message: text,
+          site_id: site.id,
+          from_constructor: true,
+          attachment_ids: readyAttachments.map((a) => a.id),
+        }),
       });
       try {
         await api(`/api/tasks/${created.id}/clarify`, {
@@ -2376,6 +2386,9 @@
       getApiConfig: () => loadApiConfig(),
       onExit: exitBuilderMode,
       onSendTask: handleBuilderSendTask,
+      renderClipButton: renderClipButtonHtml,
+      renderAttachChips: renderComposerAttachHtml,
+      bindAttach: bindComposerAttach,
     });
   }
 
@@ -2444,11 +2457,261 @@
     delete state.answerDrafts[taskId];
   }
 
+
+  // ===== Вложения в чате агента (скрепка) =====
+  const ATTACH_MAX_FILES = 3;
+  const ATTACH_MAX_BYTES = 2 * 1024 * 1024;
+  const ATTACH_TEXT_EXTS = ["txt", "md", "json", "csv", "html", "htm", "css", "js"];
+  const ATTACH_IMAGE_EXTS = ["png", "jpg", "jpeg", "gif", "webp"];
+  const ATTACH_ACCEPT = ATTACH_TEXT_EXTS.concat(ATTACH_IMAGE_EXTS).map((e) => "." + e).join(",");
+  state.attachments = [];
+  state.attachNotice = "";
+  let attachLocalSeq = 0;
+
+  function attachExt(name) {
+    const m = /\.([a-z0-9]+)$/i.exec(String(name || ""));
+    return m ? m[1].toLowerCase() : "";
+  }
+
+  function formatAttachSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return n + " Б";
+    if (n < 1024 * 1024) return Math.round(n / 1024) + " КБ";
+    return (n / (1024 * 1024)).toFixed(1).replace(".", ",") + " МБ";
+  }
+
+  function setAttachNotice(msg) {
+    state.attachNotice = msg || "";
+    const boxes = document.querySelectorAll(".attach-notice");
+    boxes.forEach((box) => {
+      box.textContent = state.attachNotice;
+      box.hidden = !state.attachNotice;
+    });
+    if (!boxes.length && state.attachNotice) {
+      state.chatError = state.attachNotice;
+    }
+  }
+
+  function renderAttachChipsHtml() {
+    if (!state.attachments.length) return "";
+    return '<div class="attach-chips">' + state.attachments.map((a) => {
+      const isImg = a.kind === "image";
+      const icon = isImg && a.id ? '<img class="attach-chip-thumb" src="/api/attachments/' + a.id + '/file" alt="">' : '<span class="attach-chip-ico">' + (isImg ? ICONS.monitor : ICONS.file || ICONS.clip) + "</span>";
+      const status = a.status === "uploading"
+        ? '<span class="attach-chip-status">загрузка ' + (a.progress || 0) + "%</span>"
+        : a.status === "error"
+          ? '<span class="attach-chip-status is-error">ошибка</span>'
+          : '<span class="attach-chip-status">' + esc(formatAttachSize(a.size)) + "</span>";
+      return '<span class="attach-chip' + (a.status === "error" ? " is-error" : "") + '" data-attach-local="' + a.localId + '">' +
+        icon +
+        '<span class="attach-chip-name" title="' + esc(a.name) + '">' + esc(a.name) + "</span>" +
+        status +
+        '<button type="button" class="attach-chip-remove" data-attach-remove="' + a.localId + '" title="Убрать файл" aria-label="Убрать файл ' + esc(a.name) + '">×</button>' +
+        "</span>";
+    }).join("") + "</div>";
+  }
+
+  function renderComposerAttachHtml() {
+    return '<div class="composer-attach">' +
+      renderAttachChipsHtml() +
+      '<div class="attach-notice" role="status"' + (state.attachNotice ? "" : " hidden") + ">" + esc(state.attachNotice) + "</div>" +
+      "</div>";
+  }
+
+  function renderClipButtonHtml(id) {
+    return '<button type="button" class="composer-clip" id="' + id + '" title="Прикрепить файл (текст или картинку)" aria-label="Прикрепить файл"' + (state.busy ? " disabled" : "") + ">" + ICONS.clip + "</button>" +
+      '<input type="file" id="' + id + 'Input" multiple hidden accept="' + ATTACH_ACCEPT + '">';
+  }
+
+  function refreshAttachUi() {
+    const html = renderAttachChipsHtml();
+    document.querySelectorAll(".composer-attach").forEach((box) => {
+      const chips = box.querySelector(".attach-chips");
+      if (chips) chips.outerHTML = html;
+      else if (html) box.insertAdjacentHTML("afterbegin", html);
+    });
+    bindAttachChipEvents();
+  }
+
+  function uploadAttachment(entry, file, siteId) {
+    return new Promise((resolve) => {
+      const fd = new FormData();
+      fd.append("file", file, file.name);
+      const xhr = new XMLHttpRequest();
+      entry.xhr = xhr;
+      xhr.open("POST", "/api/sites/" + encodeURIComponent(siteId) + "/attachments");
+      xhr.withCredentials = true;
+      xhr.timeout = 60000;
+      xhr.upload.onprogress = (e) => {
+        if (!e.lengthComputable) return;
+        entry.progress = Math.round((e.loaded / e.total) * 100);
+        const chip = document.querySelector('[data-attach-local="' + entry.localId + '"] .attach-chip-status');
+        if (chip && entry.status === "uploading") chip.textContent = "загрузка " + entry.progress + "%";
+      };
+      const fail = (msg) => {
+        if (entry.removed) return resolve(false);
+        entry.status = "error";
+        entry.error = msg;
+        refreshAttachUi();
+        setAttachNotice("Файл «" + entry.name + "» не загружен. " + msg);
+        resolve(false);
+      };
+      xhr.onload = () => {
+        let data = {};
+        try { data = JSON.parse(xhr.responseText || "{}"); } catch (_e) { data = {}; }
+        if (xhr.status === 201 && data.id) {
+          if (entry.removed) {
+            api("/api/attachments/" + data.id, { method: "DELETE" }).catch(() => {});
+            return resolve(false);
+          }
+          entry.id = data.id;
+          entry.kind = data.kind;
+          entry.size = data.size;
+          entry.sitePath = data.site_path || "";
+          entry.status = "ready";
+          entry.progress = 100;
+          refreshAttachUi();
+          return resolve(true);
+        }
+        if (xhr.status === 401) handleUnauthorized();
+        fail(data.error || ("Сервер вернул ошибку " + xhr.status + "."));
+      };
+      xhr.onerror = () => fail("Не удалось связаться с сервером.");
+      xhr.ontimeout = () => fail("Сервер слишком долго не отвечает.");
+      xhr.onabort = () => resolve(false);
+      xhr.send(fd);
+    });
+  }
+
+  async function handleAttachFiles(fileList) {
+    const site = getActiveSite();
+    const files = Array.from(fileList || []);
+    if (!site || !files.length) return;
+    setAttachNotice("");
+    const errors = [];
+    for (const file of files) {
+      if (state.attachments.length >= ATTACH_MAX_FILES) {
+        errors.push("Можно прикрепить не больше " + ATTACH_MAX_FILES + " файлов.");
+        break;
+      }
+      const ext = attachExt(file.name);
+      if (ext === "svg") {
+        errors.push("Файл «" + file.name + "»: SVG не принимается, используйте PNG, JPG, GIF или WebP.");
+        continue;
+      }
+      if (!ATTACH_TEXT_EXTS.includes(ext) && !ATTACH_IMAGE_EXTS.includes(ext)) {
+        errors.push("Файл «" + file.name + "» не поддерживается. Можно текст (" + ATTACH_TEXT_EXTS.join(", ") + ") или картинку (" + ATTACH_IMAGE_EXTS.join(", ") + ").");
+        continue;
+      }
+      if (file.size > ATTACH_MAX_BYTES) {
+        errors.push("Файл «" + file.name + "» больше 2 МБ.");
+        continue;
+      }
+      if (file.size === 0) {
+        errors.push("Файл «" + file.name + "» пустой.");
+        continue;
+      }
+      const entry = {
+        localId: ++attachLocalSeq,
+        id: null,
+        name: file.name,
+        size: file.size,
+        kind: ATTACH_IMAGE_EXTS.includes(ext) ? "image" : "text",
+        status: "uploading",
+        progress: 0,
+        siteId: site.id,
+      };
+      state.attachments.push(entry);
+      refreshAttachUi();
+      await uploadAttachment(entry, file, site.id);
+    }
+    if (errors.length) setAttachNotice(errors.join(" "));
+  }
+
+  function removeAttachment(localId) {
+    const idx = state.attachments.findIndex((a) => String(a.localId) === String(localId));
+    if (idx < 0) return;
+    const entry = state.attachments[idx];
+    state.attachments.splice(idx, 1);
+    entry.removed = true;
+    if (entry.xhr && entry.status === "uploading") {
+      try { entry.xhr.abort(); } catch (_e) { /* уже завершён */ }
+    }
+    if (entry.id) api("/api/attachments/" + entry.id, { method: "DELETE" }).catch(() => {});
+    setAttachNotice("");
+    refreshAttachUi();
+  }
+
+  function bindAttachChipEvents() {
+    document.querySelectorAll("[data-attach-remove]").forEach((btn) => {
+      btn.onclick = () => removeAttachment(btn.getAttribute("data-attach-remove"));
+    });
+  }
+
+  function bindComposerAttach() {
+    bindAttachChipEvents();
+    [["btnComposerClip"], ["btnBuilderClip"]].forEach(([id]) => {
+      const btn = document.getElementById(id);
+      const inp = document.getElementById(id + "Input");
+      if (btn && inp) {
+        btn.onclick = () => inp.click();
+        inp.onchange = () => {
+          const files = Array.from(inp.files || []);
+          inp.value = "";
+          handleAttachFiles(files);
+        };
+      }
+    });
+    const form = document.getElementById("composerForm");
+    const wrap = form ? form.closest(".composer-wrap") : null;
+    if (wrap) {
+      wrap.ondragover = (e) => { e.preventDefault(); wrap.classList.add("is-dragover"); };
+      wrap.ondragleave = () => wrap.classList.remove("is-dragover");
+      wrap.ondrop = (e) => {
+        e.preventDefault();
+        wrap.classList.remove("is-dragover");
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) handleAttachFiles(e.dataTransfer.files);
+      };
+    }
+  }
+
+  function takeReadyAttachments() {
+    return state.attachments.filter((a) => a.status === "ready" && a.id);
+  }
+
+  function attachmentsBlockSend() {
+    if (state.attachments.some((a) => a.status === "uploading")) {
+      state.chatError = "Дождитесь окончания загрузки файлов.";
+      render();
+      return true;
+    }
+    if (state.attachments.some((a) => a.status === "error")) {
+      state.chatError = "Уберите файлы, которые не загрузились, или прикрепите их заново.";
+      render();
+      return true;
+    }
+    return false;
+  }
+
+  function renderTaskAttachmentsHtml(task) {
+    const list = task && Array.isArray(task.attachments) ? task.attachments : [];
+    if (!list.length) return "";
+    return '<div class="attach-chips attach-chips-msg">' + list.map((a) => {
+      const label = esc(a.name) + (a.kind === "image" && a.site_path ? " · " + esc(a.site_path) : "");
+      return '<a class="attach-chip" href="/api/attachments/' + Number(a.id) + '/file" target="_blank" rel="noopener">' +
+        (a.kind === "image" ? '<img class="attach-chip-thumb" src="/api/attachments/' + Number(a.id) + '/file" alt="">' : '<span class="attach-chip-ico">' + (ICONS.file || ICONS.clip) + "</span>") +
+        '<span class="attach-chip-name" title="' + label + '">' + label + "</span>" +
+        '<span class="attach-chip-status">' + esc(formatAttachSize(a.size)) + "</span></a>";
+    }).join("") + "</div>";
+  }
+
   async function handleSendComposer() {
     let text = state.composerText.trim();
     const picked = state.pickedElement;
     const site = getActiveSite();
     if (!site || state.busy) return;
+    if (attachmentsBlockSend()) return;
+    const readyAttachments = takeReadyAttachments();
 
     const activeTask = getActiveTask();
     const hasOpenQuestions = Boolean(
@@ -2465,7 +2728,7 @@
       }
     }
 
-    if (!text && !picked) return;
+    if (!text && !picked && !readyAttachments.length) return;
     if (picked) {
       const refLine = formatElementReferenceLine(picked);
       if (!text) {
@@ -2484,14 +2747,21 @@
     state.examplesOpen = false;
     state.showRejectBox = false;
     state.activeTaskId = null;
-    state.pendingUserMessage = text;
+    state.pendingUserMessage = text || "Посмотрите прикреплённые файлы.";
+    state.pendingAttachments = readyAttachments;
+    state.attachments = [];
+    state.attachNotice = "";
     state.chatError = "";
     if (state.previewFullscreen) setPreviewFullscreen(false);
     try {
       await withBusy("Создаю и разбираю задачу...", async () => {
         const created = await api("/api/tasks", {
           method: "POST",
-          body: JSON.stringify({ source_message: text, site_id: site.id }),
+          body: JSON.stringify({
+            source_message: text,
+            site_id: site.id,
+            attachment_ids: readyAttachments.map((a) => a.id),
+          }),
         });
         try {
           await api(`/api/tasks/${created.id}/clarify`, {
@@ -3428,6 +3698,7 @@
                   <span class="msg-time">Новый запрос</span>
                 </div>
                 <div class="bubble user">${formatUserMessageHtml(state.pendingUserMessage)}</div>
+                ${renderTaskAttachmentsHtml({ attachments: state.pendingAttachments || [] })}
               </div>
             </div>
           `;
@@ -3473,6 +3744,7 @@
             <span class="msg-time">${esc(task.source_message_id || "")} · ${esc(shortTime(task.created_at))}</span>
           </div>
           <div class="bubble user">${formatUserMessageHtml(task.source_message)}</div>
+          ${renderTaskAttachmentsHtml(task)}
         </div>
       </div>
     `;
@@ -3800,7 +4072,9 @@
               <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobPickElem">${ICONS.crosshair}<span>Элемент</span></button>
               <span class="composer-mode-badge" style="font-size:11.5px;color:var(--text-muted)" id="modeBadgeText">Режим: ${esc(getModeBadgeText())}</span>
             </div>
+            ${renderComposerAttachHtml()}
             <form class="composer-bar" id="composerForm">
+              ${renderClipButtonHtml("btnComposerClip")}
               <textarea id="composerInput" rows="1" placeholder="Что изменить?" ${state.busy ? "disabled" : ""}>${esc(state.composerText)}</textarea>
               ${window.NMVoice ? window.NMVoice.renderButtonHtml("btnComposerMic", "Голосовой ввод в чат") : ""}
               <button type="submit" class="send-btn" ${state.busy ? "disabled" : ""} aria-label="Отправить">${ICONS.send}</button>
@@ -5089,6 +5363,8 @@
         render();
       };
     }
+
+    bindComposerAttach();
 
     const compForm = document.getElementById("composerForm");
     if (compForm) {
