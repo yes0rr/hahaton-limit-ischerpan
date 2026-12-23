@@ -10,6 +10,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -33,6 +35,15 @@ from backend.auth import (
     verify_password,
 )
 from backend.checks import evaluate_handover_gate, run_auto_checks
+from backend.speech import (
+    MAX_AUDIO_BYTES,
+    VoiceBadAudioError,
+    VoiceTooLargeError,
+    VoiceUnavailableError,
+    get_voice_status,
+    preload_model_async,
+    transcribe_audio,
+)
 from backend.constructor_ai import (
     answer_constructor_question,
     generate_hints,
@@ -478,6 +489,44 @@ class AppHandler(BaseHTTPRequestHandler):
             task["agent_job"] = job
         return task
 
+    def _read_voice_audio(self) -> tuple[bytes, str]:
+        if self.headers.get("Transfer-Encoding") is not None:
+            raise VoiceBadAudioError("Передача chunked не поддерживается.")
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None:
+            raise VoiceBadAudioError("Пустой аудиофайл.")
+        try:
+            length = int(raw_len)
+        except ValueError as exc:
+            raise VoiceBadAudioError("Некорректный заголовок Content-Length.") from exc
+        if length <= 0:
+            raise VoiceBadAudioError("Пустой аудиофайл.")
+        if length > MAX_AUDIO_BYTES:
+            raise VoiceTooLargeError("Аудиофайл слишком большой (максимум 10 МБ).")
+        raw_body = self.rfile.read(length)
+        content_type = (self.headers.get("Content-Type") or "application/octet-stream").strip()
+        if content_type.lower().startswith("multipart/form-data"):
+            try:
+                header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+                msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
+                if msg.is_multipart():
+                    fallback_part = None
+                    for part in msg.iter_parts():
+                        name = part.get_param("name", header="content-disposition")
+                        payload = part.get_payload(decode=True)
+                        if not payload:
+                            continue
+                        if name in ("audio", "file"):
+                            return payload, part.get_content_type()
+                        if fallback_part is None:
+                            fallback_part = (payload, part.get_content_type())
+                    if fallback_part is not None:
+                        return fallback_part
+            except Exception as exc:
+                raise VoiceBadAudioError(f"Некорректный multipart-запрос: {exc}") from exc
+            raise VoiceBadAudioError("В multipart-запросе не найден аудиофайл.")
+        return raw_body, content_type
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
@@ -568,6 +617,9 @@ class AppHandler(BaseHTTPRequestHandler):
                         "default_base_url": cfg.get("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
                     }
                 )
+
+            if path == "/api/voice/status":
+                return self._send_json(get_voice_status())
 
             if path == "/api/audit":
                 req_site_id = _parse_site_id(query.get("site_id", [None])[0], default=1)
@@ -1016,6 +1068,19 @@ class AppHandler(BaseHTTPRequestHandler):
                 user = self._require_auth()
                 if not user:
                     return
+
+            if path == "/api/voice/transcribe":
+                try:
+                    audio_bytes, ct = self._read_voice_audio()
+                    lang = (parse_qs(parsed.query).get("lang", ["ru"])[0] or "ru").strip()
+                    result = transcribe_audio(audio_bytes, content_type=ct, language=lang)
+                    return self._send_json(result, 200)
+                except VoiceTooLargeError as exc:
+                    return self._send_json({"error": str(exc)}, 413)
+                except VoiceBadAudioError as exc:
+                    return self._send_json({"error": str(exc)}, 400)
+                except VoiceUnavailableError as exc:
+                    return self._send_json({"error": str(exc)}, 503)
 
             actor = self._actor_label(user) if user else "Человек"
             uid = user["id"] if user else None
@@ -1556,6 +1621,7 @@ class AppHandler(BaseHTTPRequestHandler):
 def main():
     ensure_workspace_initialized(PRIMARY_SITE_SLUG)
     seed_preset_messages()
+    preload_model_async()
     port = int(os.environ.get("PORT", "8000"))
 
     class _AppServer(ThreadingHTTPServer):

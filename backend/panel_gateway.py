@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 
-MAX_BODY = 4 * 1024 * 1024
+MAX_BODY = 12 * 1024 * 1024
 FORWARDED_REQUEST_HEADERS = (
     "Content-Type",
     "Cookie",
