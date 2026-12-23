@@ -2847,11 +2847,11 @@
         <main class="auth-main">
           <section class="auth-card">
             <h1>${isReg ? "Создайте аккаунт" : "Добро пожаловать"}</h1>
-            <p class="auth-lead">${isReg ? "Зарегистрируйтесь, чтобы начать работать с сайтами" : "Войдите, чтобы работать с сайтами и правками"}</p>
+            <p class="auth-lead">${isReg ? "Зарегистрируйтесь, чтобы начать работать с сайтами" : "Войдите или создайте аккаунт, чтобы работать с сайтами и правками"}</p>
 
-            <div class="seg-tabs">
-              <button type="button" class="seg-tab ${!isReg ? "active" : ""}" id="tabLogin">Войти</button>
-              <button type="button" class="seg-tab ${isReg ? "active" : ""}" id="tabRegister">Создать аккаунт</button>
+            <div class="seg-tabs" role="tablist" aria-label="Вход или регистрация">
+              <button type="button" class="seg-tab ${!isReg ? "active" : ""}" id="tabLogin" role="tab" aria-selected="${!isReg ? "true" : "false"}">Войти</button>
+              <button type="button" class="seg-tab ${isReg ? "active" : ""}" id="tabRegister" role="tab" aria-selected="${isReg ? "true" : "false"}">Создать аккаунт</button>
             </div>
 
             <form id="authForm" novalidate>
@@ -2889,12 +2889,12 @@
                 </label>
               ` : ""}
 
-              ${state.authError ? `<div class="form-error">${esc(state.authError)}</div>` : ""}
+              ${state.authError ? `<div class="form-error" role="alert">${esc(state.authError)}</div>` : ""}
 
               <button type="submit" class="btn btn-green btn-full" ${state.authSubmitting ? "disabled" : ""}>${state.authSubmitting ? "Подождите..." : (isReg ? "Создать аккаунт" : "Войти")}</button>
             </form>
 
-            ${!isReg && state.demoLoginEnabled ? '<button type="button" class="btn btn-outline btn-full" id="btnGuestLogin">Войти в демо</button><p class="auth-lead demo-login-note">Откроется общая учебная копия сайта «Центр „Открытый город“».</p>' : ""}
+            ${!isReg && state.demoLoginEnabled ? `<button type="button" class="btn btn-outline btn-full" id="btnGuestLogin" ${state.authSubmitting ? "disabled" : ""}>Войти в демо</button><p class="auth-lead demo-login-note">Откроется общая учебная копия сайта «Центр „Открытый город“».</p>` : ""}
 
             <div class="auth-divider">или продолжить с</div>
             <div class="oauth-grid">
@@ -4347,19 +4347,32 @@
   }
 
   function bindAuthEvents() {
+    const clearAuthError = () => {
+      if (!state.authError) return;
+      state.authError = "";
+      const errEl = document.querySelector("#authForm .form-error");
+      if (errEl) errEl.remove();
+    };
+
     const guest = document.getElementById("btnGuestLogin");
     if (guest) guest.onclick = async () => {
+      if (state.authSubmitting) return;
       if (!state.demoLoginEnabled) {
         state.authError = "Демо-вход отключён на этом сервере. Войдите по почте и паролю или зарегистрируйтесь.";
         render();
         return;
       }
+      state.authSubmitting = true;
+      state.authError = "";
+      render();
       try {
         const result = await api("/api/demo-login", { method: "POST", body: "{}", skipAuthRedirect: true });
+        state.authSubmitting = false;
         state.onboarded = true;
         try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch {}
         await completeServerAuth(result.user);
       } catch (error) {
+        state.authSubmitting = false;
         state.authError = error.message || "Не удалось открыть демо.";
         render();
       }
@@ -4370,16 +4383,16 @@
     if (tabReg) tabReg.onclick = () => navigateTo("register");
 
     const nameInp = document.getElementById("authName");
-    if (nameInp) nameInp.oninput = (e) => { state.authFormName = e.target.value; };
+    if (nameInp) nameInp.oninput = (e) => { state.authFormName = e.target.value; clearAuthError(); };
     const emailInp = document.getElementById("authEmail");
-    if (emailInp) emailInp.oninput = (e) => { state.authFormEmail = e.target.value; };
+    if (emailInp) emailInp.oninput = (e) => { state.authFormEmail = e.target.value; clearAuthError(); };
 
     const passInp = document.getElementById("authPass");
-    if (passInp) passInp.oninput = (e) => { state.authFormPass = e.target.value; };
+    if (passInp) passInp.oninput = (e) => { state.authFormPass = e.target.value; clearAuthError(); };
     const pass2Inp = document.getElementById("authPass2");
-    if (pass2Inp) pass2Inp.oninput = (e) => { state.authFormPass2 = e.target.value; };
+    if (pass2Inp) pass2Inp.oninput = (e) => { state.authFormPass2 = e.target.value; clearAuthError(); };
     const agreeInp = document.getElementById("authAgree");
-    if (agreeInp) agreeInp.onchange = (e) => { state.authFormAgree = Boolean(e.target.checked); };
+    if (agreeInp) agreeInp.onchange = (e) => { state.authFormAgree = Boolean(e.target.checked); clearAuthError(); };
 
     bindPasswordToggle("authPass", "togglePass1", (show) => { state.showPass1 = show; }, {
       show: "Показать пароль",
@@ -4394,14 +4407,14 @@
       el.onclick = () => openLegalModal(el.getAttribute("data-legal"));
     });
 
-    const showOauthInfo = () => {
-      state.authError = "Вход через ВКонтакте и Яндекс пока не подключён. Войдите по почте и паролю.";
+    const showOauthInfo = (provider) => {
+      state.authError = `Вход через ${provider} скоро появится. Войдите по почте и паролю.`;
       render();
     };
     const vkBtn = document.getElementById("oauthVk");
-    if (vkBtn) vkBtn.onclick = showOauthInfo;
+    if (vkBtn) vkBtn.onclick = () => showOauthInfo("ВКонтакте");
     const yBtn = document.getElementById("oauthYandex");
-    if (yBtn) yBtn.onclick = showOauthInfo;
+    if (yBtn) yBtn.onclick = () => showOauthInfo("Яндекс");
 
     const form = document.getElementById("authForm");
     if (form) {
@@ -5256,6 +5269,14 @@
   });
 
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      const modalRoot = document.getElementById("modalRoot");
+      if (modalRoot && !modalRoot.classList.contains("hidden")) {
+        e.preventDefault();
+        closeModal();
+        return;
+      }
+    }
     if (e.key === "Escape" && state.previewFullscreen) {
       e.preventDefault();
       state.previewFullscreen = false;
