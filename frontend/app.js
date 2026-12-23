@@ -3586,7 +3586,6 @@
               <span class="composer-mode-badge" style="font-size:11.5px;color:var(--text-muted)" id="modeBadgeText">Режим: ${esc(getModeBadgeText())}</span>
             </div>
             <form class="composer-bar" id="composerForm">
-              <span class="composer-clip" style="color:var(--text-muted)">${ICONS.clip}</span>
               <textarea id="composerInput" rows="1" placeholder="Что изменить?" ${state.busy ? "disabled" : ""}>${esc(state.composerText)}</textarea>
               ${window.NMVoice ? window.NMVoice.renderButtonHtml("btnComposerMic", "Голосовой ввод в чат") : ""}
               <button type="submit" class="send-btn" ${state.busy ? "disabled" : ""} aria-label="Отправить">${ICONS.send}</button>
@@ -3607,8 +3606,8 @@
                 ${previewFileList.map((f) => `<option value="${esc(f)}" ${f === state.previewFile ? "selected" : ""}>${esc(f)}</option>`).join("")}
               </select>
               <select class="preview-select" id="previewWidthSel" aria-label="Ширина">
-                <option value="375" ${state.previewWidth === "375" ? "selected" : ""}>375px</option>
-                <option value="full" ${state.previewWidth === "full" ? "selected" : ""}>100%</option>
+                <option value="375" ${state.previewWidth === "375" ? "selected" : ""}>Вид с телефона</option>
+                <option value="full" ${state.previewWidth === "full" ? "selected" : ""}>Обычный вид</option>
               </select>
               <button type="button" class="btn btn-outline btn-xs preview-fs-btn" id="btnPreviewFullscreen" title="${state.previewFullscreen ? "Выйти из полноэкранного режима (Esc)" : "Открыть предпросмотр на весь экран"}">${state.previewFullscreen ? "Свернуть" : "На весь экран"}</button>
             </div>
