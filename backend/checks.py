@@ -69,6 +69,17 @@ def run_auto_checks(
     """
     results: list[dict[str, Any]] = []
 
+    # 0. Наличие реальных изменений
+    if not changed_files:
+        results.append(
+            {
+                "id": "has_changes",
+                "title": "Наличие изменений в файлах сайта",
+                "status": "fail",
+                "detail": "Агент не изменил ни одного файла сайта.",
+            }
+        )
+
     # 1. Песочница
     allowed_set = set(get_site_allowed_files(task.get("site_slug", PRIMARY_SITE_SLUG)))
     all_allowed = all(f in allowed_set for f in proposed_files)

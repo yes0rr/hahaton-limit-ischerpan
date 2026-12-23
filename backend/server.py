@@ -355,6 +355,11 @@ def _save_attempt_to_db(
     staged = materialize_staging(
         task_id, next_num, proposed_files, task.get("files") or [], site_slug=slug
     )
+    if not staged["changed_files"] or not staged["diff_text"].strip():
+        cleanup_staging_attempt(task_id, next_num)
+        raise AgentError(
+            "Агент не внёс изменений в файлы сайта. Уточните задачу или опишите конкретнее, что нужно поменять."
+        )
 
     auto_checks = run_auto_checks(
         task=task,
