@@ -58,9 +58,8 @@ from backend import ollama_agent
 
 
 class QwenSpeedupTest(unittest.TestCase):
-    def test_plan_predict_is_reduced_and_schema_intact(self):
-        self.assertLessEqual(ollama_agent.PLAN_NUM_PREDICT, 400)
-        self.assertGreaterEqual(ollama_agent.PLAN_NUM_PREDICT, 250)
+    def test_plan_predict_fits_cyrillic_and_schema_intact(self):
+        self.assertGreaterEqual(ollama_agent.PLAN_NUM_PREDICT, 620)
         self.assertIn("content_status", ollama_agent.PLAN_SCHEMA["properties"])
         self.assertEqual(
             set(ollama_agent.PLAN_SCHEMA["required"]),
