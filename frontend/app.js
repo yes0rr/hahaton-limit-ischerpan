@@ -650,8 +650,8 @@
 
   function openConnectSiteModal(sourceLabel = "") {
     const hint = sourceLabel
-      ? `Выбран источник: ${sourceLabel}. Сервер создаёт локальную рабочую копию сайта в изолированной песочнице.`
-      : "Сервер создаст локальную рабочую копию сайта в изолированной песочнице.";
+      ? `Выбран источник: ${sourceLabel}. Вставьте HTTPS-ссылку на репозиторий готового статического сайта.`
+      : "Можно подключить готовый статический сайт из GitHub или GitVerse либо создать пустой шаблон.";
     openModal({
       title: "Подключить сайт",
       bodyHtml: `
@@ -664,6 +664,24 @@
           <label for="newSiteDomain">Домен (необязательно)</label>
           <input id="newSiteDomain" class="input" placeholder="workshop.example" />
         </div>
+        <div class="field">
+          <label for="repositoryUrl">HTTPS-ссылка на репозиторий</label>
+          <input id="repositoryUrl" class="input" placeholder="https://github.com/owner/repository" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="repositoryBranch">Ветка (пусто — основная)</label>
+          <input id="repositoryBranch" class="input" placeholder="main" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="repositoryPath">Папка сайта внутри репозитория</label>
+          <input id="repositoryPath" class="input" placeholder="Например: frontend или пусто для корня" autocomplete="off" />
+          <small>В папке должен быть index.html. Поддерживаются готовые статические HTML, CSS и JavaScript.</small>
+        </div>
+        <div class="field">
+          <label for="repositoryToken">Токен для закрытого репозитория</label>
+          <input id="repositoryToken" type="password" class="input" autocomplete="off" />
+          <small>Не сохраняется. В общем демо доступны публичные репозитории.</small>
+        </div>
       `,
       footHtml: `
         <button type="button" class="btn btn-outline btn-sm" id="cancelConnectSite">Отмена</button>
@@ -674,6 +692,10 @@
         document.getElementById("submitConnectSite").onclick = async () => {
           const name = document.getElementById("newSiteName").value.trim();
           const domain = document.getElementById("newSiteDomain").value.trim();
+          const repository_url = document.getElementById("repositoryUrl").value.trim();
+          const branch = document.getElementById("repositoryBranch").value.trim();
+          const site_path = document.getElementById("repositoryPath").value.trim();
+          const repository_token = document.getElementById("repositoryToken").value;
           if (!name) {
             toast("Укажите название сайта", "error");
             return;
@@ -682,13 +704,49 @@
           await withBusy("Подключаю сайт...", async () => {
             const site = await api("/api/sites", {
               method: "POST",
-              body: JSON.stringify({ name, domain }),
+              body: JSON.stringify({ name, domain, repository_url, branch, site_path, repository_token }),
             });
             state.onboarded = true;
             localStorage.setItem(STORAGE_ONBOARDED, "1"); syncUserSettingsToDb({ onboarded: true });
             await loadServerState(site.id);
             state.route = "workspace";
             toast("Сайт подключён в песочницу", "success");
+          });
+        };
+      },
+    });
+  }
+
+  function openRepositoryPublish(site) {
+    if (!site || !site.repository) return;
+    const repo = site.repository;
+    openModal({
+      title: "Отправить изменения в репозиторий",
+      bodyHtml: `
+        <p>Сайт: <b>${esc(site.name)}</b></p>
+        <p>Репозиторий: <b>${esc(repo.url)}</b><br>Ветка: <b>${esc(repo.branch)}</b></p>
+        <p>Будут отправлены принятые и сохранённые в этой ветке изменения. Если ветка в репозитории изменилась, отправка остановится.</p>
+        <div class="field"><label for="publishToken">Токен с правом записи</label>
+          <input type="password" id="publishToken" class="input" autocomplete="off" />
+          <small>Токен используется только для этой операции и не сохраняется.</small>
+        </div>`,
+      footHtml: `<button type="button" class="btn btn-outline btn-sm" id="cancelPublish">Отмена</button>
+        <button type="button" class="btn btn-green btn-sm" id="confirmPublish">Отправить изменения</button>`,
+      onMount: () => {
+        document.getElementById("cancelPublish").onclick = closeModal;
+        document.getElementById("confirmPublish").onclick = async () => {
+          const token = document.getElementById("publishToken").value;
+          if (!token) {
+            toast("Укажите токен с правом записи в репозиторий.", "error");
+            return;
+          }
+          closeModal();
+          await withBusy("Отправляю изменения в репозиторий...", async () => {
+            const result = await api(`/api/sites/${site.id}/publish`, {
+              method: "POST", body: JSON.stringify({ repository_token: token }),
+            });
+            toast(result.already_published ? "Эта версия уже находится в репозитории." : "Изменения отправлены в репозиторий.", "success");
+            await loadServerState(site.id);
           });
         };
       },
@@ -2728,6 +2786,7 @@
               </div>
             </div>
             <div class="col-head-actions">
+              ${site.repository ? '<button type="button" class="btn btn-outline btn-xs" id="btnPublishRepository">Выгрузить в Git</button>' : ""}
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenAudit">${ICONS.list}<span>Журнал</span></button>
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenTree">${ICONS.branch}<span>Версии</span></button>
             </div>
@@ -3505,6 +3564,8 @@
 
     const btnAudit = document.getElementById("btnOpenAudit");
     if (btnAudit) btnAudit.onclick = () => openAuditModal(getActiveTask());
+    const btnPublish = document.getElementById("btnPublishRepository");
+    if (btnPublish) btnPublish.onclick = () => openRepositoryPublish(getActiveSite());
 
     // Quick examples T1-T8
     const suggestions = document.getElementById("btnSiteSuggestions");

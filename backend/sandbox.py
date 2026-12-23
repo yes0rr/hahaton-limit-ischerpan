@@ -1,4 +1,5 @@
 import difflib
+import json
 import re
 import shutil
 from pathlib import Path
@@ -39,6 +40,16 @@ def get_site_workspace_dir(site_slug: str = PRIMARY_SITE_SLUG) -> Path:
     if site_slug == PRIMARY_SITE_SLUG:
         return SITE_WORKSPACE_DIR
     clean = sanitize_slug(site_slug)
+    meta = SITE_PROJECTS_DIR / clean / "repository.json"
+    if meta.is_file():
+        try:
+            path = json.loads(meta.read_text(encoding="utf-8")).get("site_path", "")
+            repo = (SITE_PROJECTS_DIR / clean / "repository").resolve()
+            candidate = (repo / path).resolve()
+            if candidate.is_relative_to(repo):
+                return candidate
+        except (ValueError, OSError, TypeError):
+            pass
     return SITE_PROJECTS_DIR / clean / "workspace"
 
 
@@ -55,9 +66,18 @@ def get_site_allowed_files(site_slug: str = PRIMARY_SITE_SLUG) -> List[str]:
     ws = get_site_workspace_dir(site_slug)
     if not ws.exists():
         return ["index.html", "styles.css"]
-    files = sorted(
-        p.name for p in ws.iterdir() if p.is_file() and p.suffix.lower() in ALLOWED_EXTS
-    )
+    files = []
+    for path in ws.rglob("*"):
+        if (not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(ws.resolve())
+                or any(part.startswith(".") or part == "node_modules" for part in path.relative_to(ws).parts)
+                or path.suffix.lower() not in ALLOWED_EXTS or path.stat().st_size > 256 * 1024):
+            continue
+        try:
+            path.read_text(encoding="utf-8")
+        except (UnicodeError, OSError):
+            continue
+        files.append(path.relative_to(ws).as_posix())
+    files.sort()
     return files or ["index.html", "styles.css"]
 
 
@@ -67,7 +87,8 @@ def validate_filename(filename: str, site_slug: str = PRIMARY_SITE_SLUG) -> str:
     clean = filename.strip().replace("\\", "/")
     if clean.startswith("./"):
         clean = clean[2:]
-    if "/" in clean or ".." in clean:
+    parts = clean.split("/")
+    if (clean.startswith("/") or any(part in ("", ".", "..") or part.startswith(".") or ":" in part for part in parts)):
         raise SandboxViolation(
             f"Доступ запрещён: путь «{filename}» выходит за пределы папки сайта."
         )
@@ -77,6 +98,20 @@ def validate_filename(filename: str, site_slug: str = PRIMARY_SITE_SLUG) -> str:
             f"Файл «{clean}» не входит в разрешённый список файлов сайта ({', '.join(sorted(allowed))})."
         )
     return clean
+
+
+def safe_asset(root: Path, filename: str) -> Path:
+    clean = str(filename or "").replace("\\", "/")
+    parts = clean.split("/")
+    if (clean.startswith("/") or any(part in ("", ".", "..") or part.startswith(".") or ":" in part for part in parts)):
+        raise SandboxViolation("Недопустимый путь к файлу сайта.")
+    path = root.joinpath(*parts)
+    if (not path.resolve().is_relative_to(root.resolve()) or any(p.is_symlink() for p in [path, *path.parents] if p != root)
+            or path.suffix.lower() not in {".html", ".css", ".js", ".json", ".png", ".jpg", ".jpeg", ".gif",
+                                          ".webp", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".map"}
+            or not path.is_file() or path.stat().st_size > 5 * 1024 * 1024):
+        raise SandboxViolation("Файл сайта недоступен.")
+    return path
 
 
 def read_workspace_files(
@@ -156,8 +191,24 @@ def materialize_staging(
     staging_path.mkdir(parents=True, exist_ok=True)
 
     base_files = read_workspace_files(site_slug=site_slug)
+    workspace = get_site_workspace_dir(site_slug)
+    for path in workspace.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in {
+            ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".json"
+        }:
+            continue
+        name = path.relative_to(workspace).as_posix()
+        try:
+            source = safe_asset(workspace, name)
+        except SandboxViolation:
+            continue
+        target = staging_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
     for name, content in base_files.items():
-        (staging_path / name).write_text(content, encoding="utf-8")
+        target = staging_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
 
     changed_files: List[str] = []
     out_of_scope_files: List[str] = []
@@ -167,7 +218,9 @@ def materialize_staging(
 
     for name, new_content in validated.items():
         old_content = base_files.get(name, "")
-        (staging_path / name).write_text(new_content, encoding="utf-8")
+        target = staging_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(new_content, encoding="utf-8")
         if old_content.replace("\r\n", "\n") != new_content.replace("\r\n", "\n"):
             changed_files.append(name)
             if declared_set and name not in declared_set:
