@@ -593,7 +593,46 @@
     }, kind === "error" ? 9000 : 4200);
   }
 
+  const DEMO_EMAIL = "demo@notamedia.invalid";
+  let demoSessionRefreshPromise = null;
+
+  function isDemoSession() {
+    return Boolean(
+      state.demoLoginEnabled &&
+      state.profile &&
+      state.profile.email === DEMO_EMAIL
+    );
+  }
+
+  async function ensureDemoSession() {
+    if (!state.demoLoginEnabled) return false;
+    if (demoSessionRefreshPromise) return demoSessionRefreshPromise;
+    demoSessionRefreshPromise = (async () => {
+      try {
+        const res = await fetch("/api/demo-login", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        if (!res.ok) return false;
+        let data = {};
+        try { data = await res.json(); } catch (_) { data = {}; }
+        if (data && data.user) {
+          setProfileFromUser(data.user);
+        }
+        return true;
+      } catch (_) {
+        return false;
+      } finally {
+        demoSessionRefreshPromise = null;
+      }
+    })();
+    return demoSessionRefreshPromise;
+  }
+
   function handleUnauthorized() {
+    previewHtmlCache.clear();
     state.profile = null;
     state.profileMenuOpen = false;
     state.examplesOpen = false;
@@ -645,7 +684,7 @@
 
   // ===== API HELPER =====
   async function api(url, opts = {}) {
-    const { skipAuthRedirect, ...fetchOpts } = opts;
+    const { skipAuthRedirect, _demoRetried, ...fetchOpts } = opts;
     let res;
     try {
       res = await fetch(url, {
@@ -663,6 +702,12 @@
       data = {};
     }
     if (res.status === 401 && !skipAuthRedirect) {
+      if (!_demoRetried && isDemoSession()) {
+        const recovered = await ensureDemoSession();
+        if (recovered) {
+          return api(url, { ...opts, _demoRetried: true });
+        }
+      }
       handleUnauthorized();
     }
     if (!res.ok) {
@@ -2289,7 +2334,7 @@
     } else {
       html = baseTag + "\n" + html;
     }
-    const scriptTag = '<script data-nm-picker="1">\n' + scriptBody + '\n<' + '/script>';
+    const scriptTag = '<script data-nm-picker="1">\n' + scriptBody + '\n<' + '/script>\n' + buildPreviewNavScript(token, true);
     if (/<\/body>/i.test(html)) {
       html = html.replace(/<\/body>/i, scriptTag + "\n</body>");
     } else {
@@ -2318,13 +2363,59 @@
     }, "*");
   }
 
+  function buildPreviewNavScript(token, pickerGuard) {
+    const lines = [
+      "(function(){",
+      "  var NAV_TOKEN = " + JSON.stringify(token) + ";",
+      "  document.addEventListener('click', function(e) {",
+      pickerGuard ? "    if (document.documentElement.classList.contains('nm-picker-on')) return;" : "",
+      "    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;",
+      "    var link = e.target && e.target.closest ? e.target.closest('a[href]') : null;",
+      "    if (!link) return;",
+      "    var rawHref = (link.getAttribute('href') || '').trim();",
+      "    if (!rawHref || rawHref.charAt(0) === '#' || /^(javascript|mailto|tel):/i.test(rawHref)) return;",
+      "    var resolved;",
+      "    try { resolved = new URL(rawHref, document.baseURI); } catch (_) { return; }",
+      "    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return;",
+      "    var isSitePath = resolved.pathname.indexOf('/site/') === 0;",
+      "    if (isSitePath) {",
+      "      e.preventDefault();",
+      "      try {",
+      "        window.parent.postMessage({",
+      "          type: 'nm-preview:navigate',",
+      "          token: NAV_TOKEN,",
+      "          href: resolved.pathname + resolved.search + resolved.hash",
+      "        }, '*');",
+      "      } catch (_) {}",
+      "      return;",
+      "    }",
+      "    e.preventDefault();",
+      "    try { window.open(resolved.href, '_blank', 'noopener,noreferrer'); } catch (_) {}",
+      "  }, true);",
+      "  document.addEventListener('submit', function(e) {",
+      "    if (!e.defaultPrevented) e.preventDefault();",
+      "  }, false);",
+      "})();",
+    ].filter(Boolean).join("\n");
+    return '<script data-nm-preview-nav="1">\n' + lines + '\n<' + '/script>';
+  }
+
   function injectBaseHref(rawHtml, baseUrl) {
     const safeBase = baseUrl.replace(/"/g, "&quot;");
     const baseTag = '<base href="' + safeBase + '">';
-    if (/<head\b[^>]*>/i.test(rawHtml)) {
-      return rawHtml.replace(/<head\b[^>]*>/i, (m) => m + "\n  " + baseTag);
+    const navScript = buildPreviewNavScript(PICKER_TOKEN, false);
+    let html = String(rawHtml || "");
+    if (/<head\b[^>]*>/i.test(html)) {
+      html = html.replace(/<head\b[^>]*>/i, (m) => m + "\n  " + baseTag);
+    } else {
+      html = "<!doctype html><html><head>" + baseTag + "</head><body>" + html + "</body></html>";
     }
-    return "<!doctype html><html><head>" + baseTag + "</head><body>" + rawHtml + "</body></html>";
+    if (/<\/body>/i.test(html)) {
+      html = html.replace(/<\/body>/i, navScript + "\n</body>");
+    } else {
+      html = html + "\n" + navScript;
+    }
+    return html;
   }
 
   function setPreviewOverlay(kind, message) {
@@ -2376,10 +2467,15 @@
     return { liveUrl, stagingUrl, activeUrl };
   }
 
+  function isJsonContentType(resp) {
+    const ct = (resp && resp.headers && resp.headers.get("content-type")) || "";
+    return ct.toLowerCase().includes("application/json");
+  }
+
   function preloadPreviewUrl(url) {
     if (!url || previewHtmlCache.has(url)) return;
     fetch(url, { credentials: "same-origin" })
-      .then((r) => (r.ok ? r.text() : null))
+      .then((r) => (r.ok && !isJsonContentType(r) ? r.text() : null))
       .then((txt) => {
         if (typeof txt === "string" && txt.length) previewHtmlCache.set(url, txt);
       })
@@ -2394,7 +2490,7 @@
 
     if (previewHtmlCache.has(iframeSrc)) {
       setPreviewOverlay("none");
-      if (iframe.getAttribute("data-loaded-key") !== modeKey) {
+      if (iframe.getAttribute("data-loaded-key") !== modeKey || !iframe.hasAttribute("srcdoc")) {
         const rawHtml = previewHtmlCache.get(iframeSrc);
         const baseUrl = new URL(iframeSrc, window.location.origin).href;
         const docHtml = forPicker
@@ -2414,12 +2510,44 @@
     setPreviewOverlay("loading");
     try {
       const resp = await fetch(iframeSrc, { credentials: "same-origin" });
-      if (!resp.ok) throw new Error("Сервер вернул код " + resp.status);
+      if (seq !== previewFetchSeq) return;
+      if (resp.status === 401) {
+        if (!opts._demoRetried && isDemoSession()) {
+          const recovered = await ensureDemoSession();
+          if (seq !== previewFetchSeq) return;
+          if (recovered) {
+            return loadPreviewIntoIframe(iframeSrc, { ...opts, _demoRetried: true });
+          }
+        }
+        setPreviewOverlay("error", "Сессия истекла. Войдите в аккаунт снова.");
+        handleUnauthorized();
+        return;
+      }
+      if (!resp.ok) {
+        let serverMsg = "Сервер вернул код " + resp.status;
+        if (isJsonContentType(resp)) {
+          try {
+            const j = await resp.json();
+            if (j && (j.error || j.detail)) serverMsg = j.error || j.detail;
+          } catch (_) {}
+        }
+        throw new Error(serverMsg);
+      }
+      if (isJsonContentType(resp)) {
+        let serverMsg = "Страница предпросмотра недоступна.";
+        try {
+          const j = await resp.json();
+          if (j && (j.error || j.detail)) serverMsg = j.error || j.detail;
+        } catch (_) {}
+        throw new Error(serverMsg);
+      }
       const rawHtml = await resp.text();
       previewHtmlCache.set(iframeSrc, rawHtml);
       if (seq !== previewFetchSeq) return;
       const curIframe = document.getElementById("previewIframe");
       if (!curIframe || state.builderActive) return;
+      const expectedUrl = curIframe.getAttribute("data-preview-url") || "";
+      if (expectedUrl && expectedUrl !== iframeSrc) return;
       const baseUrl = new URL(iframeSrc, window.location.origin).href;
       const docHtml = forPicker
         ? buildPickerInjectedHtml(rawHtml, baseUrl, PICKER_TOKEN, state.previewFile)
@@ -2627,6 +2755,41 @@
     const data = e.data;
     if (!data || typeof data !== "object" || data.token !== PICKER_TOKEN) return;
 
+    if (data.type === "nm-preview:navigate") {
+      const rawHref = String(data.href || "");
+      const m = rawHref.match(/^\/site\/(?:s\/[^/]+\/)?(?:live|staging\/\d+\/\d+)\/?([^?#]*)/);
+      if (!m) return;
+      let targetFile = "";
+      try {
+        targetFile = decodeURIComponent(m[1] || "").replace(/^\/+/, "");
+      } catch (_) {
+        targetFile = (m[1] || "").replace(/^\/+/, "");
+      }
+      if (!targetFile || targetFile.endsWith("/")) targetFile = targetFile + "index.html";
+      if (!/\.(html?|htm)$/i.test(targetFile)) return;
+      closePickerMenu();
+      state.previewFile = targetFile;
+      const fSel = document.getElementById("previewFileSel");
+      if (fSel) {
+        const hasOpt = Array.from(fSel.options).some((o) => o.value === targetFile);
+        if (hasOpt) fSel.value = targetFile;
+      }
+      const urls = getPreviewUrls();
+      iframe.setAttribute("data-preview-url", urls.activeUrl);
+      if (state.builderActive && window.NMBuilder) {
+        window.NMBuilder.sync({
+          active: true,
+          siteId: state.activeSiteId,
+          pageFile: state.previewFile,
+          iframeUrl: urls.activeUrl,
+        });
+      } else {
+        loadPreviewIntoIframe(urls.activeUrl, { forPicker: needsPickerSrcdoc() });
+        const opposite = state.previewTab === "before" ? urls.stagingUrl : urls.liveUrl;
+        if (opposite && opposite !== urls.activeUrl) preloadPreviewUrl(opposite);
+      }
+      return;
+    }
     if (data.type === "nm-picker:ready") {
       syncPickerToIframe();
       return;
@@ -2677,6 +2840,7 @@
     window.NMBuilder.init({
       api,
       toast,
+      ensureDemoSession: () => (isDemoSession() ? ensureDemoSession() : Promise.resolve(false)),
       getApiConfig: () => buildApiPayload().api_config,
       onExit: exitBuilderMode,
       onSendTask: handleBuilderSendTask,
@@ -4587,6 +4751,7 @@
   }
 
   async function completeServerAuth(user, isNewRegistration = false) {
+    previewHtmlCache.clear();
     setProfileFromUser(user);
     state.authError = "";
     state.authFormName = "";
@@ -4612,6 +4777,7 @@
   }
 
   async function performLogout() {
+    previewHtmlCache.clear();
     state.profileMenuOpen = false;
     try {
       await api("/api/logout", { method: "POST", body: "{}", skipAuthRedirect: true });

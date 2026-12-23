@@ -1417,7 +1417,8 @@
     }
   }
 
-  function loadIframeForBuilder(url) {
+  function loadIframeForBuilder(url, retryOpts) {
+    const opts = retryOpts || {};
     const iframe = document.getElementById("previewIframe");
     if (!iframe || !url) return;
     if (bState.generatedPage) {
@@ -1446,21 +1447,37 @@
     const seq = ++fetchSeq;
     fetch(url, { credentials: "same-origin" })
       .then(function (r) {
-        if (!r.ok) throw new Error("HTTP " + r.status);
+        if (r.status === 401 && !opts._demoRetried && hostApi && typeof hostApi.ensureDemoSession === "function") {
+          return hostApi.ensureDemoSession().then(function (recovered) {
+            if (recovered && seq === fetchSeq && bState.active) {
+              loadIframeForBuilder(url, { _demoRetried: true });
+              return null;
+            }
+            throw new Error("HTTP 401");
+          });
+        }
+        const ct = (r.headers && r.headers.get("content-type")) || "";
+        if (!r.ok || ct.toLowerCase().includes("application/json")) {
+          throw new Error("HTTP " + r.status);
+        }
         return r.text();
       })
       .then(function (rawHtml) {
+        if (rawHtml === null) return;
         builderHtmlCache.set(url, rawHtml);
         if (seq !== fetchSeq || !bState.active) return;
-        bState.originalHtml = rawHtml;
-        bState.sourceUrl = url;
         const curIframe = document.getElementById("previewIframe");
         if (!curIframe) return;
+        const expectedUrl = curIframe.getAttribute("data-preview-url") || "";
+        if (expectedUrl && expectedUrl !== url) return;
+        bState.originalHtml = rawHtml;
+        bState.sourceUrl = url;
         curIframe.removeAttribute("src");
         curIframe.setAttribute("data-builder-url", url);
         curIframe.srcdoc = buildBuilderInjectedHtml(rawHtml, baseUrl, TOKEN);
       })
       .catch(function () {
+        if (seq !== fetchSeq) return;
         if (hostApi) hostApi.toast("Не удалось загрузить страницу в конструктор", "error");
       });
   }

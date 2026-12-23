@@ -240,14 +240,16 @@ class Gateway(BaseHTTPRequestHandler):
         demo = cookie.get("nm_demo_mode")
         use_demo = demo is not None and demo.value == "1"
         marker = None
+        is_https = self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https"
+        secure_attr = "; Secure" if is_https else ""
         if path == "/api/demo-login" and self.command == "POST":
             use_demo = True
-            marker = "nm_demo_mode=1; Path=/; Max-Age=604800; Secure; HttpOnly; SameSite=Lax"
+            marker = f"nm_demo_mode=1; Path=/; Max-Age=604800{secure_attr}; HttpOnly; SameSite=Lax"
         elif path in {"/api/login", "/api/register"} and self.command == "POST":
             use_demo = False
-            marker = "nm_demo_mode=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"
+            marker = f"nm_demo_mode=; Path=/; Max-Age=0{secure_attr}; HttpOnly; SameSite=Lax"
         elif path == "/api/logout" and self.command == "POST":
-            marker = "nm_demo_mode=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"
+            marker = f"nm_demo_mode=; Path=/; Max-Age=0{secure_attr}; HttpOnly; SameSite=Lax"
         port = self.server.demo_port if use_demo else self.server.backend_port
         self.proxy(preview=path.startswith("/site/"), backend_port=port, mode_cookie=marker)
 
