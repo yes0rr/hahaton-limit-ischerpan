@@ -21,11 +21,19 @@ _EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 _RATE_LIMIT_MAX_FAILS = 10
 _RATE_LIMIT_IP_MAX_FAILS = 30
+_REGISTER_LIMIT_MAX = 10
+_PW_CHANGE_LIMIT_MAX = 10
+_PW_CHANGE_IP_LIMIT_MAX = 30
 _RATE_LIMIT_WINDOW_SEC = 10 * 60  # 10 минут
+_RATE_LIMIT_SWEEP_INTERVAL_SEC = 5 * 60  # чистим устаревшие ключи раз в 5 минут
 _rate_lock = threading.Lock()
+_last_rate_sweep = 0.0
 _failed_logins_pair: Dict[Tuple[str, str], List[float]] = {}
 _failed_logins_email: Dict[str, List[float]] = {}
 _failed_logins_ip: Dict[str, List[float]] = {}
+_register_attempts_ip: Dict[str, List[float]] = {}
+_failed_pw_change_user: Dict[int, List[float]] = {}
+_failed_pw_change_ip: Dict[str, List[float]] = {}
 
 
 def normalize_email(email: str) -> str:
@@ -148,6 +156,24 @@ def _prune(bucket: dict, key, cutoff: float) -> List[float]:
     return timestamps
 
 
+def _sweep_stale_buckets(now: float, cutoff: float, force: bool = False) -> None:
+    """Удаляет устаревшие записи из всех словарей лимитов (вызывать под _rate_lock)."""
+    global _last_rate_sweep
+    if not force and (now - _last_rate_sweep) < _RATE_LIMIT_SWEEP_INTERVAL_SEC:
+        return
+    _last_rate_sweep = now
+    for bucket in (
+        _failed_logins_pair,
+        _failed_logins_email,
+        _failed_logins_ip,
+        _register_attempts_ip,
+        _failed_pw_change_user,
+        _failed_pw_change_ip,
+    ):
+        for k in list(bucket.keys()):
+            _prune(bucket, k, cutoff)
+
+
 def check_login_rate_limit(client_ip: str, email_lower: str) -> bool:
     """Возвращает True, если попытка входа разрешена, иначе False (лимит исчерпан)."""
     now = time.monotonic()
@@ -156,6 +182,7 @@ def check_login_rate_limit(client_ip: str, email_lower: str) -> bool:
     email_key = email_lower or ""
     pair_key = (ip_key, email_key)
     with _rate_lock:
+        _sweep_stale_buckets(now, cutoff)
         if len(_prune(_failed_logins_pair, pair_key, cutoff)) >= _RATE_LIMIT_MAX_FAILS:
             return False
         if email_key and len(_prune(_failed_logins_email, email_key, cutoff)) >= _RATE_LIMIT_MAX_FAILS:
@@ -172,6 +199,7 @@ def record_login_failure(client_ip: str, email_lower: str) -> None:
     email_key = email_lower or ""
     pair_key = (ip_key, email_key)
     with _rate_lock:
+        _sweep_stale_buckets(now, cutoff)
         p = _prune(_failed_logins_pair, pair_key, cutoff)
         p.append(now)
         _failed_logins_pair[pair_key] = p
@@ -192,3 +220,57 @@ def clear_login_failures(client_ip: str, email_lower: str) -> None:
         _failed_logins_pair.pop(pair_key, None)
         if email_key:
             _failed_logins_email.pop(email_key, None)
+
+
+def check_register_rate_limit(client_ip: str) -> bool:
+    """Возвращает True, если попытка регистрации с этого IP разрешена."""
+    now = time.monotonic()
+    cutoff = now - _RATE_LIMIT_WINDOW_SEC
+    ip_key = client_ip or "unknown"
+    with _rate_lock:
+        _sweep_stale_buckets(now, cutoff)
+        return len(_prune(_register_attempts_ip, ip_key, cutoff)) < _REGISTER_LIMIT_MAX
+
+
+def record_register_attempt(client_ip: str) -> None:
+    now = time.monotonic()
+    cutoff = now - _RATE_LIMIT_WINDOW_SEC
+    ip_key = client_ip or "unknown"
+    with _rate_lock:
+        _sweep_stale_buckets(now, cutoff)
+        attempts = _prune(_register_attempts_ip, ip_key, cutoff)
+        attempts.append(now)
+        _register_attempts_ip[ip_key] = attempts
+
+
+def check_password_change_rate_limit(client_ip: str, user_id: int) -> bool:
+    """Возвращает True, если попытка смены пароля разрешена."""
+    now = time.monotonic()
+    cutoff = now - _RATE_LIMIT_WINDOW_SEC
+    ip_key = client_ip or "unknown"
+    with _rate_lock:
+        _sweep_stale_buckets(now, cutoff)
+        if len(_prune(_failed_pw_change_user, user_id, cutoff)) >= _PW_CHANGE_LIMIT_MAX:
+            return False
+        if len(_prune(_failed_pw_change_ip, ip_key, cutoff)) >= _PW_CHANGE_IP_LIMIT_MAX:
+            return False
+        return True
+
+
+def record_password_change_failure(client_ip: str, user_id: int) -> None:
+    now = time.monotonic()
+    cutoff = now - _RATE_LIMIT_WINDOW_SEC
+    ip_key = client_ip or "unknown"
+    with _rate_lock:
+        _sweep_stale_buckets(now, cutoff)
+        u = _prune(_failed_pw_change_user, user_id, cutoff)
+        u.append(now)
+        _failed_pw_change_user[user_id] = u
+        i = _prune(_failed_pw_change_ip, ip_key, cutoff)
+        i.append(now)
+        _failed_pw_change_ip[ip_key] = i
+
+
+def clear_password_change_failures(user_id: int) -> None:
+    with _rate_lock:
+        _failed_pw_change_user.pop(user_id, None)

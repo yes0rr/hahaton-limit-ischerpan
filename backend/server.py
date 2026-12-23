@@ -22,6 +22,7 @@ from backend.auth import (
     build_clear_session_cookie,
     build_session_cookie,
     check_login_rate_limit,
+    check_register_rate_limit,
     clear_login_failures,
     generate_session_token,
     hash_password,
@@ -29,6 +30,7 @@ from backend.auth import (
     normalize_email,
     parse_session_cookie,
     record_login_failure,
+    record_register_attempt,
     validate_email,
     validate_name,
     validate_password,
@@ -1193,6 +1195,12 @@ class AppHandler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": True}, 200, extra_headers=[("Set-Cookie", cookie)])
 
             if path == "/api/register":
+                client_ip = self._get_client_ip()
+                if not check_register_rate_limit(client_ip):
+                    return self._send_json(
+                        {"error": "Слишком много попыток регистрации. Попробуйте позже."},
+                        429,
+                    )
                 body = self._read_json_body()
                 ok_name, name_or_err = validate_name(body.get("name", ""))
                 if not ok_name:
@@ -1204,6 +1212,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 if not ok_pass:
                     return self._send_json({"error": pass_or_err}, 400)
 
+                record_register_attempt(client_ip)
                 pw_hash = hash_password(pass_or_err)
                 created = create_user(email=email_or_err, name=name_or_err, password_hash=pw_hash)
                 if not created:
