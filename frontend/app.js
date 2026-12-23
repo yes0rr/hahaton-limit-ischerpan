@@ -110,20 +110,61 @@
     };
   }
 
+  function isLegacyExternalApiConfig(cfg) {
+    if (!cfg || typeof cfg !== "object") return false;
+    const url = String(cfg.base_url || "").toLowerCase();
+    const model = String(cfg.model || "").toLowerCase();
+    const key = String(cfg.api_key || "").trim();
+    if (key) return true;
+    if (
+      url &&
+      !url.includes("127.0.0.1:11434") &&
+      !url.includes("localhost:11434")
+    ) {
+      return true;
+    }
+    if (
+      model.startsWith("gigachat") ||
+      model.startsWith("openai/") ||
+      model.startsWith("openrouter/") ||
+      model.startsWith("gemini") ||
+      model.startsWith("gpt-")
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function migrateLegacyApiConfig() {
+    const clean = { mode: "api", base_url: "", model: "", api_key: "" };
+    for (const store of [sessionStorage, localStorage]) {
+      try {
+        const saved = loadJson(store, SESSION_API_CFG, null);
+        if (saved && isLegacyExternalApiConfig(saved)) {
+          if (store === sessionStorage) {
+            saveJson(store, SESSION_API_CFG, clean);
+          } else {
+            store.removeItem(SESSION_API_CFG);
+          }
+        }
+      } catch (_) {}
+    }
+  }
+
   function loadApiConfig() {
+    migrateLegacyApiConfig();
     if (state.defaultAgentMode === "api") {
       return { mode: "api", base_url: "", model: "", api_key: "" };
     }
     const saved = loadJson(sessionStorage, SESSION_API_CFG, null);
-    if (saved && saved.mode) return saved;
+    if (saved && (saved.mode === "api" || saved.mode === "demo")) {
+      return { mode: saved.mode, base_url: "", model: "", api_key: "" };
+    }
     const dbMode = state && state.profile && state.profile.settings && state.profile.settings.ai_mode;
     if (dbMode === "api" || dbMode === "demo") {
       return { mode: dbMode, base_url: "", model: "", api_key: "" };
     }
-    if (state && (state.defaultMode === "api" || state.hasEnvApiKey)) {
-      return { mode: "api", base_url: "", model: "", api_key: "" };
-    }
-    return { mode: "demo", base_url: "", model: "", api_key: "" };
+    return { mode: "api", base_url: "", model: "", api_key: "" };
   }
 
   async function copyTextReliable(text) {
@@ -174,24 +215,16 @@
 
   function saveApiConfig(cfg) {
     saveJson(sessionStorage, SESSION_API_CFG, {
-      mode: cfg.mode === "api" ? "api" : "demo",
-      base_url: String(cfg.base_url || "").trim(),
-      model: String(cfg.model || "").trim(),
-      api_key: String(cfg.api_key || "").trim(),
+      mode: cfg.mode === "demo" ? "demo" : "api",
+      base_url: "",
+      model: "",
+      api_key: "",
     });
   }
 
   function buildApiPayload() {
     const cfg = loadApiConfig();
-    const out = { mode: cfg.mode };
-    if (cfg.mode === "api") {
-      out.api_config = {
-        base_url: cfg.base_url || state.defaultBaseUrl,
-        model: cfg.model || state.defaultModel,
-        api_key: cfg.api_key,
-      };
-    }
-    return out;
+    return { mode: cfg.mode };
   }
 
   function loadAvatarPref(userId) {
@@ -279,11 +312,12 @@
     versionTree: null,
     allowedFiles: ["index.html", "lesson.html", "signup.html", "about.html", "styles.css", "catalog.js"],
     hasEnvApiKey: false,
-    defaultMode: "demo",
+    defaultMode: "api",
     mobileMenuOpen: false,
-    defaultAgentMode: "demo",
-    defaultModel: "openai/gpt-4o-mini",
-    defaultBaseUrl: "https://openrouter.ai/api/v1",
+    demoLoginEnabled: false,
+    defaultAgentMode: "api",
+    defaultModel: "qwen3:4b",
+    defaultBaseUrl: "http://127.0.0.1:11434/v1",
 
     previewFile: "index.html",
     previewWidth: "375",
@@ -1212,81 +1246,10 @@
   }
 
   function openApiModal() {
-    if (state.defaultAgentMode === "api") {
-      return openModal({
-        title: "Модель на сервере",
-        bodyHtml: `<div class="alert-box info">Активная модель: <b>${esc(state.defaultModel)}</b> через локальную Ollama. Для работы в панели ключ API не нужен.</div>`,
-      });
-    }
-    const cfg = loadApiConfig();
-    openModal({
-      title: "Настройки API модели",
-      bodyHtml: `
-        <div class="alert-box info">
-          Ключ модели хранится только в <b>sessionStorage</b> (до закрытия вкладки) и не попадает в localStorage.
-          ${state.hasEnvApiKey ? "На сервере также найден ключ из .env." : "Для защиты без интернета используйте Демо-режим."}
-        </div>
-        <div class="field">
-          <label for="apiModeSel">Режим работы агента</label>
-          <select id="apiModeSel" class="select" style="width:100%">
-            <option value="demo" ${cfg.mode === "demo" ? "selected" : ""}>Демо-режим (без ключа и интернета)</option>
-            <option value="api" ${cfg.mode === "api" ? "selected" : ""}>Внешняя LLM по API</option>
-          </select>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button type="button" class="btn btn-outline btn-xs" id="presetOpenRouter">OpenRouter</button>
-          <button type="button" class="btn btn-outline btn-xs" id="presetGigaChat">GigaChat (Сбер)</button>
-          <button type="button" class="btn btn-outline btn-xs" id="presetGemini">Google Gemini</button>
-        </div>
-        <div class="field">
-          <label for="apiBaseUrl">Base URL</label>
-          <input id="apiBaseUrl" class="input" value="${esc(cfg.base_url || state.defaultBaseUrl)}" />
-        </div>
-        <div class="field">
-          <label for="apiModel">Модель</label>
-          <input id="apiModel" class="input" value="${esc(cfg.model || state.defaultModel)}" />
-        </div>
-        <div class="field" style="margin-bottom:0">
-          <label for="apiKeyInput">API-ключ (только sessionStorage)</label>
-          <input id="apiKeyInput" type="password" class="input" value="${esc(cfg.api_key)}" placeholder="sk-..." autocomplete="off" />
-        </div>
-      `,
-      footHtml: `
-        <button type="button" class="btn btn-outline btn-sm" id="clearApiKeyBtn">Очистить ключ</button>
-        <button type="button" class="btn btn-green btn-sm" id="saveApiBtn">Сохранить</button>
-      `,
-      onMount: () => {
-        document.getElementById("presetOpenRouter").onclick = () => {
-          document.getElementById("apiModeSel").value = "api";
-          document.getElementById("apiBaseUrl").value = "https://openrouter.ai/api/v1";
-          document.getElementById("apiModel").value = "openrouter/free";
-        };
-        document.getElementById("presetGigaChat").onclick = () => {
-          document.getElementById("apiModeSel").value = "api";
-          document.getElementById("apiBaseUrl").value = "https://gigachat.devices.sberbank.ru/api/v1";
-          document.getElementById("apiModel").value = "GigaChat";
-        };
-        document.getElementById("presetGemini").onclick = () => {
-          document.getElementById("apiModeSel").value = "api";
-          document.getElementById("apiBaseUrl").value = "https://generativelanguage.googleapis.com/v1beta";
-          document.getElementById("apiModel").value = "gemini-2.0-flash";
-        };
-        document.getElementById("clearApiKeyBtn").onclick = () => {
-          saveApiConfig({ mode: "demo", base_url: "", model: "", api_key: "" });
-          toast("Ключ удалён, включён демо-режим", "info");
-          closeModal();
-        };
-        document.getElementById("saveApiBtn").onclick = () => {
-          saveApiConfig({
-            mode: document.getElementById("apiModeSel").value,
-            base_url: document.getElementById("apiBaseUrl").value,
-            model: document.getElementById("apiModel").value,
-            api_key: document.getElementById("apiKeyInput").value,
-          });
-          toast("Настройки API сохранены в сессии", "success");
-          closeModal();
-        };
-      },
+    const modelName = state.defaultModel || "qwen3:4b";
+    return openModal({
+      title: "Модель ИИ",
+      bodyHtml: `<div class="alert-box info">Активная модель: <b>${esc(modelName)}</b> через локальную Ollama (<code>http://127.0.0.1:11434</code>). Ключ API не нужен.</div>`,
     });
   }
 
@@ -2374,17 +2337,21 @@
     closePickerMenu();
     state.examplesOpen = false;
     state.showRejectBox = false;
-    await withBusy("Создаю и разбираю задачу...", async () => {
-      const created = await api("/api/tasks", {
-        method: "POST",
-        body: JSON.stringify({ source_message: text, site_id: site.id }),
+    try {
+      await withBusy("Создаю и разбираю задачу...", async () => {
+        const created = await api("/api/tasks", {
+          method: "POST",
+          body: JSON.stringify({ source_message: text, site_id: site.id }),
+        });
+        await api(`/api/tasks/${created.id}/clarify`, {
+          method: "POST",
+          body: JSON.stringify(buildApiPayload()),
+        });
+        await loadServerState(site.id, created.id);
       });
-      await api(`/api/tasks/${created.id}/clarify`, {
-        method: "POST",
-        body: JSON.stringify(buildApiPayload()),
-      });
-      await loadServerState(site.id, created.id);
-    });
+    } catch (_) {
+      // Сообщение об ошибке уже показано пользователю через toast в withBusy.
+    }
   }
 
   async function handleSiteSuggestions(force = false) {
@@ -2734,7 +2701,7 @@
               <button type="submit" class="btn btn-green btn-full" ${state.authSubmitting ? "disabled" : ""}>${state.authSubmitting ? "Подождите..." : (isReg ? "Создать аккаунт" : "Войти")}</button>
             </form>
 
-            ${!isReg ? '<button type="button" class="btn btn-outline btn-full" id="btnGuestLogin">Войти в демо</button><p class="auth-lead demo-login-note">Откроется общая учебная копия сайта «Центр „Открытый город“».</p>' : ""}
+            ${!isReg && state.demoLoginEnabled ? '<button type="button" class="btn btn-outline btn-full" id="btnGuestLogin">Войти в демо</button><p class="auth-lead demo-login-note">Откроется общая учебная копия сайта «Центр „Открытый город“».</p>' : ""}
 
             <div class="auth-divider">или продолжить с</div>
             <div class="oauth-grid">
@@ -3947,6 +3914,11 @@
   function bindAuthEvents() {
     const guest = document.getElementById("btnGuestLogin");
     if (guest) guest.onclick = async () => {
+      if (!state.demoLoginEnabled) {
+        state.authError = "Демо-вход отключён на этом сервере. Войдите по почте и паролю или зарегистрируйтесь.";
+        render();
+        return;
+      }
       try {
         const result = await api("/api/demo-login", { method: "POST", body: "{}", skipAuthRedirect: true });
         state.onboarded = true;
@@ -4784,9 +4756,11 @@
     } catch {
       // ignore
     }
+    migrateLegacyApiConfig();
     render();
     try {
       const me = await api("/api/me?optional=1", { skipAuthRedirect: true });
+      state.demoLoginEnabled = Boolean(me && me.demo_login_enabled);
       if (me && me.user) {
         setProfileFromUser(me.user);
         state.authChecked = true;
