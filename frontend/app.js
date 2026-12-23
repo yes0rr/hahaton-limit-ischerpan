@@ -3229,13 +3229,18 @@
     `;
   }
 
+  function getPresetTasks() {
+    return state.tasks.filter((t) => /^T\d+$/i.test(String(t.source_message_id || "").trim()));
+  }
+
   function renderTaskChat(task, site) {
+    const hasPresets = getPresetTasks().length > 0;
     if (!task) {
       return `
         <div class="empty-welcome">
           <h2>Выберите правку или опишите новую</h2>
-          <p>Можно написать сообщение внизу или открыть готовый пример T1–T8.</p>
-          <button type="button" class="btn btn-blue btn-sm" id="btnQuickExamplesEmpty">Открыть примеры T1–T8</button>
+          <p>${hasPresets ? "Можно написать сообщение внизу или открыть готовый пример T1–T8." : "Напишите сообщение внизу, что нужно поменять на сайте."}</p>
+          ${hasPresets ? '<button type="button" class="btn btn-blue btn-sm" id="btnQuickExamplesEmpty">Открыть примеры T1–T8</button>' : ""}
         </div>
       `;
     }
@@ -3461,10 +3466,12 @@
       </button>
     `).join("");
 
-    const examplesHtml = state.examplesOpen ? `
+    const presetTasks = getPresetTasks();
+    const hasPresets = presetTasks.length > 0;
+    const examplesHtml = (state.examplesOpen && hasPresets) ? `
       <div class="examples-popover" data-scroll-key="examples-popover">
         <div style="font-weight:700;font-size:12px;padding:4px 8px;color:var(--text-muted)">Готовые сообщения кейса (T1–T8)</div>
-        ${state.tasks.map((t) => `
+        ${presetTasks.map((t) => `
           <button type="button" class="example-row" data-preset-task="${t.id}">
             <span class="example-id">${esc(t.source_message_id || ("#" + t.id))}</span>
             <span style="flex:1">
@@ -3574,7 +3581,7 @@
             ` : ""}
             <div class="composer-tools">
               ${state.defaultAgentMode === "api" ? '<button type="button" class="btn btn-outline btn-xs" id="btnSiteSuggestions">Идеи Qwen</button>' : ""}
-              <button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры<span class="desk-only"> T1-T8</span> ${state.examplesOpen ? "▴" : "▾"}</button>
+              ${hasPresets ? `<button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры<span class="desk-only"> T1-T8</span> ${state.examplesOpen ? "▴" : "▾"}</button>` : ""}
               <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobPickElem">${ICONS.crosshair}<span>Элемент</span></button>
               <span class="composer-mode-badge" style="font-size:11.5px;color:var(--text-muted)" id="modeBadgeText">Режим: ${esc(getModeBadgeText())}</span>
             </div>
@@ -3961,7 +3968,9 @@
             </span>
           </button>
         `).join("")
-      : '<div class="mob-drawer-empty">Пока нет правок в работе — нажмите «+ Новая правка» или выберите пример T1–T8.</div>';
+      : (getPresetTasks().length > 0
+        ? '<div class="mob-drawer-empty">Пока нет правок в работе. Нажмите «+ Новая правка» или выберите пример T1–T8.</div>'
+        : '<div class="mob-drawer-empty">Пока нет правок в работе. Нажмите «+ Новая правка» и опишите задачу.</div>');
 
     return `
       <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop">
