@@ -15,7 +15,7 @@ import re
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
-from backend.llm_service import _call_openai_compat, _extract_json_block, load_env_config
+from backend.llm_service import _call_openai_compat, _extract_json_block, load_env_config, model_config
 
 # Разрешённые типы блоков для генерации и добавления
 ALLOWED_BLOCK_TYPES = {
@@ -142,14 +142,7 @@ def _try_llm_json(
     timeout: int = 25,
 ) -> Optional[dict]:
     """Пробуем запросить JSON у настроенной LLM; при любой ошибке возвращаем None."""
-    cfg = load_env_config()
-    if isinstance(api_override, dict):
-        if api_override.get("api_key"):
-            cfg["LLM_API_KEY"] = str(api_override["api_key"]).strip()
-        if api_override.get("base_url"):
-            cfg["LLM_BASE_URL"] = str(api_override["base_url"]).strip()
-        if api_override.get("model"):
-            cfg["LLM_MODEL"] = str(api_override["model"]).strip()
+    cfg = model_config(api_override)
     if not _can_try_llm(cfg):
         return None
     api_key = cfg.get("LLM_API_KEY", "").strip() or "ollama"

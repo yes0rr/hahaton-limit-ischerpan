@@ -45,16 +45,12 @@ def default_agent_mode():
 
 def model_config(api_override):
     cfg = load_env_config()
-    # A configured local model is a server-side integration, not a browser-controlled URL.
+    # LLM_BASE_URL задаётся только на сервере (.env / окружение), чтобы исключить SSRF.
     if not ollama_agent.endpoint(cfg["LLM_BASE_URL"]) and isinstance(api_override, dict):
-        for env_name, client_name in (("LLM_BASE_URL", "base_url"), ("LLM_MODEL", "model"), ("LLM_API_KEY", "api_key")):
+        for env_name, client_name in (("LLM_MODEL", "model"), ("LLM_API_KEY", "api_key")):
             value = api_override.get(env_name) or api_override.get(client_name)
             if value and isinstance(value, str):
                 cfg[env_name] = value.strip()
-        if cfg["LLM_BASE_URL"] != load_env_config()["LLM_BASE_URL"] and not (
-            api_override.get("LLM_API_KEY") or api_override.get("api_key")
-        ):
-            cfg["LLM_API_KEY"] = ""
     return cfg
 
 
