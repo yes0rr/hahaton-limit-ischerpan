@@ -1358,14 +1358,15 @@ class AppHandler(BaseHTTPRequestHandler):
 def main():
     ensure_workspace_initialized(PRIMARY_SITE_SLUG)
     seed_preset_messages()
+    host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", "8000"))
 
     class _AppServer(ThreadingHTTPServer):
         daemon_threads = True
         allow_reuse_address = True
 
-    server = _AppServer(("127.0.0.1", port), AppHandler)
-    print(f"Notamedia AI Guard prototype running at http://127.0.0.1:{port}", flush=True)
+    server = _AppServer((host, port), AppHandler)
+    print(f"Notamedia AI Guard prototype running at http://{host}:{port} (local: http://127.0.0.1:{port})", flush=True)
     server.serve_forever()
 
 
