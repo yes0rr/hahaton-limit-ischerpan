@@ -2387,6 +2387,15 @@
         const t0 = Date.now();
         const MAX_POLL_SECONDS = 600;
         let hitPollLimit = false;
+        const updateBusyStatus = (text) => {
+          state.busyText = text;
+          const busyTextEl = document.getElementById("agentBusyText");
+          if (busyTextEl) {
+            busyTextEl.textContent = text;
+          } else {
+            render({ preserveScroll: true });
+          }
+        };
         while (
           latest &&
           (latest.status === "in_progress" || (latest.agent_job && latest.agent_job.status === "running")) &&
@@ -2397,8 +2406,7 @@
             : 0;
           const sec = Math.max(1, serverSec, Math.round((Date.now() - t0) / 1000));
           const stage = (latest.agent_job && latest.agent_job.stage) || "Агент готовит правку в песочнице...";
-          state.busyText = stage + " (" + sec + " сек)";
-          render();
+          updateBusyStatus(stage + " (" + sec + " сек)");
           if (sec >= MAX_POLL_SECONDS) {
             hitPollLimit = true;
             break;
@@ -3602,8 +3610,52 @@
     `;
   }
 
-  function render() {
+  function captureScrollState() {
+    const feed = document.getElementById("chatFeed");
+    const shell = document.querySelector(".shell");
+    const settingsScroll = document.querySelector(".settings-scroll, .settings-body, .page-scroll");
+    return {
+      winX: window.scrollX,
+      winY: window.scrollY,
+      shellTop: shell ? shell.scrollTop : 0,
+      shellLeft: shell ? shell.scrollLeft : 0,
+      feedTop: feed ? feed.scrollTop : null,
+      feedAtBottom: feed ? (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48) : true,
+      settingsTop: settingsScroll ? settingsScroll.scrollTop : null,
+    };
+  }
+
+  function restoreScrollState(saved, opts = {}) {
+    if (!saved) return;
+    const shell = document.querySelector(".shell");
+    const feed = document.getElementById("chatFeed");
+    const settingsScroll = document.querySelector(".settings-scroll, .settings-body, .page-scroll");
+    if (opts.preserveScroll) {
+      if (shell) {
+        shell.scrollTop = saved.shellTop;
+        shell.scrollLeft = saved.shellLeft;
+      }
+      if (settingsScroll && saved.settingsTop !== null) {
+        settingsScroll.scrollTop = saved.settingsTop;
+      }
+      if (feed && saved.feedTop !== null) {
+        feed.scrollTop = saved.feedTop;
+      }
+      window.scrollTo(saved.winX, saved.winY);
+      return;
+    }
+    if (feed && state.route === "workspace") {
+      if (saved.feedTop === null || saved.feedAtBottom || opts.scrollChatToBottom) {
+        feed.scrollTop = feed.scrollHeight;
+      } else {
+        feed.scrollTop = saved.feedTop;
+      }
+    }
+  }
+
+  function render(opts = {}) {
     const app = document.getElementById("app");
+    const savedScroll = captureScrollState();
     if (!state.authChecked) {
       app.innerHTML = '<div class="auth-page" style="align-items:center;justify-content:center;color:var(--text-muted)">Загрузка...</div>';
       return;
@@ -3622,10 +3674,7 @@
       app.innerHTML = renderWorkspace() + renderMobileDrawer();
     }
     bindAppEvents();
-    const feed = document.getElementById("chatFeed");
-    if (feed && state.route === "workspace") {
-      feed.scrollTop = feed.scrollHeight;
-    }
+    restoreScrollState(savedScroll, opts);
   }
 
   async function completeServerAuth(user, isNewRegistration = false) {
