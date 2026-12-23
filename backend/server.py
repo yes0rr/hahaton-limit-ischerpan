@@ -74,6 +74,16 @@ def _file_digest(content):
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
+def visible_sites():
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS archived_sites (site_id INTEGER PRIMARY KEY)")
+            archived = {row[0] for row in conn.execute("SELECT site_id FROM archived_sites").fetchall()}
+    finally:
+        conn.close()
+    return [site for site in list_sites() if site["id"] not in archived]
+
 
 class AppHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
@@ -148,13 +158,13 @@ class AppHandler(BaseHTTPRequestHandler):
         # 3. API: общее состояние (список сайтов + полные задачи выбранного сайта)
         if path == "/api/state":
             cfg = load_env_config()
-            sites = list_sites()
+            sites = visible_sites()
             req_site_id = int(query["site_id"][0]) if "site_id" in query and query["site_id"][0].isdigit() else None
             active_site = next((s for s in sites if s["id"] == req_site_id), None) or (sites[0] if sites else None)
             sid = active_site["id"] if active_site else 1
             slug = active_site["slug"] if active_site else PRIMARY_SITE_SLUG
 
-            tasks = list_tasks(site_id=sid, include_details=True)
+            tasks = list_tasks(site_id=sid, include_details=True) if active_site else []
             for t in tasks:
                 t["gate"] = evaluate_handover_gate(t)
 
@@ -163,10 +173,10 @@ class AppHandler(BaseHTTPRequestHandler):
                     "sites": sites,
                     "active_site": active_site,
                     "tasks": tasks,
-                    "stats": compute_stats(site_id=sid),
-                    "git_log": get_git_log(site_slug=slug),
-                    "version_tree": get_version_tree(site_slug=slug),
-                    "allowed_files": get_site_allowed_files(slug),
+                    "stats": compute_stats(site_id=sid) if active_site else {},
+                    "git_log": get_git_log(site_slug=slug) if active_site else [],
+                    "version_tree": get_version_tree(site_slug=slug) if active_site else None,
+                    "allowed_files": get_site_allowed_files(slug) if active_site else [],
                     "has_env_api_key": bool(cfg.get("LLM_API_KEY")),
                     "default_model": cfg.get("LLM_MODEL", "openai/gpt-4o-mini"),
                     "default_agent_mode": default_agent_mode(),
@@ -213,8 +223,27 @@ class AppHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         parts = urlparse(self.path).path.strip("/").split("/")
-        if len(parts) != 3 or parts[:2] != ["api", "tasks"] or not parts[2].isdigit():
+        if len(parts) != 3 or parts[0] != "api" or parts[1] not in {"tasks", "sites"} or not parts[2].isdigit():
             return self.send_error(404, "Not found")
+        if parts[1] == "sites":
+            site_id = int(parts[2])
+            if not any(site["id"] == site_id for site in visible_sites()):
+                return self._send_json({"error": "Сайт не найден."}, 404)
+            conn = get_conn()
+            try:
+                with conn:
+                    running = conn.execute(
+                        "SELECT id FROM tasks WHERE site_id = ? AND status = 'in_progress'", (site_id,)
+                    ).fetchone()
+                    if running:
+                        return self._send_json({"error": "Дождитесь завершения работы агента на этом сайте."}, 409)
+                    conn.execute(
+                        "INSERT INTO archived_sites (site_id) VALUES (?) ON CONFLICT (site_id) DO NOTHING",
+                        (site_id,),
+                    )
+            finally:
+                conn.close()
+            return self._send_json({"ok": True})
         task_id = int(parts[2])
         conn = get_conn()
         try:
@@ -336,6 +365,13 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/demo/reset":
                 reset_demo_workspace()
                 reset_db()
+                conn = get_conn()
+                try:
+                    with conn:
+                        conn.execute("CREATE TABLE IF NOT EXISTS archived_sites (site_id INTEGER PRIMARY KEY)")
+                        conn.execute("DELETE FROM archived_sites")
+                finally:
+                    conn.close()
                 return self._send_json({"ok": True, "message": "Демо сброшено в исходное состояние."})
 
             # Операции над конкретной задачей /api/tasks/<id>/<action>

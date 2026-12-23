@@ -2137,7 +2137,7 @@
           <span class="workcopy-badge">Рабочая копия</span>
           <div class="site-row-actions">
             <button type="button" class="btn btn-outline btn-sm" disabled title="Скоро (сервер пока не поддерживает переименование)">${ICONS.edit}<span>Переименовать</span></button>
-            <button type="button" class="btn btn-danger-outline btn-sm" disabled title="Скоро (сервер пока не поддерживает удаление)">${ICONS.trash}<span>Удалить</span></button>
+            <button type="button" class="btn btn-danger-outline btn-sm" data-delete-site="${s.id}">${ICONS.trash}<span>Удалить</span></button>
           </div>
         </div>
       `;
@@ -2538,12 +2538,56 @@
     if (btnApi) btnApi.onclick = openApiModal;
 
     // Workspace rail & tasks
+    async function removeSite(siteId) {
+      const site = state.sites.find((item) => item.id === siteId);
+      if (!site || !window.confirm(`Убрать «${site.name}» и его чаты из рабочего пространства? Данные будут сохранены в архиве на сервере.`)) return;
+      await withBusy("Удаляю сайт из рабочего пространства...", async () => {
+        await api(`/api/sites/${siteId}`, { method: "DELETE" });
+        if (state.activeSiteId === siteId) {
+          state.activeTaskId = null;
+          state.activeSiteId = null;
+        }
+        await loadServerState(state.activeSiteId);
+        toast("Сайт и его чаты убраны из рабочего пространства", "success");
+      });
+    }
+    document.querySelectorAll("[data-delete-site]").forEach((button) => {
+      button.onclick = (event) => {
+        event.stopPropagation();
+        removeSite(Number(button.getAttribute("data-delete-site")));
+      };
+    });
     document.querySelectorAll("[data-select-site]").forEach((el) => {
       el.onclick = async () => {
         const sid = Number(el.getAttribute("data-select-site"));
         if (sid === state.activeSiteId) return;
         state.activeTaskId = null;
         await withBusy("Загружаю сайт...", () => loadServerState(sid));
+      };
+      el.oncontextmenu = (event) => {
+        event.preventDefault();
+        document.getElementById("siteContextMenu")?.remove();
+        const menu = document.createElement("div");
+        menu.id = "siteContextMenu";
+        menu.className = "picker-menu";
+        menu.setAttribute("role", "menu");
+        menu.style.left = Math.max(8, Math.min(event.clientX, window.innerWidth - 200)) + "px";
+        menu.style.top = Math.max(8, Math.min(event.clientY, window.innerHeight - 55)) + "px";
+        menu.innerHTML = '<button type="button" class="picker-menu-item" role="menuitem">Удалить сайт и чаты</button>';
+        document.body.appendChild(menu);
+        const close = (e) => {
+          if (!menu.contains(e.target)) {
+            menu.remove();
+            document.removeEventListener("pointerdown", close);
+          }
+        };
+        document.addEventListener("pointerdown", close);
+        menu.querySelector("button").onclick = () => {
+          menu.remove();
+          document.removeEventListener("pointerdown", close);
+          removeSite(Number(el.getAttribute("data-select-site")));
+        };
+        menu.querySelector("button").focus();
       };
     });
     document.querySelectorAll("[data-open-site]").forEach((el) => {
