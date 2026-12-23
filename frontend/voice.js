@@ -21,6 +21,24 @@
     const SPEECH_RMS_THRESHOLD = 0.015;
 
     let activeSession = null;
+    let serverAvailable = null; // null = unknown, true = ready, false = unavailable
+    let statusProbePromise = null;
+
+    function probeServerStatus() {
+      if (serverAvailable !== null) return Promise.resolve(serverAvailable);
+      if (statusProbePromise) return statusProbePromise;
+      statusProbePromise = fetch("/api/voice/status", { credentials: "same-origin" })
+        .then(function (resp) { return resp.ok ? resp.json() : null; })
+        .then(function (data) {
+          if (data && typeof data.available === "boolean") {
+            serverAvailable = data.available;
+          }
+          return serverAvailable;
+        })
+        .catch(function () { return serverAvailable; })
+        .finally(function () { statusProbePromise = null; });
+      return statusProbePromise;
+    }
 
     function getMode() {
       try {
@@ -46,10 +64,11 @@
 
     function shouldUseServer() {
       const mode = getMode();
-      if (mode === "server") return hasMediaRecorder;
-      if (mode === "native") return !SR && hasMediaRecorder;
+      if (mode === "server") return hasMediaRecorder && serverAvailable !== false;
+      if (mode === "native") return !SR && hasMediaRecorder && serverAvailable !== false;
       if (isRealChromeOrEdge()) return false;
-      return hasMediaRecorder;
+      if (serverAvailable === false && SR) return false;
+      return hasMediaRecorder && serverAvailable !== false;
     }
 
     function pickMimeType() {
@@ -178,7 +197,12 @@
       if (!resp.ok) {
         if (resp.status === 401) throw new Error("Требуется вход в аккаунт");
         if (resp.status === 413) throw new Error(data.error || "Запись слишком большая (максимум 10 МБ)");
-        if (resp.status === 503) throw new Error(data.error || "Серверное распознавание не настроено");
+        if (resp.status === 503) {
+          serverAvailable = false;
+          const err = new Error("Серверное распознавание речи не подключено");
+          err.status = 503;
+          throw err;
+        }
         throw new Error(data.error || ("Ошибка распознавания (" + resp.status + ")"));
       }
       return data;
@@ -308,11 +332,20 @@
             })
             .catch(function (err) {
               if (cancelled || (err && err.name === "AbortError")) return;
+              if (err && err.status === 503 && SR) {
+                if (activeSession === sess) activeSession = null;
+                resetBtnVisual(btn);
+                toast("Переключаю на встроенное распознавание браузера", "info");
+                startNativeRecognition(btn, inputEl, onTextChange);
+                return;
+              }
               flashBtnError(btn, err && err.message ? err.message : "Не удалось распознать речь");
             })
             .finally(function () {
-              if (activeSession === sess) activeSession = null;
-              resetBtnVisual(btn);
+              if (activeSession === sess) {
+                activeSession = null;
+                resetBtnVisual(btn);
+              }
             });
         };
 
@@ -421,7 +454,7 @@
 
       rec.onerror = function (ev) {
         const code = ev && ev.error;
-        if ((code === "network" || code === "service-not-allowed") && hasMediaRecorder && getMode() !== "native") {
+        if ((code === "network" || code === "service-not-allowed") && hasMediaRecorder && serverAvailable !== false && getMode() !== "native") {
           switchedToServer = true;
           setMode("server");
           if (activeSession === sess) {
@@ -474,10 +507,22 @@
         }
         stopActive();
 
+        if (SR && serverAvailable === null && !isRealChromeOrEdge()) {
+          probeServerStatus().then(function () {
+            if (shouldUseServer()) {
+              startServerRecording(btn, inputEl, onTextChange);
+            } else {
+              startNativeRecognition(btn, inputEl, onTextChange);
+            }
+          });
+          return;
+        }
         if (shouldUseServer()) {
           startServerRecording(btn, inputEl, onTextChange);
-        } else {
+        } else if (SR) {
           startNativeRecognition(btn, inputEl, onTextChange);
+        } else {
+          flashBtnError(btn, "Голосовой ввод недоступен: серверный модуль речи не подключён");
         }
       };
     }
