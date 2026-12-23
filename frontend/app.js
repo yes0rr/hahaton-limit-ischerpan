@@ -2342,7 +2342,7 @@
     const minChatW = 360;
     const resizerW = 14;
     const avail = window.innerWidth - chatLeft - minChatW - resizerW;
-    return Math.max(320, Math.min(avail, Math.round(window.innerWidth * 0.65)));
+    return Math.max(380, Math.min(avail, Math.round(window.innerWidth * 0.65)));
   }
 
   window.addEventListener("resize", () => {
@@ -3974,7 +3974,7 @@
               <iframe
                 id="previewIframe"
                 class="preview-iframe"
-                style="width:${state.builderActive ? "100%" : (state.previewWidth === "375" ? "375px" : "100%")}"
+                style="width:${state.builderActive ? "100%" : (state.previewWidth === "375" ? "min(375px, 100%)" : "100%")}"
                 data-preview-url="${esc(iframeSrc)}"
                 title="Предпросмотр сайта"
               ></iframe>
@@ -5370,7 +5370,7 @@
         const pointerId = ev.pointerId;
         const startX = ev.clientX;
         const startW = col.getBoundingClientRect().width;
-        const minW = 320;
+        const minW = 380;
         const maxW = getPreviewMaxWidth();
 
         try { if (handleEl.setPointerCapture) handleEl.setPointerCapture(pointerId); } catch (_) {}

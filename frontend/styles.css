@@ -1225,7 +1225,7 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 /* ===== RIGHT PREVIEW COLUMN ===== */
 .preview-col {
   width: 420px;
-  min-width: 320px;
+  min-width: 380px;
   max-width: 100%;
   flex-shrink: 0;
   background: var(--bg-subtle);
@@ -1277,8 +1277,7 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: 12px;
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: hidden;
   display: flex;
   justify-content: center;
   align-items: stretch;
@@ -1637,7 +1636,7 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .toast.success { background: #047857; }
 
 @media (max-width: 1200px) {
-  .preview-col { width: 360px; }
+  .preview-col { width: 380px; }
   .tasks-col { width: 220px; }
   .auth-main { grid-template-columns: 400px 1fr; gap: 32px; }
 }
