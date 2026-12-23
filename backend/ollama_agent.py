@@ -397,6 +397,19 @@ def answers(task):
     ][-10:]
 
 
+def _extract_quoted_literals(source: str, limit: int = 6) -> list[str]:
+    found: list[str] = []
+    for m in re.finditer(
+        r'«([^»]{2,100})»|"([^"\n]{2,100})"|\'([^\'\n]{2,100})\'', source or ""
+    ):
+        val = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+        if val and val not in found:
+            found.append(val)
+            if len(found) >= limit:
+                break
+    return found
+
+
 def matching_files(literal, workspace_files):
     word = literal.casefold()
     exact = [
@@ -429,7 +442,7 @@ def plan(cfg, task, workspace_files):
             "questions": [question],
             "unresolved_critical_questions": [question],
         }
-    literals = re.findall(r"«([^»]{2,100})»", source)[:6]
+    literals = _extract_quoted_literals(source)
     matches = {
         literal: matching_files(literal, workspace_files) for literal in literals
     }
@@ -553,6 +566,11 @@ def plan(cfg, task, workspace_files):
         matching = matches.get(typo[1], [])
         if len(matching) == 1:
             requested = files = matching
+    if decision == "ready" and matches:
+        for literal, hit_files in matches.items():
+            if hit_files and not any(name in files for name in hit_files):
+                merged = list(dict.fromkeys(hit_files + files))[:12]
+                requested = files = merged
     result = {
         "title": text(raw.get("title"), 180) or "Правка сайта",
         "page": text(raw.get("page"), 280),
@@ -590,6 +608,247 @@ def plan(cfg, task, workspace_files):
     return result
 
 
+class FragmentMismatchError(AgentError):
+    """Фрагмент old не найден или число совпадений не совпало с count."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        file: str = "",
+        old: str = "",
+        found_count: int = 0,
+        expected_count: int = 1,
+    ):
+        super().__init__(message)
+        self.file = file
+        self.old = old
+        self.found_count = found_count
+        self.expected_count = expected_count
+
+
+def _exact_spans(content: str, needle: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    start = 0
+    step = len(needle)
+    if step == 0:
+        return spans
+    while True:
+        idx = content.find(needle, start)
+        if idx == -1:
+            break
+        spans.append((idx, idx + step))
+        start = idx + step
+    return spans
+
+
+def _line_trimmed_spans(content: str, old: str) -> list[tuple[int, int, str]]:
+    """Ищет последовательность строк без учёта начальных и конечных пробелов."""
+    old_lines = [ln.strip() for ln in old.splitlines()]
+    while old_lines and not old_lines[0]:
+        old_lines.pop(0)
+    while old_lines and not old_lines[-1]:
+        old_lines.pop()
+    if not old_lines:
+        return []
+    raw_lines = content.splitlines(keepends=True)
+    stripped = [ln.strip() for ln in raw_lines]
+    offsets: list[int] = []
+    pos = 0
+    for ln in raw_lines:
+        offsets.append(pos)
+        pos += len(ln)
+    n = len(old_lines)
+    spans: list[tuple[int, int, str]] = []
+    i = 0
+    while i <= len(stripped) - n:
+        if stripped[i : i + n] == old_lines:
+            first_raw = raw_lines[i]
+            indent = first_raw[: len(first_raw) - len(first_raw.lstrip(" \t"))]
+            start = offsets[i]
+            end_raw = raw_lines[i + n - 1]
+            end = offsets[i + n - 1] + len(end_raw.rstrip("\r\n"))
+            spans.append((start, end, indent))
+            i += n
+        else:
+            i += 1
+    return spans
+
+
+def _normalized_map(
+    text_val: str, *, fold_quotes: bool = False
+) -> tuple[str, list[int]]:
+    """Схлопывает пробелы и переводы строк, сохраняя карту индексов к исходному тексту."""
+    out: list[str] = []
+    idx_map: list[int] = []
+    in_ws = False
+    for i, ch in enumerate(text_val):
+        if ch.isspace():
+            if not in_ws and out:
+                out.append(" ")
+                idx_map.append(i)
+                in_ws = True
+            continue
+        in_ws = False
+        if fold_quotes and ch in ("'", '"', "«", "»"):
+            out.append('"')
+        else:
+            out.append(ch)
+        idx_map.append(i)
+    while out and out[-1] == " ":
+        out.pop()
+        idx_map.pop()
+    return "".join(out), idx_map
+
+
+def _normalized_spans(
+    content: str, old: str, *, fold_quotes: bool = False
+) -> list[tuple[int, int]]:
+    norm_content, idx_map = _normalized_map(content, fold_quotes=fold_quotes)
+    norm_old, _ = _normalized_map(old, fold_quotes=fold_quotes)
+    if not norm_old:
+        return []
+    spans: list[tuple[int, int]] = []
+    start = 0
+    step = len(norm_old)
+    while True:
+        idx = norm_content.find(norm_old, start)
+        if idx == -1:
+            break
+        orig_start = idx_map[idx]
+        last_norm = idx + step - 1
+        orig_end = idx_map[last_norm] + 1
+        spans.append((orig_start, orig_end))
+        start = idx + step
+    return spans
+
+
+def _reindent_replacement(new: str, target_indent: str) -> str:
+    lines = new.splitlines()
+    if not lines:
+        return new
+    non_empty = [ln for ln in lines if ln.strip()]
+    if not non_empty:
+        return new
+    common = min(len(ln) - len(ln.lstrip(" \t")) for ln in non_empty)
+    rebuilt = []
+    for ln in lines:
+        if ln.strip():
+            rebuilt.append(target_indent + ln[common:])
+        else:
+            rebuilt.append("")
+    return "\n".join(rebuilt)
+
+
+def _preserve_js_quote_style(orig_span: str, new_val: str) -> str:
+    """Если исходный фрагмент использует одинарные кавычки внутри JS-строки в двойных, не ломает кавычки."""
+    if (
+        "'" in orig_span
+        and '"' not in orig_span
+        and '"' in new_val
+        and "'" not in new_val
+    ):
+        return new_val.replace('"', "'")
+    return new_val
+
+
+def _replace_spans(content: str, spans: list[tuple[int, int]], replacement_fn) -> str:
+    result = content
+    for start, end in reversed(spans):
+        orig_slice = result[start:end]
+        result = result[:start] + replacement_fn(orig_slice) + result[end:]
+    return result
+
+
+def _apply_single_edit(content: str, file: str, old: str, new: str, count: int) -> str:
+    # Level 0: exact match
+    exact = _exact_spans(content, old)
+    if len(exact) == count:
+        return _replace_spans(content, exact, lambda _s: new)
+
+    # Level 1: strip-indentation line match
+    trimmed = _line_trimmed_spans(content, old)
+    if len(trimmed) == count:
+        result = content
+        for start, end, indent in reversed(trimmed):
+            repl = _reindent_replacement(new, indent)
+            result = result[:start] + repl + result[end:]
+        return result
+
+    # Level 2: whitespace-normalized match
+    ws_spans = _normalized_spans(content, old, fold_quotes=False)
+    if len(ws_spans) == count:
+        return _replace_spans(content, ws_spans, lambda _s: new)
+
+    # Level 3: quote + whitespace normalized match
+    q_spans = _normalized_spans(content, old, fold_quotes=True)
+    if len(q_spans) == count:
+        return _replace_spans(
+            content, q_spans, lambda orig_s: _preserve_js_quote_style(orig_s, new)
+        )
+
+    best_found = max(len(exact), len(trimmed), len(ws_spans), len(q_spans))
+    if best_found > 1 and count == 1:
+        msg = (
+            f"Фрагмент в {file} найден {best_found} раз вместо count={count}. "
+            "Уточните old или укажите точный count."
+        )
+    elif best_found > 0:
+        msg = f"Фрагмент в {file} найден {best_found} раз, а указано count={count}."
+    else:
+        msg = f"Фрагмент в {file} не найден или число совпадений отличается от ожидаемого."
+    raise FragmentMismatchError(
+        msg, file=file, old=old, found_count=best_found, expected_count=count
+    )
+
+
+def _nearest_snippet(content: str, old: str, max_lines: int = 8) -> str:
+    """Возвращает ближайшие реальные строки файла к ненайденному фрагменту old."""
+    lines = content.splitlines()
+    if not lines:
+        return ""
+    tokens = [
+        tok.casefold()
+        for tok in re.findall(r"[а-яёa-z0-9_-]{3,}", old or "", re.IGNORECASE)
+    ]
+    tokens = list(dict.fromkeys(tokens))[:12]
+    if not tokens:
+        return "\n".join(lines[:max_lines])
+    scored = []
+    for idx, ln in enumerate(lines):
+        low = ln.casefold()
+        score = sum(1 for tok in tokens if tok in low)
+        if score > 0:
+            scored.append((score, idx))
+    if not scored:
+        return "\n".join(lines[:max_lines])
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    center = scored[0][1]
+    lo = max(0, center - 2)
+    hi = min(len(lines), lo + max_lines)
+    return "\n".join(f"{i + 1}: {lines[i]}" for i in range(lo, hi))
+
+
+def _collect_matched_lines(
+    group: dict[str, str], source_message: str, change_text: str, max_per_file: int = 6
+) -> dict[str, list[str]]:
+    literals = _extract_quoted_literals(f"{source_message}\n{change_text}", limit=6)
+    hints: dict[str, list[str]] = {}
+    if not literals:
+        return hints
+    for name, content in group.items():
+        found: list[str] = []
+        for idx, ln in enumerate(content.splitlines(), 1):
+            low = ln.casefold()
+            if any(lit.casefold() in low for lit in literals):
+                found.append(f"{idx}: {ln.strip()[:160]}")
+                if len(found) >= max_per_file:
+                    break
+        if found:
+            hints[name] = found
+    return hints
+
+
 def apply_edits(edits, workspace_files, targets):
     if not isinstance(edits, list) or not edits or len(edits) > 16:
         raise AgentError(
@@ -619,16 +878,29 @@ def apply_edits(edits, workspace_files, targets):
                 "В предложении модели нет однозначного исходного фрагмента."
             )
         old, new = old.replace("\r\n", "\n"), new.replace("\r\n", "\n")
-        if updated[file].count(old) != count:
-            raise AgentError(
-                f"Фрагмент в {file} не найден или число совпадений отличается от ожидаемого."
-            )
-        updated[file] = updated[file].replace(old, new)
+        updated[file] = _apply_single_edit(updated[file], file, old, new, count)
         if not updated[file].strip():
             raise AgentError("Модель не может удалить или очистить файл.")
     return {
         name: content for name, content in updated.items() if content != original[name]
     }
+
+
+def _expand_targets_with_literals(
+    targets: list[str],
+    source_message: str,
+    change_text: str,
+    workspace_files: dict[str, str],
+) -> list[str]:
+    literals = _extract_quoted_literals(f"{source_message}\n{change_text}", limit=6)
+    result = list(targets)
+    for literal in literals:
+        hit_files = matching_files(literal, workspace_files)
+        if hit_files and not any(name in result for name in hit_files):
+            for name in hit_files:
+                if name not in result and len(result) < 12:
+                    result.append(name)
+    return result
 
 
 def edit_site(cfg, task, workspace_files, rejection_comment=""):
@@ -637,6 +909,11 @@ def edit_site(cfg, task, workspace_files, rejection_comment=""):
         raise AgentError("В карточке нужно подтвердить существующие файлы для правки.")
     if task.get("out_of_scope_warning") or task.get("unresolved_critical_questions"):
         raise AgentError("Сначала разрешите открытые вопросы в карточке.")
+    source_msg = text(task.get("source_message"), 1800)
+    change_msg = text(task.get("change"), 1800)
+    targets = _expand_targets_with_literals(
+        targets, source_msg, change_msg, workspace_files
+    )
     selected = {name: workspace_files[name].replace("\r\n", "\n") for name in targets}
     # Split a large multi-file job by file; for small jobs, keep shared context in one request.
     batches = (
@@ -661,13 +938,16 @@ def edit_site(cfg, task, workspace_files, rejection_comment=""):
             for name, content in group.items()
         }
         data = {
-            "request": text(task.get("source_message"), 1800),
-            "change": text(task.get("change"), 1800),
+            "request": source_msg,
+            "change": change_msg,
             "acceptance": strings(task.get("acceptance_checks")),
             "answers": answer_history,
             "review_feedback": text(rejection_comment),
             "files": files,
         }
+        matched_lines = _collect_matched_lines(group, source_msg, change_msg)
+        if matched_lines:
+            data["matched_lines"] = matched_lines
         if reference:
             data["reference"] = reference
         attached = attachments_for_agent(task)
@@ -683,8 +963,13 @@ def edit_site(cfg, task, workspace_files, rejection_comment=""):
             except AgentError as error:
                 if attempt:
                     raise
+                feedback = str(error)
+                if isinstance(error, FragmentMismatchError) and error.file in group:
+                    snippet = _nearest_snippet(group[error.file], error.old)
+                    if snippet:
+                        feedback += f" Реальные строки в {error.file}:\n{snippet}\n"
                 data["previous_error"] = (
-                    str(error) + " Скопируй old точно из исходника и проверь count."
+                    feedback + " Скопируй old точно из исходника и проверь count."
                 )
         outputs.update(changed)
         summary = text(raw.get("summary"), 300)
