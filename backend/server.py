@@ -122,6 +122,7 @@ from backend.sandbox import (
     SandboxViolation,
     get_site_allowed_files,
     get_site_workspace_dir,
+    cleanup_staging_attempt,
     materialize_staging,
     read_workspace_files,
     validate_filename,
@@ -166,7 +167,36 @@ _GIT_CACHE_TTL = 4.0
 
 # Состояние фоновых запусков агента: {task_id: {status, stage, error, started_at, finished_at, mode}}
 _AGENT_JOBS: dict = {}
+_AGENT_CANCEL_EVENTS: dict = {}
 _AGENT_JOBS_LOCK = threading.Lock()
+
+
+def _reset_cancel_event(task_id: int) -> threading.Event:
+    ev = threading.Event()
+    with _AGENT_JOBS_LOCK:
+        _AGENT_CANCEL_EVENTS[task_id] = ev
+    return ev
+
+
+def _is_agent_cancelled(task_id: int, cancel_ev: threading.Event | None = None) -> bool:
+    if cancel_ev is not None and cancel_ev.is_set():
+        return True
+    with _AGENT_JOBS_LOCK:
+        ev = _AGENT_CANCEL_EVENTS.get(task_id)
+        return bool(ev and ev.is_set())
+
+
+def _cancel_agent_job(task_id: int) -> int | None:
+    with _AGENT_JOBS_LOCK:
+        ev = _AGENT_CANCEL_EVENTS.get(task_id)
+        if ev is not None:
+            ev.set()
+        else:
+            ev = threading.Event()
+            ev.set()
+            _AGENT_CANCEL_EVENTS[task_id] = ev
+        job = _AGENT_JOBS.get(task_id)
+        return job.get("attempt_num") if isinstance(job, dict) else None
 
 
 def _get_git_cached(slug: str):
@@ -303,20 +333,27 @@ def _execute_agent_job(
     body: dict,
     actor: str,
     uid: int,
+    cancel_ev: threading.Event | None = None,
 ) -> dict:
     task_id = task["id"]
     slug = task.get("site_slug", PRIMARY_SITE_SLUG)
     next_num = len(task["attempts"]) + 1
+    if cancel_ev is None:
+        cancel_ev = _reset_cancel_event(task_id)
     _set_agent_job(
         task_id,
         status="running",
         stage="Агент готовит правку в песочнице...",
         error="",
         mode=mode,
+        attempt_num=next_num,
         started_at=time.time(),
         finished_at=None,
     )
     try:
+        if _is_agent_cancelled(task_id, cancel_ev):
+            cleanup_staging_attempt(task_id, next_num)
+            return get_task_detail(task_id)
         ws_files = read_workspace_files(site_slug=slug)
         agent_res = run_editor_agent(
             task=task,
@@ -327,6 +364,9 @@ def _execute_agent_job(
             simulate_error=simulate_error,
             api_override=body.get("api_config"),
         )
+        if _is_agent_cancelled(task_id, cancel_ev):
+            cleanup_staging_attempt(task_id, next_num)
+            return get_task_detail(task_id)
         _set_agent_job(task_id, stage="Проверяю изменения в песочнице...")
         updated = _save_attempt_to_db(
             task,
@@ -337,6 +377,10 @@ def _execute_agent_job(
             body,
             model_input=ws_files,
         )
+        if _is_agent_cancelled(task_id, cancel_ev):
+            cleanup_staging_attempt(task_id, next_num)
+            update_task_fields(task_id, {"status": "confirmed"})
+            return get_task_detail(task_id)
         _set_agent_job(
             task_id,
             status="done",
@@ -346,6 +390,9 @@ def _execute_agent_job(
         )
         return updated
     except AgentError as e:
+        if _is_agent_cancelled(task_id, cancel_ev):
+            cleanup_staging_attempt(task_id, next_num)
+            return get_task_detail(task_id)
         err_msg = str(e)
         update_task_fields(task_id, {"status": prev_status})
         add_audit(task_id, "agent_failed", "Агент", err_msg, user_id=uid)
@@ -358,6 +405,9 @@ def _execute_agent_job(
         _set_agent_job(task_id, status="error", stage="Ошибка песочницы", error=err_msg, finished_at=time.time())
         raise _HttpError(err_msg, 400)
     except Exception as e:
+        if _is_agent_cancelled(task_id, cancel_ev):
+            cleanup_staging_attempt(task_id, next_num)
+            return get_task_detail(task_id)
         err_msg = str(e) or "Не удалось выполнить задачу агентом."
         update_task_fields(task_id, {"status": prev_status})
         add_audit(task_id, "agent_error", "Агент", f"Ошибка агента: {err_msg[:300]}", user_id=uid)
@@ -1435,6 +1485,39 @@ class AppHandler(BaseHTTPRequestHandler):
                     updated = _save_attempt_to_db(task, "manual", "Ручной агент (чат с ИИ)", summary, proposed, body)
                     return self._send_json(updated)
 
+                if action == "stop":
+                    task = get_task_detail(task_id)
+                    if not task:
+                        return self._send_json({"error": "Задача не найдена."}, 404)
+                    was_running = task["status"] == "in_progress"
+                    job = _get_agent_job(task_id)
+                    att_num = _cancel_agent_job(task_id)
+                    if att_num is None:
+                        att_num = len(task["attempts"]) + 1
+                    cleanup_staging_attempt(task_id, att_num)
+                    if was_running or (job and job.get("status") == "running"):
+                        if task["status"] == "in_progress":
+                            update_task_fields(task_id, {"status": "confirmed"})
+                        _set_agent_job(
+                            task_id,
+                            status="stopped",
+                            stage="Агент остановлен пользователем",
+                            error="",
+                            finished_at=time.time(),
+                        )
+                        add_audit(
+                            task_id,
+                            "agent_stopped",
+                            actor,
+                            "Агент остановлен пользователем. Песочница очищена, сайт не изменён.",
+                            user_id=uid,
+                        )
+                    fresh = get_task_detail(task_id)
+                    fresh["gate"] = evaluate_handover_gate(fresh)
+                    self._attach_agent_job(fresh)
+                    fresh["stopped"] = True
+                    return self._send_json(fresh)
+
                 if action == "run-agent":
                     if task["status"] not in ("confirmed", "rejected"):
                         return self._send_json(
@@ -1466,12 +1549,14 @@ class AppHandler(BaseHTTPRequestHandler):
                     )
 
                     if body.get("async"):
+                        cancel_ev = _reset_cancel_event(task_id)
                         _set_agent_job(
                             task_id,
                             status="running",
                             stage="Агент готовит правку в песочнице...",
                             error="",
                             mode=mode,
+                            attempt_num=next_num,
                             started_at=time.time(),
                             finished_at=None,
                         )
@@ -1487,6 +1572,7 @@ class AppHandler(BaseHTTPRequestHandler):
                                     body=body,
                                     actor=actor,
                                     uid=uid,
+                                    cancel_ev=cancel_ev,
                                 )
                             except Exception:
                                 pass

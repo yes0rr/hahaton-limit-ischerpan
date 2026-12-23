@@ -192,3 +192,10 @@ def materialize_staging(
         "diff_files": diff_files,
         "staging_url_prefix": f"/site/s/{site_slug}/staging/{task_id}/{attempt_num}",
     }
+
+
+def cleanup_staging_attempt(task_id: int, attempt_num: int) -> None:
+    """Удаляет staging-папку остановленной попытки, не трогая рабочую копию сайта."""
+    staging_path = SITE_STAGING_DIR / f"task_{task_id}" / f"attempt_{attempt_num}"
+    if staging_path.exists():
+        shutil.rmtree(staging_path, ignore_errors=True)

@@ -258,6 +258,7 @@
     siteActionsOpen: false,
     busy: false,
     busyText: "",
+    runningTaskId: null,
 
     sites: [],
     activeSiteId: null,
@@ -2240,48 +2241,72 @@
     });
   }
 
-  async function handleConfirmAndRun(task, simulateError = false) {
-    await withBusy("Агент готовит правку в песочнице...", async () => {
-      if (!task.human_confirmed) {
-        await api(`/api/tasks/${task.id}`, {
-          method: "PUT",
-          body: JSON.stringify({ human_confirmed: true }),
-        });
-      }
-      const startRes = await api(`/api/tasks/${task.id}/run-agent`, {
+  async function handleStopAgent(taskId) {
+    if (!taskId) return;
+    try {
+      await api(`/api/tasks/${taskId}/stop`, {
         method: "POST",
-        body: JSON.stringify({
-          ...buildApiPayload(),
-          simulate_error: Boolean(simulateError),
-          async: true,
-        }),
+        body: JSON.stringify({}),
       });
-      let latest = startRes;
-      const t0 = Date.now();
-      while (latest && latest.status === "in_progress") {
-        const sec = Math.max(1, Math.round((Date.now() - t0) / 1000));
-        const stage = (latest.agent_job && latest.agent_job.stage) || "Агент готовит правку в песочнице...";
-        state.busyText = stage + " (" + sec + " сек)";
-        render();
-        await new Promise((r2) => setTimeout(r2, 750));
-        latest = await refreshSingleTask(task.id);
-        if (sec >= 100) break;
-      }
-      await loadServerState(state.activeSiteId, task.id);
-      const updated = getActiveTask();
-      if (updated && updated.status === "review") {
-        state.previewTab = "after";
-        if (updated.files && updated.files.length) {
-          const htmlF = updated.files.find((f) => f.endsWith(".html"));
-          if (htmlF) state.previewFile = htmlF;
+      state.runningTaskId = null;
+      await loadServerState(state.activeSiteId, taskId);
+      toast("Агент остановлен, песочница очищена, сайт не изменён", "info");
+    } catch (err) {
+      toast((err && err.message) || "Не удалось остановить агента", "error");
+    }
+  }
+
+  async function handleConfirmAndRun(task, simulateError = false) {
+    state.runningTaskId = task.id;
+    try {
+      await withBusy("Агент готовит правку в песочнице...", async () => {
+        if (!task.human_confirmed) {
+          await api(`/api/tasks/${task.id}`, {
+            method: "PUT",
+            body: JSON.stringify({ human_confirmed: true }),
+          });
         }
-        if (state.settings.notifyAgentReady) {
-          toast("Агент подготовил предложение, проверьте предпросмотр", "success");
+        const startRes = await api(`/api/tasks/${task.id}/run-agent`, {
+          method: "POST",
+          body: JSON.stringify({
+            ...buildApiPayload(),
+            simulate_error: Boolean(simulateError),
+            async: true,
+          }),
+        });
+        let latest = startRes;
+        const t0 = Date.now();
+        while (latest && latest.status === "in_progress" && state.runningTaskId === task.id) {
+          const sec = Math.max(1, Math.round((Date.now() - t0) / 1000));
+          const stage = (latest.agent_job && latest.agent_job.stage) || "Агент готовит правку в песочнице...";
+          state.busyText = stage + " (" + sec + " сек)";
+          render();
+          await new Promise((r2) => setTimeout(r2, 750));
+          if (state.runningTaskId !== task.id) break;
+          latest = await refreshSingleTask(task.id);
+          if (sec >= 100) break;
         }
-      } else if (updated && updated.agent_job && updated.agent_job.status === "error") {
-        toast(updated.agent_job.error || "Ошибка запуска агента. Нажмите «Повторить».", "error");
-      }
-    });
+        await loadServerState(state.activeSiteId, task.id);
+        const updated = getActiveTask();
+        if (updated && updated.agent_job && updated.agent_job.status === "stopped") {
+          return;
+        }
+        if (updated && updated.status === "review") {
+          state.previewTab = "after";
+          if (updated.files && updated.files.length) {
+            const htmlF = updated.files.find((f) => f.endsWith(".html"));
+            if (htmlF) state.previewFile = htmlF;
+          }
+          if (state.settings.notifyAgentReady) {
+            toast("Агент подготовил предложение, проверьте предпросмотр", "success");
+          }
+        } else if (updated && updated.agent_job && updated.agent_job.status === "error") {
+          toast(updated.agent_job.error || "Ошибка запуска агента. Нажмите «Повторить».", "error");
+        }
+      });
+    } finally {
+      state.runningTaskId = null;
+    }
   }
 
   async function handleAcceptAttempt(task, attNum) {
@@ -2925,10 +2950,14 @@
     }
 
     if (state.busy) {
+      const stopId = state.runningTaskId || (task && task.status === "in_progress" ? task.id : null);
       bodyBlocks += `
-        <div class="alert-box info" style="display:flex;align-items:center;gap:10px">
-          <span class="spinner"></span>
-          <span>${esc(state.busyText || "Работаю...")}</span>
+        <div class="alert-box info" style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:10px">
+            <span class="spinner"></span>
+            <span>${esc(state.busyText || "Работаю...")}</span>
+          </div>
+          ${stopId ? `<button type="button" class="btn btn-outline btn-xs" id="btnStopAgent" data-stop-task="${stopId}">Остановить</button>` : ""}
         </div>
       `;
     }
@@ -3971,6 +4000,14 @@
     }
 
     // Preview controls
+    const btnStopAgent = document.getElementById("btnStopAgent");
+    if (btnStopAgent) {
+      btnStopAgent.onclick = () => {
+        const tid = Number(btnStopAgent.getAttribute("data-stop-task") || state.runningTaskId || 0);
+        if (tid) handleStopAgent(tid);
+      };
+    }
+
     const fSel = document.getElementById("previewFileSel");
     if (fSel) fSel.onchange = (e) => { closePickerMenu(); state.previewFile = e.target.value; state.previewNonce = Date.now(); render(); };
     const wSel = document.getElementById("previewWidthSel");
