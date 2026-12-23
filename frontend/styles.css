@@ -2567,3 +2567,39 @@ body.is-resizing-preview {
     max-width: 100%;
   }
 }
+
+/* ===== BUILDER DRAG & SELECTION BARS ===== */
+.builder-mode-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+.builder-mode-bar .btn {
+  width: 100%;
+  justify-content: center;
+}
+.builder-selection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-size: 12px;
+}
+.builder-selection-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-main);
+}
+.builder-selection-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}

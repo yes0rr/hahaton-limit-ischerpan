@@ -1823,13 +1823,11 @@ def _find_block_by_role(
     return blocks_summary[0] if blocks_summary else None
 
 
-def _fallback_chat(
-    message: str,
+def _fallback_chat(message: str,
     blocks_summary: List[Dict[str, Any]],
     selected: Optional[Dict[str, Any]],
     ai_status: Dict[str, Any],
-    fallback_note: str = "",
-) -> Dict[str, Any]:
+    fallback_note: str = "", selected_elements: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Определение намерения (question / edit) и правки по правилам без модели."""
     msg = message.strip()
     low = msg.lower()
@@ -1907,6 +1905,30 @@ def _fallback_chat(
             if ops:
                 return _resp("edit", f"{ops[0]['summary']}. Можно отменить кнопкой ниже.", ops, rej)
         return _resp("question", "Не нашёл такой блок на странице. Кликните по нужному блоку в превью и напишите «удали этот блок».")
+
+    # 3b-0. Превратить выделенный элемент/область в кнопку ("сделай это кнопкой")
+    if has_sel and "кнопк" in low and any(w in low for w in ("сделай это", "сделай кнопк", "преврати", "оформи как", "сделай из этого")):
+        bg = color_info[0] if color_info else "#0b67f5"
+        fg = "#ffffff" if (not color_info or color_info[1]) else "#0f172a"
+        targets = [s for s in (selected_elements or [selected]) if isinstance(s, dict) and s.get("selector")]
+        raw_ops = []
+        for idx_t, tgt in enumerate(targets[:5]):
+            raw_ops.append({
+                "op": "update",
+                "target_selector": tgt["selector"],
+                "style": {
+                    "backgroundColor": bg,
+                    "color": fg,
+                    "padding": "10px 18px",
+                    "borderRadius": "8px",
+                    "fontWeight": "600",
+                },
+                "summary": f"Оформлено как кнопка ({tgt.get('tag') or 'блок'})",
+            })
+        ops, rej = validate_operations(raw_ops, blocks_summary, has_sel)
+        if ops:
+            cnt = len(ops)
+            return _resp("edit", f"Оформил выделенный фрагмент как кнопку ({cnt} эл.). Можно отменить ниже.", ops, rej)
 
     # 3b. Добавить кнопку
     if "кнопк" in low and any(w in low for w in ("сделай", "добавь", "поставь", "создай", "вставь")):
@@ -2156,8 +2178,13 @@ def handle_constructor_chat(
     blocks_summary = payload.get("blocks_summary")
     if not isinstance(blocks_summary, list):
         blocks_summary = []
-    selected = payload.get("selected") if isinstance(payload.get("selected"), dict) else None
-    has_sel = bool(selected and selected.get("selector"))
+    raw_sel_list = payload.get("selected_elements")
+    selected_elements = [
+        item for item in (raw_sel_list if isinstance(raw_sel_list, list) else [])
+        if isinstance(item, dict) and item.get("selector")
+    ][:10]
+    selected = payload.get("selected") if isinstance(payload.get("selected"), dict) else (selected_elements[0] if selected_elements else None)
+    has_sel = bool((selected and selected.get("selector")) or selected_elements)
     history = payload.get("history") if isinstance(payload.get("history"), list) else []
 
     ai_status = get_constructor_ai_status(api_override=api_override)
@@ -2183,6 +2210,7 @@ def handle_constructor_chat(
             blocks_summary=blocks_summary,
             selected=selected,
             ai_status=ai_status,
+            selected_elements=selected_elements,
         )
 
     compact_blocks = [
@@ -2202,8 +2230,16 @@ def handle_constructor_chat(
             "selector": selected.get("selector", ""),
             "tag": selected.get("tag", ""),
             "text": _clean_text(selected.get("text", ""), 80),
+            "selected_elements": [
+                {
+                    "selector": item.get("selector", ""),
+                    "tag": item.get("tag", ""),
+                    "text": _clean_text(item.get("text", ""), 60),
+                }
+                for item in selected_elements[:8]
+            ],
         }
-        if has_sel
+        if has_sel and selected
         else None
     )
     compact_hist = [

@@ -43,6 +43,8 @@
     originalHtml: "",
     generatedPage: null,
     selected: null,
+    selectedList: [],
+    interactionMode: "drag", // "drag" | "select"
     changes: [],
     showDiff: false,
     undoCount: 0,
@@ -180,7 +182,13 @@
       "  var SVG_SRC = " + JSON.stringify(PLACEHOLDER_SVG) + ";",
       "  var hoveredEl = null;",
       "  var selectedEl = null;",
+      "  var selectedEls = [];",
+      "  var interactionMode = 'drag';",
       "  var undoStack = [];",
+      "  var dragState = null;",
+      "  var marqueeState = null;",
+      "  var suppressNextClick = false;",
+      "  var multiBoxes = [];",
       "  var blockCounter = 1;",
       "  var styleEl = document.createElement('style');",
       "  styleEl.setAttribute('data-nm-builder-ui', 'style');",
@@ -196,6 +204,26 @@
       "  }",
       "  var hoverBox = makeBox('hover', '2px dashed #0b67f5', 'rgba(11,103,245,0.06)', '2147483644');",
       "  var selectBox = makeBox('select', '2px solid #0b67f5', 'rgba(11,103,245,0.10)', '2147483645');",
+      "  var marqueeBox = makeBox('__nm_marquee_box', '1.5px dashed #0b67f5', 'rgba(11,103,245,0.12)', 2147483644);",
+      "  var dropLine = document.createElement('div');",
+      "  dropLine.id = '__nm_drop_line';",
+      "  dropLine.setAttribute('data-nm-ui', '1');",
+      "  dropLine.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;display:none;height:3px;background:#0b67f5;border-radius:2px;box-shadow:0 0 0 2px rgba(11,103,245,0.2);';",
+      "  document.documentElement.appendChild(dropLine);",
+      "  function clearMultiBoxes() {",
+      "    multiBoxes.forEach(function(b) { if (b.parentNode) b.parentNode.removeChild(b); });",
+      "    multiBoxes = [];",
+      "  }",
+      "  function drawMultiBoxes() {",
+      "    clearMultiBoxes();",
+      "    selectedEls = selectedEls.filter(function(el) { return el && document.contains(el); });",
+      "    selectedEls.forEach(function(el, i) {",
+      "      if (el === selectedEl) return;",
+      "      var mb = makeBox('__nm_multi_' + i, '2px solid #009866', 'rgba(0,152,102,0.10)', 2147483642);",
+      "      placeBox(mb, el);",
+      "      multiBoxes.push(mb);",
+      "    });",
+      "  }",
       "  var label = document.createElement('div');",
       "  label.setAttribute('data-nm-builder-ui', 'label');",
       "  label.style.cssText = 'position:fixed;left:0;top:0;pointer-events:none;z-index:2147483646;background:#0f172a;color:#ffffff;font:600 11px/1.3 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;padding:2px 7px;border-radius:4px;max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:none;';",
@@ -284,6 +312,7 @@
       "    label.style.display = 'block';",
       "  }",
       "  function refreshBoxes() {",
+      "    drawMultiBoxes();",
       "    if (selectedEl && document.contains(selectedEl)) placeBox(selectBox, selectedEl);",
       "    else selectBox.style.display = 'none';",
       "    if (hoveredEl && hoveredEl !== selectedEl && document.contains(hoveredEl)) {",
@@ -431,20 +460,174 @@
       "    foot.style.cssText = 'margin-top:18px;padding:14px;border-radius:8px;background:' + (b.bg_color || '#f1f5f9') + ';color:' + (b.color || '#475569') + ';font-size:13px;';",
       "    return foot;",
       "  }",
+      "  function isDraggableBlock(el) {",
+      "    if (!el || isUiNode(el)) return false;",
+      "    var tag = (el.tagName || '').toLowerCase();",
+      "    if (tag === 'html' || tag === 'body' || tag === 'main') return false;",
+      "    return Boolean(el.parentNode && el.parentNode !== document.documentElement);",
+      "  }",
+      "  function findDropTarget(x, y, dragged) {",
+      "    var stack = document.elementsFromPoint ? document.elementsFromPoint(x, y) : [];",
+      "    for (var i = 0; i < stack.length; i++) {",
+      "      var cand = stack[i];",
+      "      if (!cand || isUiNode(cand) || cand === dragged || dragged.contains(cand)) continue;",
+      "      var tag = (cand.tagName || '').toLowerCase();",
+      "      if (tag === 'html' || tag === 'body') continue;",
+      "      if (cand.parentNode === dragged.parentNode) return cand;",
+      "    }",
+      "    for (var j = 0; j < stack.length; j++) {",
+      "      var c2 = stack[j];",
+      "      if (!c2 || isUiNode(c2) || c2 === dragged || dragged.contains(c2)) continue;",
+      "      var t2 = (c2.tagName || '').toLowerCase();",
+      "      if (t2 === 'html' || t2 === 'body' || t2 === 'main') continue;",
+      "      if (c2.parentNode && c2.parentNode !== document.documentElement) return c2;",
+      "    }",
+      "    return null;",
+      "  }",
+      "  function collectMarqueeElements(rx1, ry1, rx2, ry2) {",
+      "    var candidates = document.querySelectorAll('section, article, header, footer, h1, h2, h3, h4, p, a, button, form, li, img, [data-nm-block]');",
+      "    var hit = [];",
+      "    for (var i = 0; i < candidates.length; i++) {",
+      "      var el = candidates[i];",
+      "      if (isUiNode(el)) continue;",
+      "      var r = el.getBoundingClientRect();",
+      "      if (r.width < 4 || r.height < 4) continue;",
+      "      if (r.right >= rx1 && r.left <= rx2 && r.bottom >= ry1 && r.top <= ry2) {",
+      "        hit.push(el);",
+      "      }",
+      "    }",
+      "    return hit.filter(function(el) {",
+      "      return !hit.some(function(other) { return other !== el && el.contains(other); });",
+      "    }).slice(0, 10);",
+      "  }",
+      "  document.addEventListener('mousedown', function(e) {",
+      "    if (e.button !== 0) return;",
+      "    var t = e.target;",
+      "    if (isUiNode(t)) return;",
+      "    var startMarquee = (interactionMode === 'select') || e.shiftKey || t === document.body || t === document.documentElement;",
+      "    if (startMarquee) {",
+      "      marqueeState = { startX: e.clientX, startY: e.clientY, active: false };",
+      "      return;",
+      "    }",
+      "    if (isDraggableBlock(t)) {",
+      "      dragState = { el: t, startX: e.clientX, startY: e.clientY, active: false, target: null, before: true };",
+      "    }",
+      "  }, true);",
       "  document.addEventListener('mousemove', function(e) {",
+      "    if (marqueeState) {",
+      "      var dx = e.clientX - marqueeState.startX;",
+      "      var dy = e.clientY - marqueeState.startY;",
+      "      if (!marqueeState.active && Math.hypot(dx, dy) > 8) {",
+      "        marqueeState.active = true;",
+      "      }",
+      "      if (marqueeState.active) {",
+      "        var left = Math.min(marqueeState.startX, e.clientX);",
+      "        var top = Math.min(marqueeState.startY, e.clientY);",
+      "        var w = Math.abs(dx);",
+      "        var h = Math.abs(dy);",
+      "        marqueeBox.style.display = 'block';",
+      "        marqueeBox.style.left = left + 'px';",
+      "        marqueeBox.style.top = top + 'px';",
+      "        marqueeBox.style.width = w + 'px';",
+      "        marqueeBox.style.height = h + 'px';",
+      "        return;",
+      "      }",
+      "    }",
+      "    if (dragState) {",
+      "      var ddx = e.clientX - dragState.startX;",
+      "      var ddy = e.clientY - dragState.startY;",
+      "      if (!dragState.active && Math.hypot(ddx, ddy) > 6) {",
+      "        dragState.active = true;",
+      "        dragState.origOpacity = dragState.el.style.opacity;",
+      "        dragState.el.style.opacity = '0.5';",
+      "      }",
+      "      if (dragState.active) {",
+      "        e.preventDefault();",
+      "        var over = findDropTarget(e.clientX, e.clientY, dragState.el);",
+      "        if (over) {",
+      "          var or = over.getBoundingClientRect();",
+      "          var before = e.clientY < (or.top + or.height / 2);",
+      "          dragState.target = over;",
+      "          dragState.before = before;",
+      "          dropLine.style.display = 'block';",
+      "          dropLine.style.left = Math.max(4, or.left) + 'px';",
+      "          dropLine.style.width = Math.max(40, or.width) + 'px';",
+      "          dropLine.style.top = (before ? or.top : or.bottom) + 'px';",
+      "        } else {",
+      "          dragState.target = null;",
+      "          dropLine.style.display = 'none';",
+      "        }",
+      "        return;",
+      "      }",
+      "    }",
       "    var t = e.target;",
       "    if (isUiNode(t)) return;",
       "    hoveredEl = t;",
       "    refreshBoxes();",
       "  }, true);",
+      "  document.addEventListener('mouseup', function(e) {",
+      "    if (marqueeState) {",
+      "      var ms = marqueeState;",
+      "      marqueeState = null;",
+      "      marqueeBox.style.display = 'none';",
+      "      if (ms.active) {",
+      "        suppressNextClick = true;",
+      "        var rx1 = Math.min(ms.startX, e.clientX);",
+      "        var ry1 = Math.min(ms.startY, e.clientY);",
+      "        var rx2 = Math.max(ms.startX, e.clientX);",
+      "        var ry2 = Math.max(ms.startY, e.clientY);",
+      "        selectedEls = collectMarqueeElements(rx1, ry1, rx2, ry2);",
+      "        selectedEl = selectedEls[0] || null;",
+      "        refreshBoxes();",
+      "        post('nm-builder:select', { element: selectedEl ? getElementInfo(selectedEl) : null, selectedList: selectedEls.map(getElementInfo) });",
+      "        return;",
+      "      }",
+      "    }",
+      "    if (dragState) {",
+      "      var ds = dragState;",
+      "      dragState = null;",
+      "      dropLine.style.display = 'none';",
+      "      if (ds.active) {",
+      "        ds.el.style.opacity = ds.origOpacity || '';",
+      "        suppressNextClick = true;",
+      "        if (ds.target && ds.target.parentNode && ds.target !== ds.el && !ds.el.contains(ds.target)) {",
+      "          var srcSel = buildSelector(ds.el);",
+      "          var tgtSel = buildSelector(ds.target);",
+      "          pushUndo();",
+      "          ds.target.parentNode.insertBefore(ds.el, ds.before ? ds.target : ds.target.nextSibling);",
+      "          selectedEl = ds.el;",
+      "          selectedEls = [ds.el];",
+      "          refreshBoxes();",
+      "          post('nm-builder:reordered', {",
+      "            element: getElementInfo(ds.el),",
+      "            sourceSelector: srcSel,",
+      "            targetSelector: tgtSel,",
+      "            position: ds.before ? 'before' : 'after',",
+      "            blocks: collectSummary(),",
+      "            undoCount: undoStack.length",
+      "          });",
+      "        }",
+      "        return;",
+      "      }",
+      "    }",
+      "  }, true);",
       "  document.addEventListener('click', function(e) {",
+      "    if (suppressNextClick) { suppressNextClick = false; e.preventDefault(); e.stopPropagation(); return; }",
       "    var t = e.target;",
       "    if (isUiNode(t)) return;",
       "    e.preventDefault();",
       "    e.stopPropagation();",
-      "    selectedEl = t;",
+      "    if (e.shiftKey) {",
+      "      var idx = selectedEls.indexOf(t);",
+      "      if (idx >= 0) selectedEls.splice(idx, 1);",
+      "      else selectedEls.push(t);",
+      "      selectedEl = selectedEls[selectedEls.length - 1] || null;",
+      "    } else {",
+      "      selectedEl = t;",
+      "      selectedEls = [t];",
+      "    }",
       "    refreshBoxes();",
-      "    post('nm-builder:select', { element: getElementInfo(t) });",
+      "    post('nm-builder:select', { element: selectedEl ? getElementInfo(selectedEl) : null, selectedList: selectedEls.map(getElementInfo) });",
       "  }, true);",
       "  document.addEventListener('submit', function(e) { e.preventDefault(); }, true);",
       "  document.addEventListener('keydown', function(e) {",
@@ -457,6 +640,28 @@
       "    if (!d || d.token !== TOKEN) return;",
       "    if (d.type === 'nm-builder:get-summary') {",
       "      post('nm-builder:summary', { blocks: collectSummary(), undoCount: undoStack.length });",
+      "      return;",
+      "    }",
+      "    if (d.type === 'nm-builder:set-mode') {",
+      "      interactionMode = d.mode === 'select' ? 'select' : 'drag';",
+      "      document.body.style.cursor = interactionMode === 'select' ? 'crosshair' : '';",
+      "      return;",
+      "    }",
+      "    if (d.type === 'nm-builder:clear-selection') {",
+      "      selectedEl = null;",
+      "      selectedEls = [];",
+      "      refreshBoxes();",
+      "      return;",
+      "    }",
+      "    if (d.type === 'nm-builder:reorder' && d.sourceSelector && d.targetSelector) {",
+      "      try {",
+      "        var srcN = document.querySelector(d.sourceSelector);",
+      "        var tgtN = document.querySelector(d.targetSelector);",
+      "        if (srcN && tgtN && tgtN.parentNode && srcN !== tgtN && !srcN.contains(tgtN)) {",
+      "          tgtN.parentNode.insertBefore(srcN, d.position === 'before' ? tgtN : tgtN.nextSibling);",
+      "          refreshBoxes();",
+      "        }",
+      "      } catch (e) {}",
       "      return;",
       "    }",
       "    if (d.type === 'nm-builder:undo') {",
@@ -885,6 +1090,7 @@
           page_file: bState.pageFile,
           message: q,
           selected: bState.selected,
+          selected_elements: bState.selectedList,
           blocks_summary: bState.blocksSummary,
           history: hist,
           api_config: hostApi.getApiConfig ? hostApi.getApiConfig() : undefined,
@@ -1026,6 +1232,14 @@
     }
     if (Array.isArray(d.changes)) {
       bState.changes = d.changes.slice();
+      d.changes.forEach(function (c) {
+        if (c && c.kind === "reorder" && c.selector && c.after) {
+          const parts = String(c.after).split("|");
+          if (parts.length === 2) {
+            postToIframe({ type: "nm-builder:reorder", sourceSelector: c.selector, position: parts[0], targetSelector: parts[1] });
+          }
+        }
+      });
     }
     if (Array.isArray(d.chat_history) && d.chat_history.length) {
       bState.chatMessages = d.chat_history.slice(-40);
@@ -1133,6 +1347,7 @@
   function resetAllChanges() {
     bState.changes = [];
     bState.selected = null;
+    bState.selectedList = [];
     bState.generatedPage = null;
     bState.blockHints = [];
     bState.dismissedHintIds.clear();
@@ -1379,6 +1594,31 @@
       fetchProactiveHints();
     };
 
+    root.querySelectorAll("[data-bd-mode]").forEach(function (btn) {
+      btn.onclick = function () {
+        bState.interactionMode = btn.getAttribute("data-bd-mode") === "select" ? "select" : "drag";
+        postToIframe({ type: "nm-builder:set-mode", mode: bState.interactionMode });
+        renderPanel();
+      };
+    });
+    const btnSendSel = root.querySelector("#btnSendSelToChat");
+    if (btnSendSel) {
+      btnSendSel.onclick = function () {
+        bState.tab = "chat";
+        renderPanel();
+        const inp = root.querySelector("#bdChatInput");
+        if (inp) inp.focus();
+      };
+    }
+    const btnClearSel = root.querySelector("#btnClearSel");
+    if (btnClearSel) {
+      btnClearSel.onclick = function () {
+        bState.selected = null;
+        bState.selectedList = [];
+        postToIframe({ type: "nm-builder:clear-selection" });
+        renderPanel();
+      };
+    }
     root.querySelectorAll("[data-bd-tab]").forEach(function (btn) {
       btn.onclick = function () {
         bState.tab = btn.getAttribute("data-bd-tab");
@@ -1596,8 +1836,25 @@
       renderPanel();
     } else if (data.type === "nm-builder:select") {
       bState.selected = data.element || null;
+      bState.selectedList = Array.isArray(data.selectedList) ? data.selectedList : (data.element ? [data.element] : []);
       bState.blockHints = [];
-      bState.tab = "block";
+      if (bState.tab !== "chat") bState.tab = "block";
+      renderPanel();
+    } else if (data.type === "nm-builder:reordered") {
+      bState.selected = data.element || null;
+      bState.selectedList = data.element ? [data.element] : [];
+      if (Array.isArray(data.blocks)) bState.blocksSummary = data.blocks;
+      if (typeof data.undoCount === "number") bState.undoCount = data.undoCount;
+      const posLabel = data.position === "before" ? "выше" : "ниже";
+      recordChange(
+        data.sourceSelector || (data.element && data.element.selector) || "body",
+        "reorder",
+        "Перетащен блок (" + posLabel + " " + (data.targetSelector || "") + ")",
+        "",
+        (data.position || "after") + "|" + (data.targetSelector || "")
+      );
+      saveDraftSilent();
+      if (hostApi) hostApi.toast("Порядок блоков обновлён (можно отменить)", "info");
       renderPanel();
     } else if (data.type === "nm-builder:mutated") {
       bState.selected = data.element || null;
