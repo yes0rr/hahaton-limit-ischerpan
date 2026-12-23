@@ -1486,6 +1486,31 @@ def _sanitize_selector(raw: Any, valid_selectors: Optional[set] = None, has_sele
     return sel
 
 
+def _sanitize_style_value(key: str, sval: str) -> Optional[str]:
+    if key in ("color", "backgroundColor"):
+        return sval.lower() if HEX_COLOR_RE.match(sval) else None
+    if key == "fontSize":
+        m = PX_VAL_RE.match(sval)
+        return f"{max(10, min(64, int(m.group(1))))}px" if m else None
+    if key == "fontWeight":
+        return sval.lower() if sval.lower() in ALLOWED_FONT_WEIGHTS else None
+    if key == "textAlign":
+        return sval.lower() if sval.lower() in ALLOWED_TEXT_ALIGNS else None
+    if key == "borderRadius":
+        m = PX_VAL_RE.match(sval)
+        return f"{max(0, min(40, int(m.group(1))))}px" if m else None
+    if key == "padding":
+        m = PADDING_VAL_RE.match(sval)
+        if not m:
+            return None
+        p1 = max(0, min(64, int(m.group(1))))
+        if m.group(2) is None:
+            return f"{p1}px"
+        p2 = max(0, min(64, int(m.group(2))))
+        return f"{p1}px {p2}px"
+    return None
+
+
 def _sanitize_style_dict(raw_style: Any) -> Optional[Dict[str, str]]:
     if not isinstance(raw_style, dict):
         return None
@@ -1496,37 +1521,10 @@ def _sanitize_style_dict(raw_style: Any) -> Optional[Dict[str, str]]:
             continue
         if _has_dangerous_content(v):
             return None
-        sval = str(v or "").strip()
-        if key in ("color", "backgroundColor"):
-            if HEX_COLOR_RE.match(sval):
-                out[key] = sval.lower()
-        elif key == "fontSize":
-            m = PX_VAL_RE.match(sval)
-            if m:
-                px = max(10, min(64, int(m.group(1))))
-                out[key] = f"{px}px"
-        elif key == "fontWeight":
-            if sval.lower() in ALLOWED_FONT_WEIGHTS:
-                out[key] = sval.lower()
-        elif key == "textAlign":
-            if sval.lower() in ALLOWED_TEXT_ALIGNS:
-                out[key] = sval.lower()
-        elif key == "borderRadius":
-            m = PX_VAL_RE.match(sval)
-            if m:
-                px = max(0, min(40, int(m.group(1))))
-                out[key] = f"{px}px"
-        elif key == "padding":
-            m = PADDING_VAL_RE.match(sval)
-            if m:
-                p1 = max(0, min(64, int(m.group(1))))
-                if m.group(2) is not None:
-                    p2 = max(0, min(64, int(m.group(2))))
-                    out[key] = f"{p1}px {p2}px"
-                else:
-                    out[key] = f"{p1}px"
+        cleaned = _sanitize_style_value(key, str(v or "").strip())
+        if cleaned is not None:
+            out[key] = cleaned
     return out
-
 
 def _sanitize_operation(
     raw: Any,
@@ -1677,6 +1675,29 @@ def _extract_quoted_text(text: str) -> str:
     return ""
 
 
+def _matches_block_role(role: str, b: Dict[str, Any]) -> bool:
+    tag = str(b.get("tag", "")).lower()
+    sel = str(b.get("selector", "")).lower()
+    txt = str(b.get("text", "")).lower()
+    if role == "header":
+        return tag in ("header", "section") or "hero" in sel or "header" in sel
+    if role == "button":
+        return tag == "button" or (tag == "a" and "button" in sel)
+    if role == "footer":
+        return tag == "footer" or "контакт" in txt or "+7" in txt
+    if role == "form":
+        return tag == "form"
+    if role == "image":
+        return tag in ("img", "figure")
+    if role == "text":
+        return tag == "p" and len(str(b.get("text", ""))) > 15
+    if role == "reviews":
+        return "отзыв" in txt or "отзыв" in sel or "review" in sel
+    if role == "cards":
+        return tag == "section" and any(w in txt for w in ("программ", "цен", "тариф", "карточ"))
+    return False
+
+
 def _find_block_by_role(
     blocks_summary: List[Dict[str, Any]],
     role: str,
@@ -1687,56 +1708,19 @@ def _find_block_by_role(
 
     if role == "heading":
         for tag in ("h1", "h2", "h3"):
-            for b in blocks_summary:
-                if str(b.get("tag", "")).lower() == tag:
-                    return b
-    elif role == "header":
-        for b in blocks_summary:
-            tag = str(b.get("tag", "")).lower()
-            sel = str(b.get("selector", "")).lower()
-            if tag in ("header", "section") or "hero" in sel or "header" in sel:
-                return b
-        return _find_block_by_role(blocks_summary, "heading", selected)
-    elif role == "button":
-        for b in blocks_summary:
-            tag = str(b.get("tag", "")).lower()
-            if tag == "button" or (tag == "a" and "button" in str(b.get("selector", "")).lower()):
-                return b
-    elif role == "footer":
-        for b in blocks_summary:
-            tag = str(b.get("tag", "")).lower()
-            txt = str(b.get("text", "")).lower()
-            if tag == "footer" or "контакт" in txt or "+7" in txt:
-                return b
-    elif role == "form":
-        for b in blocks_summary:
-            if str(b.get("tag", "")).lower() == "form":
-                return b
-    elif role == "image":
-        for b in blocks_summary:
-            if str(b.get("tag", "")).lower() in ("img", "figure"):
-                return b
-    elif role == "text":
-        for b in blocks_summary:
-            if str(b.get("tag", "")).lower() == "p" and len(str(b.get("text", ""))) > 15:
-                return b
-    elif role == "reviews":
-        for b in blocks_summary:
-            txt = str(b.get("text", "")).lower()
-            sel = str(b.get("selector", "")).lower()
-            if "отзыв" in txt or "отзыв" in sel or "review" in sel:
-                return b
-    elif role == "cards":
-        for b in blocks_summary:
-            tag = str(b.get("tag", "")).lower()
-            txt = str(b.get("text", "")).lower()
-            if tag == "section" and ("программ" in txt or "цен" in txt or "тариф" in txt or "карточ" in txt):
-                return b
+            match = next((b for b in blocks_summary if str(b.get("tag", "")).lower() == tag), None)
+            if match is not None:
+                return match
+    else:
+        match = next((b for b in blocks_summary if _matches_block_role(role, b)), None)
+        if match is not None:
+            return match
+        if role == "header":
+            return _find_block_by_role(blocks_summary, "heading", selected)
 
     if isinstance(selected, dict) and selected.get("selector"):
         return selected
-    return blocks_summary[0] if blocks_summary else None
-
+    return blocks_summary[0]
 
 def _fallback_chat(message: str,
     blocks_summary: List[Dict[str, Any]],
