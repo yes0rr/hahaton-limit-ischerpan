@@ -9,9 +9,9 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
 from email.parser import BytesParser
 from email.policy import default as email_default_policy
+from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -113,6 +113,7 @@ from backend.llm_service import (
     run_reviewer_agent,
 )
 from backend.ollama_agent import AgentError
+from backend.repository import RepositoryError, install_import, metadata as repository_metadata, prepare_import, publish, remove_import, sync
 from backend.site_advice import site_suggestions
 from backend.sandbox import (
     ALLOWED_FILES,
@@ -125,6 +126,7 @@ from backend.sandbox import (
     cleanup_staging_attempt,
     materialize_staging,
     read_workspace_files,
+    safe_asset,
     validate_filename,
 )
 
@@ -419,9 +421,26 @@ def _file_digest(content):
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
-def visible_sites():
+def visible_sites(user_id=None):
     archived = list_archived_site_ids()
-    return [site for site in list_sites() if site["id"] not in archived]
+    result = []
+    for site in list_sites():
+        repo = repository_metadata(site["slug"])
+        if site["id"] in archived or (repo and repo.get("owner_user_id") != user_id):
+            continue
+        if repo:
+            site["repository"] = {key: repo[key] for key in ("url", "branch", "site_path")}
+        result.append(site)
+    return result
+
+
+def require_site_access(user, site_id):
+    site = get_site(site_id)
+    if site:
+        repo = repository_metadata(site["slug"])
+        if repo and repo.get("owner_user_id") != user["id"]:
+            raise _HttpError("Сайт не найден.", 404)
+    return site
 
 
 class AppHandler(BaseHTTPRequestHandler):
@@ -590,17 +609,20 @@ class AppHandler(BaseHTTPRequestHandler):
                 user = self._require_auth()
                 if not user:
                     return
-                parts = path[len("/site/s/") :].split("/")
+                parts = [unquote(part) for part in path[len("/site/s/") :].split("/")]
+                if parts:
+                    match = next((site for site in list_sites() if site["slug"] == parts[0]), None)
+                    if not match:
+                        return self.send_error(404, "Site not found")
+                    require_site_access(user, match["id"])
                 if len(parts) >= 3 and parts[1] == "live":
-                    slug, fname = parts[0], parts[2]
-                    if fname in get_site_allowed_files(slug):
-                        return self._send_file(get_site_workspace_dir(slug) / fname)
-                    return self.send_error(403, "Forbidden by sandbox")
-                if len(parts) == 5 and parts[1] == "staging" and parts[2].isdigit() and parts[3].isdigit():
-                    slug, tid, att, fname = parts[0], parts[2], parts[3], parts[4]
-                    if fname in get_site_allowed_files(slug):
-                        return self._send_file(SITE_STAGING_DIR / f"task_{tid}" / f"attempt_{att}" / fname)
-                    return self.send_error(403, "Forbidden by sandbox")
+                    return self._send_file(safe_asset(get_site_workspace_dir(parts[0]), "/".join(parts[2:])))
+                if len(parts) >= 5 and parts[1] == "staging" and parts[2].isdigit() and parts[3].isdigit():
+                    task = get_task_detail(int(parts[2]))
+                    if not task or task["site_id"] != match["id"]:
+                        return self.send_error(404, "Task not found")
+                    root = SITE_STAGING_DIR / f"task_{parts[2]}" / f"attempt_{parts[3]}"
+                    return self._send_file(safe_asset(root, "/".join(parts[4:])))
 
             # 2. Обратная совместимость для основного сайта (требует авторизации)
             if path == "/site/live" or path == "/site/live/" or path.startswith("/site/live/") or path.startswith("/site/staging/"):
@@ -634,11 +656,18 @@ class AppHandler(BaseHTTPRequestHandler):
                 user = self._require_auth()
                 if not user:
                     return
+                api_parts = path.strip("/").split("/")
+                if len(api_parts) >= 3 and api_parts[1] == "tasks" and api_parts[2].isdigit():
+                    task = get_task_detail(int(api_parts[2]))
+                    if task:
+                        require_site_access(user, task["site_id"])
+                if "site_id" in query:
+                    require_site_access(user, _parse_site_id(query["site_id"][0]))
 
             # 3. API: общее состояние
             if path == "/api/state":
                 cfg = load_env_config()
-                sites = visible_sites()
+                sites = visible_sites(user["id"])
                 req_site_id = _parse_site_id(query["site_id"][0], default=None) if "site_id" in query else None
                 active_site = next((s for s in sites if s["id"] == req_site_id), None) or (sites[0] if sites else None)
                 sid = active_site["id"] if active_site else 1
@@ -658,10 +687,10 @@ class AppHandler(BaseHTTPRequestHandler):
                         "sites": sites,
                         "active_site": active_site,
                         "tasks": tasks,
-                        "stats": compute_stats(site_id=sid),
-                        "git_log": _get_git_cached(slug)[0],
-                        "version_tree": _get_git_cached(slug)[1],
-                        "allowed_files": get_site_allowed_files(slug),
+                    "stats": compute_stats(site_id=sid) if active_site else {},
+                    "git_log": _get_git_cached(slug)[0] if active_site else [],
+                    "version_tree": _get_git_cached(slug)[1] if active_site else None,
+                    "allowed_files": get_site_allowed_files(slug) if active_site else [],
                         "has_env_api_key": has_llm,
                         "default_mode": "api" if has_llm else "demo",
                         "default_agent_mode": default_agent_mode(),
@@ -825,7 +854,7 @@ class AppHandler(BaseHTTPRequestHandler):
             return self.send_error(404, "Not found")
         if parts[1] == "sites":
             site_id = int(parts[2])
-            target_site = next((site for site in visible_sites() if site["id"] == site_id), None)
+            target_site = next((site for site in visible_sites(uid) if site["id"] == site_id), None)
             if not target_site:
                 return self._send_json({"error": "Сайт не найден."}, 404)
             conn = get_conn()
@@ -851,6 +880,10 @@ class AppHandler(BaseHTTPRequestHandler):
         task = get_task_detail(task_id)
         if not task:
             return self._send_json({"error": "Правка не найдена."}, 404)
+        try:
+            require_site_access(user, task["site_id"])
+        except _HttpError as error:
+            return self._send_json({"error": error.message}, error.status)
         if task["status"] == "in_progress":
             return self._send_json({"error": "Нельзя удалить правку, пока агент сейчас над ней работает."}, 409)
         conn = get_conn()
@@ -895,6 +928,7 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/constructor/draft":
                 body = self._read_json_body()
                 site_id = _parse_site_id(body.get("site_id", 1), default=1)
+                require_site_access(user, site_id)
                 page_file = str(body.get("page_file", "index.html") or "index.html").strip()[:120]
                 if body.get("clear"):
                     delete_constructor_draft(site_id, user["id"], page_file)
@@ -919,6 +953,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 task = get_task_detail(task_id)
                 if not task:
                     return self._send_json({"error": "Задача не найдена"}, 404)
+                require_site_access(user, task["site_id"])
                 body = self._read_json_body()
 
                 # Запрещаем прямую запись служебных полей (коммиты, снапшоты, исходное сообщение)
@@ -1144,6 +1179,15 @@ class AppHandler(BaseHTTPRequestHandler):
             actor = self._actor_label(user) if user else "Человек"
             uid = user["id"] if user else None
             body = self._read_json_body()
+            api_parts = path.strip("/").split("/")
+            if "site_id" in body:
+                require_site_access(user, _parse_site_id(body["site_id"]))
+            if len(api_parts) >= 3 and api_parts[1] == "sites" and api_parts[2].isdigit():
+                require_site_access(user, int(api_parts[2]))
+            if len(api_parts) >= 3 and api_parts[1] == "tasks" and api_parts[2].isdigit():
+                task = get_task_detail(int(api_parts[2]))
+                if task:
+                    require_site_access(user, task["site_id"])
 
             # Подключить новый сайт
             if path == "/api/sites":
@@ -1155,8 +1199,31 @@ class AppHandler(BaseHTTPRequestHandler):
                     return self._send_json({"error": "Название сайта не должно превышать 120 символов."}, 400)
                 if len(domain) > 120:
                     return self._send_json({"error": "Домен сайта не должен превышать 120 символов."}, 400)
-                site = create_site(name=name, domain=domain)
-                create_starter_site_files(site["slug"], site["name"], site["domain"])
+                repo_url = str(body.get("repository_url", "")).strip()
+                if repo_url:
+                    token = str(body.get("repository_token", ""))
+                    if os.environ.get("ENABLE_DEMO_LOGIN") == "1" and token:
+                        return self._send_json({"error": "Для закрытого репозитория войдите в личный аккаунт: демо общее для посетителей."}, 403)
+                    temp, repo = prepare_import(repo_url, body.get("branch", ""), body.get("site_path", ""), token)
+                    site = None
+                    try:
+                        site = create_site(name=name, domain=domain)
+                        install_import(site["slug"], temp, repo, uid)
+                    except Exception:
+                        if site:
+                            conn = get_conn()
+                            try:
+                                with conn:
+                                    conn.execute("DELETE FROM sites WHERE id = ?", (site["id"],))
+                            finally:
+                                conn.close()
+                        if temp.exists():
+                            remove_import(temp)
+                        raise
+                    site["repository"] = {key: repo[key] for key in ("url", "branch", "site_path")}
+                else:
+                    site = create_site(name=name, domain=domain)
+                    create_starter_site_files(site["slug"], site["name"], site["domain"])
                 site["allowed_files"] = get_site_allowed_files(site["slug"])
                 add_site_audit(
                     site["id"],
@@ -1175,6 +1242,29 @@ class AppHandler(BaseHTTPRequestHandler):
                     return self._send_json({"error": "Сайт не найден"}, 404)
                 slug = site_obj["slug"]
                 s_action = parts[3]
+                if s_action == "sync":
+                    repo = repository_metadata(slug)
+                    if not repo or repo.get("owner_user_id") != uid:
+                        return self._send_json({"error": "Репозиторий не найден."}, 404)
+                    if any(task["status"] == "in_progress" for task in list_tasks(site_id=site_id_int)):
+                        return self._send_json({"error": "Дождитесь завершения работы агента."}, 409)
+                    result = sync(slug, str(body.get("repository_token", "")))
+                    _invalidate_git_cache(slug)
+                    add_site_audit(site_id_int, "repository_synced", actor,
+                                   f"Рабочая копия обновлена из ветки «{repo['branch']}».",
+                                   {"commit": result["commit"], "branch": repo["branch"]}, user_id=uid)
+                    return self._send_json(result)
+                if s_action == "publish":
+                    repo = repository_metadata(slug)
+                    if not repo or repo.get("owner_user_id") != uid:
+                        return self._send_json({"error": "Репозиторий не найден."}, 404)
+                    if any(task["status"] == "in_progress" for task in list_tasks(site_id=site_id_int)):
+                        return self._send_json({"error": "Дождитесь завершения работы агента."}, 409)
+                    result = publish(slug, str(body.get("repository_token", "")))
+                    add_site_audit(site_id_int, "repository_published", actor,
+                                   f"Версия сайта отправлена в ветку «{repo['branch']}».",
+                                   {"commit": result["commit"], "branch": repo["branch"]}, user_id=uid)
+                    return self._send_json(result)
                 if s_action == "suggestions":
                     if default_agent_mode() != "api":
                         return self._send_json({"error": "Для подсказок нужен локальный Qwen."}, 409)
@@ -1366,6 +1456,9 @@ class AppHandler(BaseHTTPRequestHandler):
                         {"error": "Для сброса демо передайте подтверждение confirm: «СБРОСИТЬ»."},
                         400,
                     )
+                if any((repo := repository_metadata(site["slug"])) and repo.get("owner_user_id") != uid
+                       for site in list_sites()):
+                    return self._send_json({"error": "Сброс затронет репозитории других пользователей и недоступен."}, 409)
                 reset_demo_workspace()
                 reset_db()
                 with _AGENT_JOBS_LOCK:
@@ -1716,6 +1809,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return self._send_json({"error": e.message, **e.extra}, e.status)
         except GitOpError as e:
             return self._send_json({"error": e.message, "conflicts": e.conflicts}, e.status)
+        except RepositoryError as e:
+            return self._send_json({"error": str(e)}, e.status)
         except AgentError as e:
             return self._send_json({"error": str(e)}, 422)
         except SandboxViolation as e:

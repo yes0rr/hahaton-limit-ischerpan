@@ -1,12 +1,13 @@
 """Transparent reverse proxy for the hosted panel (no roles; DB accounts in server.py)."""
 
 import http.client
+import base64
 import json
 import os
 import re
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 
 MAX_BODY = 12 * 1024 * 1024
@@ -34,7 +35,7 @@ def build_site_policy() -> str:
         "sandbox allow-scripts; default-src 'none'; "
         f"script-src {src} 'unsafe-inline'; "
         f"style-src {src} 'unsafe-inline'; "
-        f"img-src {src} data:; connect-src 'none'; "
+        f"img-src {src} data:; font-src data:; connect-src 'none'; "
         "form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
     )
 
@@ -142,27 +143,78 @@ class Gateway(BaseHTTPRequestHandler):
             page = content.decode("utf-8")
         except UnicodeDecodeError:
             return content
-        directory = urlsplit(self.path).path.rsplit("/", 1)[0]
         asset_headers = {"Cookie": cookie_header} if cookie_header else {}
-        for filename, pattern, tag in (
-            ("styles.css", r'<link\b[^>]*href=["\']styles\.css["\'][^>]*>', "style"),
-            ("catalog.js", r'<script\b[^>]*src=["\']catalog\.js["\'][^>]*>\s*</script>', "script"),
-        ):
-            if not re.search(pattern, page, re.I):
-                continue
+        path = urlsplit(self.path).path
+        match = re.match(r"^(/site/(?:s/[^/]+/)?(?:live/|staging/\d+/\d+/))", path)
+        if not match:
+            return content
+        prefix = match[1]
+        base = "http://local" + path
+        count = 0
+
+        def asset(reference, relative_to):
+            nonlocal count
+            if reference.startswith("/") and not reference.startswith("//"):
+                reference = prefix + reference.lstrip("/")
+            parsed = urlsplit(urljoin(relative_to, reference))
+            if (parsed.scheme != "http" or parsed.netloc != "local" or not parsed.path.startswith(prefix)
+                    or count >= 50):
+                return None
+            count += 1
             connection = http.client.HTTPConnection("127.0.0.1", backend_port or self.server.backend_port, timeout=10)
             try:
-                connection.request("GET", directory + "/" + filename, headers=asset_headers)
+                connection.request("GET", parsed.path, headers=asset_headers)
                 response = connection.getresponse()
-                asset = response.read()
-                if response.status != 200:
-                    continue
-                source = asset.decode("utf-8").replace("</" + tag, "<\\/" + tag)
-                page = re.sub(pattern, lambda _: "<" + tag + ">" + source + "</" + tag + ">", page, flags=re.I)
-            except (OSError, UnicodeDecodeError, http.client.HTTPException):
-                continue
+                data = response.read(2 * 1024 * 1024 + 1)
+                if response.status == 200 and len(data) <= 2 * 1024 * 1024:
+                    return data, (response.getheader("Content-Type") or "").split(";")[0], "http://local" + parsed.path
+            except (OSError, http.client.HTTPException):
+                pass
             finally:
                 connection.close()
+
+        def css_url(m, relative_to):
+            result = asset(m.group(2), relative_to)
+            if not result:
+                return m.group(0)
+            data, mime, _ = result
+            if not (mime.startswith("image/") or mime.startswith("font/") or mime in {"application/font-woff", "application/vnd.ms-fontobject"}):
+                return m.group(0)
+            return 'url("data:' + mime + ';base64,' + base64.b64encode(data).decode("ascii") + '")'
+
+        def stylesheet(m):
+            result = asset(m.group(2), base)
+            if not result or result[1] != "text/css":
+                return m.group(0)
+            try:
+                source = result[0].decode("utf-8")
+            except UnicodeDecodeError:
+                return m.group(0)
+            source = re.sub(r"url\(\s*([\"']?)([^\"')]+)\1\s*\)", lambda x: css_url(x, result[2]), source, flags=re.I)
+            return "<style>" + re.sub(r"</style", r"<\\/style", source, flags=re.I) + "</style>"
+
+        def script(m):
+            result = asset(m.group(2), base)
+            if not result or result[1] not in {"application/javascript", "text/javascript"}:
+                return m.group(0)
+            try:
+                source = result[0].decode("utf-8")
+            except UnicodeDecodeError:
+                return m.group(0)
+            module = re.search(r'\btype\s*=\s*["\']module["\']', m.group(0), re.I)
+            opening = '<script type="module">' if module else "<script>"
+            return opening + re.sub(r"</script", r"<\\/script", source, flags=re.I) + "</script>"
+
+        def image(m):
+            result = asset(m.group(3), base)
+            if not result or not result[1].startswith("image/"):
+                return m.group(0)
+            return m.group(1) + m.group(2) + "data:" + result[1] + ";base64," + base64.b64encode(result[0]).decode("ascii") + m.group(2)
+
+        page = re.sub(r'<link\b(?=[^>]*\brel=["\']stylesheet["\'])[^>]*\bhref=(["\'])([^"\']+)\1[^>]*>', stylesheet, page, flags=re.I)
+        page = re.sub(r'<script\b[^>]*\bsrc=(["\'])([^"\']+)\1[^>]*>\s*</script>', script, page, flags=re.I)
+        page = re.sub(r'(<img\b[^>]*\bsrc=)(["\'])([^"\']+)\2', image, page, flags=re.I)
+        page = re.sub(r'(<a\b[^>]*\bhref=["\'])/(?!/)([^"\']+)', lambda m: m.group(1) + prefix + m.group(2), page, flags=re.I)
         return page.encode("utf-8")
 
     def dispatch(self):

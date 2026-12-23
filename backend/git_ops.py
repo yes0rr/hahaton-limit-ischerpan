@@ -92,6 +92,11 @@ def _on_rm_error(func, path, exc_info):
 
 def _run_git(args: List[str], cwd: Path) -> subprocess.CompletedProcess:
     try:
+        env = None
+        if any((parent / "repository.json").is_file() for parent in (cwd, *cwd.parents)
+               if parent.parent == SITE_PROJECTS_DIR):
+            env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+            env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0", GIT_LFS_SKIP_SMUDGE="1")
         return subprocess.run(
             ["git", *args],
             cwd=str(cwd),
@@ -99,6 +104,7 @@ def _run_git(args: List[str], cwd: Path) -> subprocess.CompletedProcess:
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=env,
         )
     except FileNotFoundError:
         raise GitOpError(
@@ -146,6 +152,8 @@ def _ensure_clean_worktree(ws: Path) -> None:
 def ensure_workspace_initialized(site_slug: str = PRIMARY_SITE_SLUG) -> None:
     ws = get_site_workspace_dir(site_slug)
     orig = get_site_original_dir(site_slug)
+    if (SITE_PROJECTS_DIR / site_slug / "repository.json").is_file():
+        return
     ws.mkdir(parents=True, exist_ok=True)
 
     if site_slug == PRIMARY_SITE_SLUG:
