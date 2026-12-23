@@ -1753,7 +1753,7 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .picker-menu-root {
   position: fixed;
   inset: 0;
-  z-index: 150;
+  z-index: 1150;
   pointer-events: none;
 }
 .picker-menu-root.hidden {
