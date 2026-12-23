@@ -2291,6 +2291,11 @@ body.is-resizing-preview {
   display: inline-block;
   animation: nmMicPulse 1s infinite;
 }
+.mic-btn.is-transcribing {
+  border-color: var(--blue);
+  color: var(--blue);
+  background: rgba(11, 103, 245, 0.08);
+}
 .mic-btn.is-error {
   border-color: #dc2626;
   color: #dc2626;
