@@ -98,6 +98,7 @@ DEFAULT_OLLAMA_ORIGIN = f"http://{DEFAULT_OLLAMA_HOST}:{DEFAULT_OLLAMA_PORT}"
 DEFAULT_OLLAMA_BASE_URL = f"{DEFAULT_OLLAMA_ORIGIN}/v1"
 LOCAL_OLLAMA_HOSTS = ("localhost", DEFAULT_OLLAMA_HOST)
 DEFAULT_OLLAMA_MODEL = "qwen3:4b"
+PLAN_NUM_PREDICT = 350
 
 
 def is_local_ollama_url(url: str) -> bool:
@@ -343,7 +344,9 @@ def plan(cfg, task, workspace_files):
     reference = reference_excerpt(source, plan_data["answers"])
     if reference:
         plan_data["reference"] = reference
-    raw = chat(cfg, PLAN_SCHEMA, PLAN_PROMPT, plan_data, predict=620, context=3072)
+    raw = chat(
+        cfg, PLAN_SCHEMA, PLAN_PROMPT, plan_data, predict=PLAN_NUM_PREDICT, context=3072
+    )
     instruction = " ".join(
         [source] + [item.get("answer", "") for item in plan_data["answers"]]
     )
