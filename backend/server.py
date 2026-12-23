@@ -112,7 +112,7 @@ from backend.llm_service import (
     run_editor_agent,
     run_reviewer_agent,
 )
-from backend.ollama_agent import AgentError
+from backend.ollama_agent import AgentError, endpoint as ollama_endpoint
 from backend.repository import RepositoryError, install_import, metadata as repository_metadata, prepare_import, publish, remove_import, sync
 from backend.site_advice import site_suggestions
 from backend.sandbox import (
@@ -735,10 +735,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     t["gate"] = evaluate_handover_gate(t)
                     self._attach_agent_job(t)
 
-                has_llm = bool(cfg.get("LLM_API_KEY")) or (
-                    "127.0.0.1:11434" in cfg.get("LLM_BASE_URL", "")
-                    or "localhost:11434" in cfg.get("LLM_BASE_URL", "")
-                )
+                has_llm = bool(cfg.get("LLM_API_KEY")) or bool(ollama_endpoint(cfg.get("LLM_BASE_URL", "")))
                 return self._send_json(
                     {
                         "sites": sites,

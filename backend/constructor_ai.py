@@ -14,9 +14,11 @@ import math
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
+from backend import ollama_agent
 from backend.llm_service import _call_openai_compat, _extract_json_block, load_env_config, model_config
 
 # Разрешённые типы блоков для генерации и добавления
@@ -147,10 +149,10 @@ def _try_llm_json(
         return None
     api_key = cfg.get("LLM_API_KEY", "").strip() or "ollama"
     base_url = cfg.get("LLM_BASE_URL", "").strip()
-    model = cfg.get("LLM_MODEL", "").strip() or "qwen3:4b"
+    model = ollama_agent.normalize_model(cfg.get("LLM_MODEL"))
     # Для локального Ollama используем /api/chat с think=False и format="json" (быстро на qwen3)
-    if ("localhost:11434" in base_url or "127.0.0.1:11434" in base_url):
-        ollama_url = base_url.split("/v1")[0].rstrip("/") + "/api/chat"
+    ollama_url = ollama_agent.endpoint(base_url)
+    if ollama_url and ("localhost:11434" in ollama_url or "127.0.0.1:11434" in ollama_url):
         payload = {
             "model": model,
             "stream": False,
@@ -1338,7 +1340,7 @@ def get_constructor_ai_status(
     """Честный статус ИИ для конструктора: подключён / не подключён и модель из .env."""
     cfg = model_config(api_override)
     base_url = cfg.get("LLM_BASE_URL", "").strip()
-    model = cfg.get("LLM_MODEL", "").strip() or "qwen3:4b"
+    model = ollama_agent.normalize_model(cfg.get("LLM_MODEL"))
     api_key = cfg.get("LLM_API_KEY", "").strip()
     cache_key = f"{base_url}|{model}|{bool(api_key)}"
     now = time.time()
@@ -1365,7 +1367,7 @@ def get_constructor_ai_status(
     is_local_http = "localhost" in low_base or "127.0.0.1" in low_base
 
     if is_local_ollama:
-        probe_url = base_url.split("/v1")[0].rstrip("/") + "/api/tags"
+        probe_url = ollama_agent.tags_endpoint(base_url) or "http://127.0.0.1:11434/api/tags"
         alive = _probe_http_alive(probe_url, timeout=1.5)
         res = {
             "ok": True,
@@ -1414,11 +1416,11 @@ def _call_llm_raw(
     base_url = cfg.get("LLM_BASE_URL", "").strip()
     if not ("localhost" in base_url.lower() or "127.0.0.1" in base_url.lower()):
         return None
-    model = cfg.get("LLM_MODEL", "").strip() or "qwen3:4b"
+    model = ollama_agent.normalize_model(cfg.get("LLM_MODEL"))
     api_key = cfg.get("LLM_API_KEY", "").strip() or "ollama"
 
-    if "localhost:11434" in base_url or "127.0.0.1:11434" in base_url:
-        ollama_url = base_url.split("/v1")[0].rstrip("/") + "/api/chat"
+    ollama_url = ollama_agent.endpoint(base_url)
+    if ollama_url and ("localhost:11434" in ollama_url or "127.0.0.1:11434" in ollama_url):
         payload = {
             "model": model,
             "stream": False,
@@ -1440,9 +1442,12 @@ def _call_llm_raw(
             raw = json.loads(resp.read().decode("utf-8"))
         return str((raw.get("message") or {}).get("content") or "")
 
-    endpoint = base_url.rstrip("/")
-    if not endpoint.endswith("/chat/completions"):
-        endpoint = endpoint + "/chat/completions"
+    parts = urllib.parse.urlsplit(base_url)
+    if parts.scheme.lower() == "http" and parts.hostname in {"127.0.0.1", "localhost"}:
+        netloc = f"{parts.hostname}:{parts.port}" if parts.port is not None else parts.hostname
+        endpoint = urllib.parse.urlunsplit(("http", netloc, "/v1/chat/completions", "", ""))
+    else:
+        return None
     payload = {
         "model": model,
         "temperature": temperature,

@@ -15,15 +15,11 @@ from . import ollama_agent
 from .sandbox import ALLOWED_FILES, PRIMARY_SITE_SLUG, ROOT_DIR, get_site_allowed_files, read_workspace_files
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
-DEFAULT_OLLAMA_MODEL = "qwen3:4b"
-_NON_OLLAMA_MODEL_PREFIXES = ("gigachat", "openai/", "openrouter/", "gemini", "gpt-")
+DEFAULT_OLLAMA_MODEL = ollama_agent.DEFAULT_OLLAMA_MODEL
 
 
 def _normalize_ollama_model(model: str) -> str:
-    clean = (model or "").strip()
-    if not clean or clean.lower().startswith(_NON_OLLAMA_MODEL_PREFIXES):
-        return DEFAULT_OLLAMA_MODEL
-    return clean
+    return ollama_agent.normalize_model(model)
 
 
 def load_env_config() -> Dict[str, str]:
@@ -171,14 +167,15 @@ def _call_openai_compat(
     model: str,
     raw_text: bool = False,
 ):
-    if not ollama_agent.endpoint(base_url):
+    ollama_url = ollama_agent.endpoint(base_url)
+    if not ollama_url:
         raise ollama_agent.AgentError(
             "ИИ работает только через локальную Ollama (http://127.0.0.1:11434, модель qwen3:4b)."
         )
 
-    ollama_url = base_url.split("/v1")[0].rstrip("/") + "/api/chat"
+    clean_model = _normalize_ollama_model(model)
     ollama_body: Dict[str, Any] = {
-        "model": _normalize_ollama_model(model),
+        "model": clean_model,
         "stream": False,
         "think": False,
         "options": {"temperature": 0.1, "num_predict": 900},
@@ -205,7 +202,7 @@ def _call_openai_compat(
         ) from e
     except urllib.error.HTTPError as e:
         raise ollama_agent.AgentError(
-            f"Ollama вернула ошибку ({e.code}). Проверьте, что модель {_normalize_ollama_model(model)} установлена (ollama pull qwen3:4b)."
+            ollama_agent.format_http_error(e, clean_model, ollama_url)
         ) from e
     except urllib.error.URLError as e:
         reason_s = str(getattr(e, "reason", e)).lower()
