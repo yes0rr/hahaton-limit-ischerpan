@@ -2540,6 +2540,7 @@ def main():
     ensure_workspace_initialized(PRIMARY_SITE_SLUG)
     seed_preset_messages()
     preload_model_async()
+    ollama_agent.warmup_model_async()
     port = int(os.environ.get("PORT", "8000"))
 
     class _AppServer(ThreadingHTTPServer):

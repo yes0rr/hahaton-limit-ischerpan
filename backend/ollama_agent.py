@@ -2,7 +2,10 @@
 
 import json
 import logging
+import os
 import re
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -259,6 +262,61 @@ def chat(cfg, schema, system, data, *, predict, context=4096):
         raise AgentError(
             "Qwen не вернул готовый ответ. Повторите запрос после прогрева модели."
         ) from error
+
+
+def warmup_model_async(cfg=None):
+    """Прогревает локальную модель Ollama в фоне при старте панели."""
+    if str(os.environ.get("OLLAMA_WARMUP", "1")).strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return
+    cfg_dict = cfg if isinstance(cfg, dict) else {}
+    base_url = cfg_dict.get("LLM_BASE_URL") or os.environ.get(
+        "LLM_BASE_URL", DEFAULT_OLLAMA_BASE_URL
+    )
+    url = endpoint(base_url)
+    if not url:
+        return
+    model_name = normalize_model(
+        cfg_dict.get("LLM_MODEL") or os.environ.get("LLM_MODEL", DEFAULT_OLLAMA_MODEL)
+    )
+
+    def _worker():
+        t0 = time.monotonic()
+        payload = {
+            "model": model_name,
+            "stream": False,
+            "think": False,
+            "keep_alive": OLLAMA_KEEP_ALIVE,
+            "options": {"temperature": 0, "num_predict": 1, "num_ctx": 512},
+            "messages": [{"role": "user", "content": "ok"}],
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}), LocalOnlyRedirect()
+            )
+            with opener.open(req, timeout=45) as resp:
+                resp.read()
+            logger.info(
+                "Прогрев модели Ollama (%s) завершён за %.2f сек",
+                model_name,
+                time.monotonic() - t0,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Фоновый прогрев Ollama (%s) не выполнен: %s", model_name, exc
+            )
+
+    threading.Thread(target=_worker, name="ollama-warmup", daemon=True).start()
 
 
 class LocalOnlyRedirect(urllib.request.HTTPRedirectHandler):
