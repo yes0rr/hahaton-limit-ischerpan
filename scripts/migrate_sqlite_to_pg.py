@@ -12,7 +12,6 @@ if str(ROOT_DIR) not in sys.path:
 
 from backend.db import DB_PATH, get_conn, get_database_url, init_db
 
-
 ALL_TABLES_TRUNCATE = (
     "attempt_files, task_questions, constructor_drafts, archived_sites, "
     "site_audit_log, audit_log, attempts, tasks, sessions, sites, users"
@@ -55,7 +54,9 @@ def migrate(sqlite_path: Path, pg_url: str, truncate: bool = False) -> dict:
     if not sqlite_path.exists():
         raise FileNotFoundError(f"Файл SQLite не найден: {sqlite_path}")
     if not pg_url.startswith(("postgresql://", "postgres://")):
-        raise ValueError("Укажите корректный DATABASE_URL, начинающийся с postgresql://")
+        raise ValueError(
+            "Укажите корректный DATABASE_URL, начинающийся с postgresql://"
+        )
 
     os.environ["DATABASE_URL"] = pg_url
     init_db()
@@ -67,7 +68,9 @@ def migrate(sqlite_path: Path, pg_url: str, truncate: bool = False) -> dict:
     try:
         with dst:
             if truncate:
-                dst.execute(f"TRUNCATE TABLE {ALL_TABLES_TRUNCATE} RESTART IDENTITY CASCADE")
+                dst.execute(
+                    f"TRUNCATE TABLE {ALL_TABLES_TRUNCATE} RESTART IDENTITY CASCADE"
+                )
 
             users = _fetch_all(src, "users")
             for r in users:
@@ -348,10 +351,24 @@ def migrate(sqlite_path: Path, pg_url: str, truncate: bool = False) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Перенос данных из SQLite (data/app.db) в PostgreSQL")
-    parser.add_argument("--sqlite", default=str(DB_PATH), help="Путь к файлу SQLite (по умолчанию data/app.db)")
-    parser.add_argument("--pg", default="", help="Строка подключения PostgreSQL (по умолчанию DATABASE_URL из окружения или .env)")
-    parser.add_argument("--truncate", action="store_true", help="Очистить таблицы PostgreSQL перед переносом")
+    parser = argparse.ArgumentParser(
+        description="Перенос данных из SQLite (data/app.db) в PostgreSQL"
+    )
+    parser.add_argument(
+        "--sqlite",
+        default=str(DB_PATH),
+        help="Путь к файлу SQLite (по умолчанию data/app.db)",
+    )
+    parser.add_argument(
+        "--pg",
+        default="",
+        help="Строка подключения PostgreSQL (по умолчанию DATABASE_URL из окружения или .env)",
+    )
+    parser.add_argument(
+        "--truncate",
+        action="store_true",
+        help="Очистить таблицы PostgreSQL перед переносом",
+    )
     args = parser.parse_args()
 
     pg_url = args.pg.strip() or get_database_url()

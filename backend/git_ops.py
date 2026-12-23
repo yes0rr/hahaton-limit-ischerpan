@@ -6,7 +6,6 @@ import shutil
 import stat
 import subprocess
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 from .sandbox import (
     ALLOWED_FILES,
@@ -26,17 +25,48 @@ _COMMIT_HASH_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
 
 # Таблица транслитерации кириллицы для читаемых имён веток
 _CYR_TO_LAT = {
-    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
-    "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
-    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
-    "ф": "f", "х": "h", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sch", "ъ": "",
-    "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+    "а": "a",
+    "б": "b",
+    "в": "v",
+    "г": "g",
+    "д": "d",
+    "е": "e",
+    "ё": "e",
+    "ж": "zh",
+    "з": "z",
+    "и": "i",
+    "й": "y",
+    "к": "k",
+    "л": "l",
+    "м": "m",
+    "н": "n",
+    "о": "o",
+    "п": "p",
+    "р": "r",
+    "с": "s",
+    "т": "t",
+    "у": "u",
+    "ф": "f",
+    "х": "h",
+    "ц": "ts",
+    "ч": "ch",
+    "ш": "sh",
+    "щ": "sch",
+    "ъ": "",
+    "ы": "y",
+    "ь": "",
+    "э": "e",
+    "ю": "yu",
+    "я": "ya",
 }
 
 
 class GitOpError(RuntimeError):
     """Базовая ошибка git-операций с HTTP-статусом и понятным русским текстом."""
-    def __init__(self, message: str, status: int = 400, conflicts: Optional[List[str]] = None):
+
+    def __init__(
+        self, message: str, status: int = 400, conflicts: list[str] | None = None
+    ):
         super().__init__(message)
         self.message = message
         self.status = status
@@ -59,7 +89,12 @@ def validate_branch_name(branch_name: str) -> str:
     if not cleaned:
         raise GitOpError("Укажите название ветки.", status=400)
     if (
-        cleaned.startswith(("-", "/")) or cleaned.endswith(("/", ".lock")) or ".." in cleaned or "//" in cleaned or "@{" in cleaned or not _BRANCH_RE.match(cleaned)
+        cleaned.startswith(("-", "/"))
+        or cleaned.endswith(("/", ".lock"))
+        or ".." in cleaned
+        or "//" in cleaned
+        or "@{" in cleaned
+        or not _BRANCH_RE.match(cleaned)
     ):
         raise GitOpError(
             "Недопустимое название ветки. Используйте латинские буквы, цифры, дефис, подчёркивание или «/».",
@@ -75,7 +110,10 @@ def validate_commit_hash(commit_hash: str, allow_head: bool = False) -> str:
     if allow_head and cleaned == "HEAD":
         return "HEAD"
     if cleaned.startswith("-") or not _COMMIT_HASH_RE.match(cleaned):
-        raise GitOpError("Некорректный хэш версии. Ожидается короткий или полный hex-хэш коммита.", status=400)
+        raise GitOpError(
+            "Некорректный хэш версии. Ожидается короткий или полный hex-хэш коммита.",
+            status=400,
+        )
     return cleaned
 
 
@@ -84,12 +122,19 @@ def _on_rm_error(func, path, exc_info):
     func(path)
 
 
-def _run_git(args: List[str], cwd: Path) -> subprocess.CompletedProcess:
+def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
     try:
         env = None
-        if any((parent / "repository.json").is_file() for parent in (cwd, *cwd.parents)
-               if parent.parent == SITE_PROJECTS_DIR):
-            env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+        if any(
+            (parent / "repository.json").is_file()
+            for parent in (cwd, *cwd.parents)
+            if parent.parent == SITE_PROJECTS_DIR
+        ):
+            env = {
+                key: value
+                for key, value in os.environ.items()
+                if not key.upper().startswith("GIT_")
+            }
             env.update(
                 GIT_CONFIG_NOSYSTEM="1",
                 GIT_CONFIG_GLOBAL=os.devnull,
@@ -131,7 +176,9 @@ def _is_ancestor(ws: Path, ancestor: str, descendant: str = "HEAD") -> bool:
     return res.returncode == 0
 
 
-def is_commit_ancestor(site_slug: str, ancestor_hash: str, target_ref: str = "HEAD") -> bool:
+def is_commit_ancestor(
+    site_slug: str, ancestor_hash: str, target_ref: str = "HEAD"
+) -> bool:
     ensure_workspace_initialized(site_slug)
     ws = get_site_workspace_dir(site_slug)
     clean_anc = validate_commit_hash(ancestor_hash)
@@ -297,25 +344,30 @@ def _write_text_preserving_eol(fpath: Path, content: str) -> None:
 def commit_accepted_change(
     task_id: int,
     title: str,
-    proposed_files: Dict[str, str],
+    proposed_files: dict[str, str],
     site_slug: str = PRIMARY_SITE_SLUG,
-) -> Tuple[str, Dict[str, str]]:
+) -> tuple[str, dict[str, str]]:
     ensure_workspace_initialized(site_slug)
     ws = get_site_workspace_dir(site_slug)
-    before_snapshot: Dict[str, str] = {}
-    written: List[str] = []
+    before_snapshot: dict[str, str] = {}
+    written: list[str] = []
 
     for raw_name, content in proposed_files.items():
         fname = validate_filename(raw_name, site_slug)
         fpath = ws / fname
-        before_snapshot[fname] = fpath.read_text(encoding="utf-8") if fpath.exists() else ""
+        before_snapshot[fname] = (
+            fpath.read_text(encoding="utf-8") if fpath.exists() else ""
+        )
         _write_text_preserving_eol(fpath, content)
         written.append(fname)
 
     _run_git(["add", "--", *written], ws)
     msg = f"[Task #{task_id}] {title}".strip()
     res = _run_git(["commit", "-m", msg], ws)
-    if res.returncode != 0 and "nothing to commit" not in (res.stdout + res.stderr).lower():
+    if (
+        res.returncode != 0
+        and "nothing to commit" not in (res.stdout + res.stderr).lower()
+    ):
         raise GitOpError("Не удалось сохранить коммит в git.", status=500)
 
     rev = _run_git(["rev-parse", "--short", "HEAD"], ws)
@@ -327,19 +379,23 @@ def rollback_task_change(
     task_id: int,
     title: str,
     commit_hash: str,
-    before_snapshot: Dict[str, str],
+    before_snapshot: dict[str, str],
     site_slug: str = PRIMARY_SITE_SLUG,
 ) -> str:
     ensure_workspace_initialized(site_slug)
     ws = get_site_workspace_dir(site_slug)
     _ensure_clean_worktree(ws)
 
-    cur_branch = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], ws).stdout.strip() or "main"
+    cur_branch = (
+        _run_git(["rev-parse", "--abbrev-ref", "HEAD"], ws).stdout.strip() or "main"
+    )
 
     if commit_hash:
         clean_hash = validate_commit_hash(commit_hash)
         if not _commit_exists(ws, clean_hash):
-            raise GitOpError(f"Коммит {clean_hash} не найден в истории версий.", status=404)
+            raise GitOpError(
+                f"Коммит {clean_hash} не найден в истории версий.", status=404
+            )
         if not _is_ancestor(ws, clean_hash, "HEAD"):
             raise GitOpError(
                 f"Правка ({clean_hash}) не входит в текущую ветку «{cur_branch}». "
@@ -361,13 +417,17 @@ def rollback_task_change(
             cm = _run_git(["commit", "-m", msg], ws)
             if cm.returncode != 0:
                 _run_git(["reset", "--merge", "HEAD"], ws)
-                raise GitOpError("Не удалось зафиксировать коммит отката в git.", status=500)
+                raise GitOpError(
+                    "Не удалось зафиксировать коммит отката в git.", status=500
+                )
             rev = _run_git(["rev-parse", "--short", "HEAD"], ws)
             return rev.stdout.strip()
 
         # Откат конфликтует с более новыми правками: отменяем revert и НЕ затираем историю
         diff_u = _run_git(["diff", "--name-only", "--diff-filter=U"], ws)
-        conflicts = [line.strip() for line in (diff_u.stdout or "").splitlines() if line.strip()]
+        conflicts = [
+            line.strip() for line in (diff_u.stdout or "").splitlines() if line.strip()
+        ]
         _run_git(["revert", "--abort"], ws)
         st_after = _run_git(["status", "--porcelain"], ws)
         if (st_after.stdout or "").strip():
@@ -381,7 +441,7 @@ def rollback_task_change(
         )
 
     # Фолбэк только если коммита вообще не было
-    written: List[str] = []
+    written: list[str] = []
     for raw_name, content in (before_snapshot or {}).items():
         fname = validate_filename(raw_name, site_slug)
         _write_text_preserving_eol(ws / fname, content)
@@ -393,7 +453,7 @@ def rollback_task_change(
     return rev.stdout.strip()
 
 
-def reset_demo_study_site_workspace(task_ids: Optional[List[int]] = None) -> None:
+def reset_demo_study_site_workspace(task_ids: list[int] | None = None) -> None:
     """Сбрасывает файлы и git-историю только учебного сайта (open-city), не трогая site_projects."""
     for tid in task_ids or []:
         task_staging = SITE_STAGING_DIR / f"task_{int(tid)}"
@@ -424,10 +484,18 @@ def reset_demo_workspace() -> None:
     ensure_workspace_initialized(PRIMARY_SITE_SLUG)
 
 
-def get_git_log(site_slug: str = PRIMARY_SITE_SLUG, limit: int = 20) -> List[dict]:
+def get_git_log(site_slug: str = PRIMARY_SITE_SLUG, limit: int = 20) -> list[dict]:
     ensure_workspace_initialized(site_slug)
     ws = get_site_workspace_dir(site_slug)
-    res = _run_git(["log", f"-n{limit}", "--pretty=format:%h|%ad|%s", "--date=format:%Y-%m-%d %H:%M:%S"], ws)
+    res = _run_git(
+        [
+            "log",
+            f"-n{limit}",
+            "--pretty=format:%h|%ad|%s",
+            "--date=format:%Y-%m-%d %H:%M:%S",
+        ],
+        ws,
+    )
     if res.returncode != 0 or not res.stdout.strip():
         return []
     commits = []
@@ -442,7 +510,9 @@ def get_default_branch(site_slug: str = PRIMARY_SITE_SLUG) -> str:
     meta = SITE_PROJECTS_DIR / site_slug / "repository.json"
     if meta.is_file():
         try:
-            br = str(json.loads(meta.read_text(encoding="utf-8")).get("branch", "")).strip()
+            br = str(
+                json.loads(meta.read_text(encoding="utf-8")).get("branch", "")
+            ).strip()
             if br:
                 return br
         except (ValueError, OSError, TypeError):
@@ -462,14 +532,23 @@ def get_version_tree(site_slug: str = PRIMARY_SITE_SLUG, limit: int = 30) -> dic
     ws = get_site_workspace_dir(site_slug)
     default_branch = get_default_branch(site_slug)
 
-    cur_branch = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], ws).stdout.strip() or default_branch
+    cur_branch = (
+        _run_git(["rev-parse", "--abbrev-ref", "HEAD"], ws).stdout.strip()
+        or default_branch
+    )
     cur_head = _run_git(["rev-parse", "--short", "HEAD"], ws).stdout.strip()
     head_tree = _run_git(["rev-parse", "HEAD^{tree}"], ws).stdout.strip()
 
     on_branch_res = _run_git(["rev-list", f"-n{max(limit * 3, 60)}", "HEAD"], ws)
-    on_branch_hashes = {line.strip() for line in (on_branch_res.stdout or "").splitlines() if line.strip()}
+    on_branch_hashes = {
+        line.strip()
+        for line in (on_branch_res.stdout or "").splitlines()
+        if line.strip()
+    }
 
-    br_res = _run_git(["branch", "--format=%(refname:short)|%(objectname:short)|%(HEAD)"], ws)
+    br_res = _run_git(
+        ["branch", "--format=%(refname:short)|%(objectname:short)|%(HEAD)"], ws
+    )
     branches = []
     for line in (br_res.stdout or "").splitlines():
         parts = line.split("|")
@@ -506,7 +585,7 @@ def get_version_tree(site_slug: str = PRIMARY_SITE_SLUG, limit: int = 30) -> dic
         branch_labels = []
         for r in refs:
             if r.startswith("HEAD -> "):
-                branch_labels.append(r[len("HEAD -> "):].strip())
+                branch_labels.append(r[len("HEAD -> ") :].strip())
             elif r != "HEAD" and not r.startswith("tag: "):
                 branch_labels.append(r)
         commits.append(
@@ -525,7 +604,9 @@ def get_version_tree(site_slug: str = PRIMARY_SITE_SLUG, limit: int = 30) -> dic
             }
         )
 
-    commits.sort(key=lambda c: (0 if c["is_head"] else (1 if c["on_current_branch"] else 2)))
+    commits.sort(
+        key=lambda c: 0 if c["is_head"] else (1 if c["on_current_branch"] else 2)
+    )
 
     return {
         "current_branch": cur_branch,
@@ -537,7 +618,7 @@ def get_version_tree(site_slug: str = PRIMARY_SITE_SLUG, limit: int = 30) -> dic
 
 def create_fork_branch(
     site_slug: str, fork_name: str, base_ref: str = "HEAD"
-) -> Tuple[dict, str]:
+) -> tuple[dict, str]:
     """Создаёт новую ветку-форк от основной версии или указанного коммита. Возвращает (tree, created_branch)."""
     ensure_workspace_initialized(site_slug)
     ws = get_site_workspace_dir(site_slug)
@@ -564,7 +645,9 @@ def create_fork_branch(
 
     res = _run_git(["checkout", "-b", candidate, ref], ws)
     if res.returncode != 0:
-        raise GitOpError("Не удалось создать ветку-форк. Проверьте базовую версию.", status=400)
+        raise GitOpError(
+            "Не удалось создать ветку-форк. Проверьте базовую версию.", status=400
+        )
     return get_version_tree(site_slug), candidate
 
 
@@ -578,7 +661,9 @@ def switch_branch(site_slug: str, branch_name: str) -> dict:
 
     res = _run_git(["checkout", clean_branch], ws)
     if res.returncode != 0:
-        raise GitOpError(f"Не удалось переключиться на ветку «{clean_branch}».", status=409)
+        raise GitOpError(
+            f"Не удалось переключиться на ветку «{clean_branch}».", status=409
+        )
     return get_version_tree(site_slug)
 
 
@@ -596,12 +681,25 @@ def merge_fork_to_main(site_slug: str, fork_branch: str) -> dict:
 
     sw = _run_git(["checkout", target_branch], ws)
     if sw.returncode != 0:
-        raise GitOpError(f"Не удалось переключиться на ветку «{target_branch}».", status=409)
+        raise GitOpError(
+            f"Не удалось переключиться на ветку «{target_branch}».", status=409
+        )
 
-    mg = _run_git(["merge", "--no-ff", clean_branch, "-m", f"Слияние форка {clean_branch} в {target_branch}"], ws)
+    mg = _run_git(
+        [
+            "merge",
+            "--no-ff",
+            clean_branch,
+            "-m",
+            f"Слияние форка {clean_branch} в {target_branch}",
+        ],
+        ws,
+    )
     if mg.returncode != 0:
         diff_u = _run_git(["diff", "--name-only", "--diff-filter=U"], ws)
-        conflicts = [line.strip() for line in (diff_u.stdout or "").splitlines() if line.strip()]
+        conflicts = [
+            line.strip() for line in (diff_u.stdout or "").splitlines() if line.strip()
+        ]
         _run_git(["merge", "--abort"], ws)
         files_part = f": {', '.join(conflicts)}" if conflicts else ""
         raise GitOpError(
@@ -613,7 +711,7 @@ def merge_fork_to_main(site_slug: str, fork_branch: str) -> dict:
     return get_version_tree(site_slug)
 
 
-def restore_commit_version(site_slug: str, commit_hash: str) -> Tuple[dict, dict]:
+def restore_commit_version(site_slug: str, commit_hash: str) -> tuple[dict, dict]:
     """Безопасно восстанавливает файлы сайта к состоянию любого коммита в дереве (новым коммитом).
     Возвращает (version_tree, meta). Если содержимое уже совпадает с HEAD, новый пустой коммит не создаётся."""
     ensure_workspace_initialized(site_slug)
@@ -624,8 +722,12 @@ def restore_commit_version(site_slug: str, commit_hash: str) -> Tuple[dict, dict
     _ensure_clean_worktree(ws)
 
     cur_head = _run_git(["rev-parse", "--short", "HEAD"], ws).stdout.strip()
-    target_short = _run_git(["rev-parse", "--short", clean_hash], ws).stdout.strip() or clean_hash
-    target_subj = _run_git(["log", "-1", "--pretty=format:%s", clean_hash], ws).stdout.strip()
+    target_short = (
+        _run_git(["rev-parse", "--short", clean_hash], ws).stdout.strip() or clean_hash
+    )
+    target_subj = _run_git(
+        ["log", "-1", "--pretty=format:%s", clean_hash], ws
+    ).stdout.strip()
     target_tree = _run_git(["rev-parse", f"{clean_hash}^{{tree}}"], ws).stdout.strip()
     head_tree = _run_git(["rev-parse", "HEAD^{tree}"], ws).stdout.strip()
 
@@ -644,9 +746,14 @@ def restore_commit_version(site_slug: str, commit_hash: str) -> Tuple[dict, dict
         raise GitOpError(f"Не удалось восстановить версию {clean_hash}.", status=400)
 
     short_label = (target_subj[:50] + "...") if len(target_subj) > 50 else target_subj
-    cm_msg = f"Восстановлена версия {target_short}" + (f" ({short_label})" if short_label else "")
+    cm_msg = f"Восстановлена версия {target_short}" + (
+        f" ({short_label})" if short_label else ""
+    )
     res = _run_git(["commit", "-m", cm_msg], ws)
-    if res.returncode != 0 and "nothing to commit" not in (res.stdout + res.stderr).lower():
+    if (
+        res.returncode != 0
+        and "nothing to commit" not in (res.stdout + res.stderr).lower()
+    ):
         _run_git(["reset", "--hard", "HEAD"], ws)
         raise GitOpError("Не удалось зафиксировать восстановленную версию.", status=500)
 

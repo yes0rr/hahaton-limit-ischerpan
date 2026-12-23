@@ -1,4 +1,3 @@
-from typing import ClassVar
 import http.client
 import io
 import json
@@ -9,6 +8,7 @@ import unittest
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 import backend.db as db_mod
@@ -65,7 +65,12 @@ class _FakeOllamaHandler(BaseHTTPRequestHandler):
             "reason": "",
             "content_status": "not_applicable",
         }
-        resp = {"message": {"role": "assistant", "content": json.dumps(plan, ensure_ascii=False)}}
+        resp = {
+            "message": {
+                "role": "assistant",
+                "content": json.dumps(plan, ensure_ascii=False),
+            }
+        }
         body = json.dumps(resp, ensure_ascii=False).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -85,12 +90,17 @@ class OllamaUrlAndErrorMappingTest(unittest.TestCase):
             ("http://127.0.0.1:11434/api", "http://127.0.0.1:11434/api/chat"),
             ("http://127.0.0.1:11434/api/", "http://127.0.0.1:11434/api/chat"),
             ("http://127.0.0.1:11434/api/chat", "http://127.0.0.1:11434/api/chat"),
-            ("http://127.0.0.1:11434/v1/chat/completions", "http://127.0.0.1:11434/api/chat"),
+            (
+                "http://127.0.0.1:11434/v1/chat/completions",
+                "http://127.0.0.1:11434/api/chat",
+            ),
             ("  HTTP://LOCALHOST:11434/api/chat/  ", "http://localhost:11434/api/chat"),
         ]
         for raw, expected in cases:
             self.assertEqual(oa_mod.endpoint(raw), expected, f"Failed for {raw!r}")
-            self.assertEqual(oa_mod.tags_endpoint(raw), expected.replace("/api/chat", "/api/tags"))
+            self.assertEqual(
+                oa_mod.tags_endpoint(raw), expected.replace("/api/chat", "/api/tags")
+            )
 
     def test_02_endpoint_rejects_bad_or_external_urls(self):
         bad = [
@@ -144,11 +154,16 @@ class OllamaUrlAndErrorMappingTest(unittest.TestCase):
                 raise self._err
 
         # 1) 404 model not found
-        opener_model = _FailOpener(make_err(404, b'{"error":"model \'qwen3:4b\' not found"}'))
+        opener_model = _FailOpener(
+            make_err(404, b'{"error":"model \'qwen3:4b\' not found"}')
+        )
         with mock.patch("urllib.request.build_opener", return_value=opener_model):
             with self.assertRaises(oa_mod.AgentError) as ctx:
                 oa_mod.chat(
-                    {"LLM_BASE_URL": "http://127.0.0.1:11434/api", "LLM_MODEL": " Qwen3:4B "},
+                    {
+                        "LLM_BASE_URL": "http://127.0.0.1:11434/api",
+                        "LLM_MODEL": " Qwen3:4B ",
+                    },
                     {"type": "object"},
                     "sys",
                     {"x": 1},
@@ -158,7 +173,9 @@ class OllamaUrlAndErrorMappingTest(unittest.TestCase):
         self.assertIn("не найдена", msg)
         self.assertIn("ollama pull qwen3:4b", msg)
         self.assertIn("model 'qwen3:4b' not found", msg)
-        self.assertEqual(opener_model.seen_req.full_url, "http://127.0.0.1:11434/api/chat")
+        self.assertEqual(
+            opener_model.seen_req.full_url, "http://127.0.0.1:11434/api/chat"
+        )
         sent_body = json.loads(opener_model.seen_req.data.decode("utf-8"))
         self.assertEqual(sent_body["model"], "qwen3:4b")
 
@@ -167,20 +184,29 @@ class OllamaUrlAndErrorMappingTest(unittest.TestCase):
         with mock.patch("urllib.request.build_opener", return_value=opener_path):
             with self.assertRaises(oa_mod.AgentError) as ctx2:
                 llm_mod._call_openai_compat(
-                    "sys", "usr", "", "http://127.0.0.1:11434/v1/chat/completions", "Qwen3:4B"
+                    "sys",
+                    "usr",
+                    "",
+                    "http://127.0.0.1:11434/v1/chat/completions",
+                    "Qwen3:4B",
                 )
         msg2 = str(ctx2.exception)
         self.assertIn("Неверный адрес Ollama", msg2)
         self.assertIn("404 page not found", msg2)
         self.assertNotIn("ollama pull", msg2)
-        self.assertEqual(opener_path.seen_req.full_url, "http://127.0.0.1:11434/api/chat")
+        self.assertEqual(
+            opener_path.seen_req.full_url, "http://127.0.0.1:11434/api/chat"
+        )
 
         # 3) 500 server error with JSON detail
         opener_500 = _FailOpener(make_err(500, b'{"error":"runner crashed"}'))
         with mock.patch("urllib.request.build_opener", return_value=opener_500):
             with self.assertRaises(oa_mod.AgentError) as ctx3:
                 oa_mod.chat(
-                    {"LLM_BASE_URL": "http://127.0.0.1:11434/v1", "LLM_MODEL": "qwen3:4b"},
+                    {
+                        "LLM_BASE_URL": "http://127.0.0.1:11434/v1",
+                        "LLM_MODEL": "qwen3:4b",
+                    },
                     {"type": "object"},
                     "sys",
                     {"x": 1},
@@ -191,7 +217,9 @@ class OllamaUrlAndErrorMappingTest(unittest.TestCase):
         self.assertIn("runner crashed", msg3)
 
     def test_05_frontend_with_busy_does_not_rethrow(self):
-        app_js = (Path(__file__).resolve().parent.parent / "frontend" / "app.js").read_text(encoding="utf-8")
+        app_js = (
+            Path(__file__).resolve().parent.parent / "frontend" / "app.js"
+        ).read_text(encoding="utf-8")
         start = app_js.index("async function withBusy(")
         end = app_js.index("async function loadServerState(", start)
         block = app_js[start:end]
@@ -278,7 +306,9 @@ class TaskAnswerEndToEndOllamaTest(unittest.TestCase):
         return cookie, cl["id"], cl["unresolved_critical_questions"][0]
 
     def test_answer_endpoint_404_and_200_end_to_end(self):
-        cookie, task_id, question = self._make_task_with_question("e2e_ollama@test.local")
+        cookie, task_id, question = self._make_task_with_question(
+            "e2e_ollama@test.local"
+        )
         env = {
             "LLM_BASE_URL": f"  http://127.0.0.1:{self._ollama_port}/api  ",
             "LLM_MODEL": "  Qwen3:4B  ",
@@ -291,7 +321,12 @@ class TaskAnswerEndToEndOllamaTest(unittest.TestCase):
             st1, body1, _ = self._req(
                 "POST",
                 f"/api/tasks/{task_id}/answer",
-                {"mode": "api", "answers": [{"question": question, "answer": "На главной странице"}]},
+                {
+                    "mode": "api",
+                    "answers": [
+                        {"question": question, "answer": "На главной странице"}
+                    ],
+                },
                 cookie=cookie,
             )
             self.assertEqual(st1, 422, f"Expected 422, got {st1}: {body1}")
@@ -303,7 +338,12 @@ class TaskAnswerEndToEndOllamaTest(unittest.TestCase):
             st2, body2, _ = self._req(
                 "POST",
                 f"/api/tasks/{task_id}/answer",
-                {"mode": "api", "answers": [{"question": question, "answer": "На главной странице"}]},
+                {
+                    "mode": "api",
+                    "answers": [
+                        {"question": question, "answer": "На главной странице"}
+                    ],
+                },
                 cookie=cookie,
             )
             self.assertEqual(st2, 422, f"Expected 422, got {st2}: {body2}")
@@ -316,14 +356,24 @@ class TaskAnswerEndToEndOllamaTest(unittest.TestCase):
             st3, body3, _ = self._req(
                 "POST",
                 f"/api/tasks/{task_id}/answer",
-                {"mode": "api", "answers": [{"question": question, "answer": "На главной странице, синяя кнопка"}]},
+                {
+                    "mode": "api",
+                    "answers": [
+                        {
+                            "question": question,
+                            "answer": "На главной странице, синяя кнопка",
+                        }
+                    ],
+                },
                 cookie=cookie,
             )
             self.assertEqual(st3, 200, f"Expected 200, got {st3}: {body3}")
             self.assertEqual(body3.get("unresolved_critical_questions"), [])
             self.assertTrue(_FakeOllamaHandler.requests)
             self.assertEqual(_FakeOllamaHandler.requests[0]["path"], "/api/chat")
-            self.assertEqual(_FakeOllamaHandler.requests[0]["payload"]["model"], "qwen3:4b")
+            self.assertEqual(
+                _FakeOllamaHandler.requests[0]["payload"]["model"], "qwen3:4b"
+            )
 
 
 if __name__ == "__main__":

@@ -1,15 +1,15 @@
 import json
 import os
-from pathlib import Path
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
 from http.cookiejar import CookieJar
+from http.server import ThreadingHTTPServer
+from pathlib import Path
 
 from backend import db
-from http.server import ThreadingHTTPServer
 from backend.server import AppHandler
 
 
@@ -26,7 +26,9 @@ class CardValidationAndJournalSnapshotTests(unittest.TestCase):
         self.base = f"http://127.0.0.1:{self.port}"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
-        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
+        self.opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(CookieJar())
+        )
         st, _ = self._req("POST", "/api/demo-login", {})
         self.assertEqual(st, 200)
 
@@ -59,7 +61,11 @@ class CardValidationAndJournalSnapshotTests(unittest.TestCase):
                 return e.code, {"raw": body}
 
     def test_empty_acceptance_criteria_rejected_and_snapshot_saved(self):
-        st, created = self._req("POST", "/api/tasks", {"source_message": "Сделай кнопку зелёной", "site_id": 1})
+        st, created = self._req(
+            "POST",
+            "/api/tasks",
+            {"source_message": "Сделай кнопку зелёной", "site_id": 1},
+        )
         self.assertEqual(st, 201)
         tid = created["id"]
 
@@ -89,7 +95,10 @@ class CardValidationAndJournalSnapshotTests(unittest.TestCase):
                 "page": "index.html",
                 "change": "Покрасить главную кнопку в зелёный",
                 "expected_result": "Кнопка зелёная и кликабельная",
-                "acceptance_checks": ["Кнопка имеет зелёный фон", "Кнопка открывает форму"],
+                "acceptance_checks": [
+                    "Кнопка имеет зелёный фон",
+                    "Кнопка открывает форму",
+                ],
                 "unresolved_critical_questions": ["Какой оттенок зелёного?"],
                 "human_confirmed": False,
             },
@@ -120,7 +129,11 @@ class CardValidationAndJournalSnapshotTests(unittest.TestCase):
             },
         )
         self.assertEqual(st_conf, 200)
-        conf_entries = [x for x in (confirmed.get("audit_log") or []) if x.get("event_type") == "task_confirmed"]
+        conf_entries = [
+            x
+            for x in (confirmed.get("audit_log") or [])
+            if x.get("event_type") == "task_confirmed"
+        ]
         self.assertTrue(conf_entries)
         snap2 = (conf_entries[0].get("details") or {}).get("card_snapshot")
         self.assertEqual(snap2["title"], "Зелёная кнопка (финал)")

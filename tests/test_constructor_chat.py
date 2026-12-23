@@ -1,4 +1,3 @@
-from typing import ClassVar
 import http.client
 import json
 import os
@@ -8,12 +7,13 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
+import backend.constructor_ai as cai_mod
 import backend.db as db_mod
 import backend.sandbox as sb_mod
 import backend.server as srv_mod
-import backend.constructor_ai as cai_mod
 
 
 class _MockOpenAIHandler(BaseHTTPRequestHandler):
@@ -44,10 +44,13 @@ class _MockOpenAIHandler(BaseHTTPRequestHandler):
             content = _MockOpenAIHandler.responses[idx]
         else:
             content = '{"intent":"question","reply":"ok"}'
-        body = json.dumps({
-            "id": "chatcmpl-test",
-            "choices": [{"message": {"role": "assistant", "content": content}}],
-        }, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(
+            {
+                "id": "chatcmpl-test",
+                "choices": [{"message": {"role": "assistant", "content": content}}],
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -72,20 +75,52 @@ class ConstructorChatAndStopTest(unittest.TestCase):
         cls.thread.start()
 
         # Register a test user and keep cookie
-        st, data, headers = cls._raw_req("POST", "/api/register", {
-            "name": "Тест Конструктор",
-            "email": "ctor@example.com",
-            "password": "Password123!",
-        })
+        st, data, headers = cls._raw_req(
+            "POST",
+            "/api/register",
+            {
+                "name": "Тест Конструктор",
+                "email": "ctor@example.com",
+                "password": "Password123!",
+            },
+        )
         assert st in (200, 201), f"register failed: {st} {data}"
         set_cookie = headers.get("Set-Cookie", "")
         cls.cookie = set_cookie.split(";", 1)[0]
 
         cls.sample_blocks = [
-            {"selector": "header.hero", "tag": "header", "text": "Открытый город", "color": "#0f172a", "bgColor": "#f1f5fb", "fontSize": "16px"},
-            {"selector": "h1", "tag": "h1", "text": "Учебный центр Открытый город", "color": "#0f172a", "bgColor": "#ffffff", "fontSize": "28px"},
-            {"selector": "p.lead", "tag": "p", "text": "Практические занятия по программированию для всех желающих.", "color": "#334155", "bgColor": "#ffffff", "fontSize": "16px"},
-            {"selector": "section.reviews", "tag": "section", "text": "Отзывы студентов о курсах", "color": "#0f172a", "bgColor": "#ffffff", "fontSize": "15px"},
+            {
+                "selector": "header.hero",
+                "tag": "header",
+                "text": "Открытый город",
+                "color": "#0f172a",
+                "bgColor": "#f1f5fb",
+                "fontSize": "16px",
+            },
+            {
+                "selector": "h1",
+                "tag": "h1",
+                "text": "Учебный центр Открытый город",
+                "color": "#0f172a",
+                "bgColor": "#ffffff",
+                "fontSize": "28px",
+            },
+            {
+                "selector": "p.lead",
+                "tag": "p",
+                "text": "Практические занятия по программированию для всех желающих.",
+                "color": "#334155",
+                "bgColor": "#ffffff",
+                "fontSize": "16px",
+            },
+            {
+                "selector": "section.reviews",
+                "tag": "section",
+                "text": "Отзывы студентов о курсах",
+                "color": "#0f172a",
+                "bgColor": "#ffffff",
+                "fontSize": "15px",
+            },
         ]
 
     @classmethod
@@ -119,12 +154,16 @@ class ConstructorChatAndStopTest(unittest.TestCase):
         return resp.status, parsed, hdrs
 
     def _req(self, method, path, payload=None, auth=True):
-        st, data, _ = self._raw_req(method, path, payload, cookie=self.cookie if auth else None)
+        st, data, _ = self._raw_req(
+            method, path, payload, cookie=self.cookie if auth else None
+        )
         return st, data
 
     def test_01_auth_required_for_status_chat_and_stop(self):
         st1, _ = self._req("GET", "/api/constructor/status", auth=False)
-        st2, _ = self._req("POST", "/api/constructor/chat", {"message": "привет"}, auth=False)
+        st2, _ = self._req(
+            "POST", "/api/constructor/chat", {"message": "привет"}, auth=False
+        )
         st3, _ = self._req("POST", "/api/tasks/1/stop", {}, auth=False)
         self.assertEqual(st1, 401)
         self.assertEqual(st2, 401)
@@ -132,7 +171,15 @@ class ConstructorChatAndStopTest(unittest.TestCase):
 
     def test_02_status_disconnected_without_model(self):
         cai_mod._AI_STATUS_CACHE.clear()
-        with mock.patch.object(cai_mod, "model_config", return_value={"LLM_BASE_URL": "", "LLM_API_KEY": "", "LLM_MODEL": "qwen3:4b"}):
+        with mock.patch.object(
+            cai_mod,
+            "model_config",
+            return_value={
+                "LLM_BASE_URL": "",
+                "LLM_API_KEY": "",
+                "LLM_MODEL": "qwen3:4b",
+            },
+        ):
             st, data = self._req("GET", "/api/constructor/status?fresh=1")
         self.assertEqual(st, 200)
         self.assertTrue(data["ok"])
@@ -145,22 +192,30 @@ class ConstructorChatAndStopTest(unittest.TestCase):
         no_llm = {"LLM_BASE_URL": "", "LLM_API_KEY": "", "LLM_MODEL": "qwen3:4b"}
         with mock.patch.object(cai_mod, "model_config", return_value=no_llm):
             # 1) Вопрос
-            st, q_res = self._req("POST", "/api/constructor/chat", {
-                "site_id": 1,
-                "message": "Как сделать кнопку заметнее?",
-                "blocks_summary": self.sample_blocks,
-            })
+            st, q_res = self._req(
+                "POST",
+                "/api/constructor/chat",
+                {
+                    "site_id": 1,
+                    "message": "Как сделать кнопку заметнее?",
+                    "blocks_summary": self.sample_blocks,
+                },
+            )
             self.assertEqual(st, 200)
             self.assertEqual(q_res["intent"], "question")
             self.assertTrue(q_res["used_fallback"])
             self.assertEqual(q_res["fallback_label"], cai_mod.FALLBACK_LABEL)
 
             # 2) Точечная правка: кнопка под заголовком
-            st, btn_res = self._req("POST", "/api/constructor/chat", {
-                "site_id": 1,
-                "message": "Сделай кнопку Записаться под заголовком",
-                "blocks_summary": self.sample_blocks,
-            })
+            st, btn_res = self._req(
+                "POST",
+                "/api/constructor/chat",
+                {
+                    "site_id": 1,
+                    "message": "Сделай кнопку Записаться под заголовком",
+                    "blocks_summary": self.sample_blocks,
+                },
+            )
             self.assertEqual(st, 200)
             self.assertEqual(btn_res["intent"], "edit")
             self.assertTrue(btn_res["used_fallback"])
@@ -173,33 +228,49 @@ class ConstructorChatAndStopTest(unittest.TestCase):
             self.assertEqual(op["target_selector"], "h1")
 
             # 3) Точечная правка: цвет шапки
-            st, col_res = self._req("POST", "/api/constructor/chat", {
-                "site_id": 1,
-                "message": "Поменяй цвет шапки на тёмно-зелёный",
-                "blocks_summary": self.sample_blocks,
-            })
+            st, col_res = self._req(
+                "POST",
+                "/api/constructor/chat",
+                {
+                    "site_id": 1,
+                    "message": "Поменяй цвет шапки на тёмно-зелёный",
+                    "blocks_summary": self.sample_blocks,
+                },
+            )
             self.assertEqual(st, 200)
             self.assertEqual(col_res["intent"], "edit")
             self.assertEqual(col_res["operations"][0]["op"], "update")
-            self.assertEqual(col_res["operations"][0]["style"]["backgroundColor"], "#14532d")
+            self.assertEqual(
+                col_res["operations"][0]["style"]["backgroundColor"], "#14532d"
+            )
 
             # 4) Точечная правка: удалить отзывы
-            st, rem_res = self._req("POST", "/api/constructor/chat", {
-                "site_id": 1,
-                "message": "Удали отзывы",
-                "blocks_summary": self.sample_blocks,
-            })
+            st, rem_res = self._req(
+                "POST",
+                "/api/constructor/chat",
+                {
+                    "site_id": 1,
+                    "message": "Удали отзывы",
+                    "blocks_summary": self.sample_blocks,
+                },
+            )
             self.assertEqual(st, 200)
             self.assertEqual(rem_res["intent"], "edit")
             self.assertEqual(rem_res["operations"][0]["op"], "remove")
-            self.assertEqual(rem_res["operations"][0]["target_selector"], "section.reviews")
+            self.assertEqual(
+                rem_res["operations"][0]["target_selector"], "section.reviews"
+            )
 
             # 5) Запрос на создание нового сайта вежливо отклоняется
-            st, new_res = self._req("POST", "/api/constructor/chat", {
-                "site_id": 1,
-                "message": "Собери новый сайт для кофейни",
-                "blocks_summary": self.sample_blocks,
-            })
+            st, new_res = self._req(
+                "POST",
+                "/api/constructor/chat",
+                {
+                    "site_id": 1,
+                    "message": "Собери новый сайт для кофейни",
+                    "blocks_summary": self.sample_blocks,
+                },
+            )
             self.assertEqual(st, 200)
             self.assertEqual(new_res["intent"], "question")
             self.assertEqual(new_res["operations"], [])
@@ -207,15 +278,32 @@ class ConstructorChatAndStopTest(unittest.TestCase):
 
     def test_04_validation_rejects_dangerous_html_js_and_selectors(self):
         bad_ops = [
-            {"op": "add", "block": {"type": "button", "text": "<script>alert(1)</script>"}},
-            {"op": "update", "target_selector": "h1", "attr": {"href": "javascript:alert(1)"}},
-            {"op": "update", "target_selector": "h1", "style": {"backgroundColor": "url(evil.js)"}},
+            {
+                "op": "add",
+                "block": {"type": "button", "text": "<script>alert(1)</script>"},
+            },
+            {
+                "op": "update",
+                "target_selector": "h1",
+                "attr": {"href": "javascript:alert(1)"},
+            },
+            {
+                "op": "update",
+                "target_selector": "h1",
+                "style": {"backgroundColor": "url(evil.js)"},
+            },
             {"op": "remove", "target_selector": "body"},
             {"op": "exec", "target_selector": "h1"},
             {"op": "add", "block": {"type": "iframe", "text": "x"}},
-            {"op": "update", "target_selector": "h1", "text": "<img src=x onerror=alert(1)>"},
+            {
+                "op": "update",
+                "target_selector": "h1",
+                "text": "<img src=x onerror=alert(1)>",
+            },
         ]
-        valid, rejected = cai_mod.validate_operations(bad_ops, blocks_summary=self.sample_blocks)
+        valid, rejected = cai_mod.validate_operations(
+            bad_ops, blocks_summary=self.sample_blocks
+        )
         self.assertEqual(valid, [])
         self.assertEqual(rejected, len(bad_ops))
 
@@ -242,23 +330,37 @@ class ConstructorChatAndStopTest(unittest.TestCase):
                 _MockOpenAIHandler.calls = 0
                 _MockOpenAIHandler.responses = [
                     "not valid json at all {{{",
-                    json.dumps({
-                        "intent": "edit",
-                        "reply": "Добавил кнопку «Записаться».",
-                        "operations": [{
-                            "op": "add",
-                            "position": "after",
-                            "target_selector": "h1",
-                            "block": {"type": "button", "text": "Записаться", "color": "#ffffff", "bg_color": "#0b67f5"},
-                            "summary": "Добавлена кнопка «Записаться»",
-                        }],
-                    }, ensure_ascii=False),
+                    json.dumps(
+                        {
+                            "intent": "edit",
+                            "reply": "Добавил кнопку «Записаться».",
+                            "operations": [
+                                {
+                                    "op": "add",
+                                    "position": "after",
+                                    "target_selector": "h1",
+                                    "block": {
+                                        "type": "button",
+                                        "text": "Записаться",
+                                        "color": "#ffffff",
+                                        "bg_color": "#0b67f5",
+                                    },
+                                    "summary": "Добавлена кнопка «Записаться»",
+                                }
+                            ],
+                        },
+                        ensure_ascii=False,
+                    ),
                 ]
-                st, r1 = self._req("POST", "/api/constructor/chat", {
-                    "site_id": 1,
-                    "message": "Сделай кнопку Записаться под заголовком",
-                    "blocks_summary": self.sample_blocks,
-                })
+                st, r1 = self._req(
+                    "POST",
+                    "/api/constructor/chat",
+                    {
+                        "site_id": 1,
+                        "message": "Сделай кнопку Записаться под заголовком",
+                        "blocks_summary": self.sample_blocks,
+                    },
+                )
                 self.assertEqual(st, 200)
                 self.assertFalse(r1["used_fallback"])
                 self.assertEqual(r1["intent"], "edit")
@@ -268,17 +370,32 @@ class ConstructorChatAndStopTest(unittest.TestCase):
                 # Опасная операция от модели отклоняется (400)
                 _MockOpenAIHandler.calls = 0
                 _MockOpenAIHandler.responses = [
-                    json.dumps({
-                        "intent": "edit",
-                        "reply": "Готово",
-                        "operations": [{"op": "add", "block": {"type": "button", "text": "<script>alert(1)</script>"}}],
-                    }, ensure_ascii=False),
+                    json.dumps(
+                        {
+                            "intent": "edit",
+                            "reply": "Готово",
+                            "operations": [
+                                {
+                                    "op": "add",
+                                    "block": {
+                                        "type": "button",
+                                        "text": "<script>alert(1)</script>",
+                                    },
+                                }
+                            ],
+                        },
+                        ensure_ascii=False,
+                    ),
                 ]
-                st, r2 = self._req("POST", "/api/constructor/chat", {
-                    "site_id": 1,
-                    "message": "Добавь скрипт",
-                    "blocks_summary": self.sample_blocks,
-                })
+                st, r2 = self._req(
+                    "POST",
+                    "/api/constructor/chat",
+                    {
+                        "site_id": 1,
+                        "message": "Добавь скрипт",
+                        "blocks_summary": self.sample_blocks,
+                    },
+                )
                 self.assertEqual(st, 400)
                 self.assertFalse(r2["ok"])
                 self.assertGreater(r2["rejected_ops"], 0)
@@ -286,13 +403,20 @@ class ConstructorChatAndStopTest(unittest.TestCase):
                 # Если модель вернула intent=generate, сервер вежливо отказывает
                 _MockOpenAIHandler.calls = 0
                 _MockOpenAIHandler.responses = [
-                    json.dumps({"intent": "generate", "reply": "Новый сайт", "blocks": []}, ensure_ascii=False),
+                    json.dumps(
+                        {"intent": "generate", "reply": "Новый сайт", "blocks": []},
+                        ensure_ascii=False,
+                    ),
                 ]
-                st, r3 = self._req("POST", "/api/constructor/chat", {
-                    "site_id": 1,
-                    "message": "Переделай всё с чистого листа",
-                    "blocks_summary": self.sample_blocks,
-                })
+                st, r3 = self._req(
+                    "POST",
+                    "/api/constructor/chat",
+                    {
+                        "site_id": 1,
+                        "message": "Переделай всё с чистого листа",
+                        "blocks_summary": self.sample_blocks,
+                    },
+                )
                 self.assertEqual(st, 200)
                 self.assertEqual(r3["intent"], "question")
                 self.assertEqual(r3["operations"], [])
@@ -306,29 +430,54 @@ class ConstructorChatAndStopTest(unittest.TestCase):
             {"role": "user", "text": "Сделай кнопку Записаться"},
             {"role": "bot", "intent": "edit", "text": "Добавил кнопку «Записаться»."},
         ]
-        st, saved = self._req("PUT", "/api/constructor/draft", {
-            "site_id": 1,
-            "page_file": "index.html",
-            "changes": [{"selector": "h1", "kind": "add", "summary": "Кнопка"}],
-            "chat_history": hist,
-        })
+        st, saved = self._req(
+            "PUT",
+            "/api/constructor/draft",
+            {
+                "site_id": 1,
+                "page_file": "index.html",
+                "changes": [{"selector": "h1", "kind": "add", "summary": "Кнопка"}],
+                "chat_history": hist,
+            },
+        )
         self.assertEqual(st, 200)
         self.assertEqual(len(saved["draft"]["chat_history"]), 2)
 
-        st2, loaded = self._req("GET", "/api/constructor/draft?site_id=1&page=index.html")
+        st2, loaded = self._req(
+            "GET", "/api/constructor/draft?site_id=1&page=index.html"
+        )
         self.assertEqual(st2, 200)
         self.assertEqual(len(loaded["draft"]["chat_history"]), 2)
-        self.assertEqual(loaded["draft"]["chat_history"][0]["text"], "Сделай кнопку Записаться")
+        self.assertEqual(
+            loaded["draft"]["chat_history"][0]["text"], "Сделай кнопку Записаться"
+        )
 
     def test_07_stop_running_agent_cleans_sandbox_and_keeps_site_untouched(self):
         # Создаём задачу и подтверждаем её
-        st, created = self._req("POST", "/api/tasks", {
-            "site_id": 1,
-            "source_message": "Поменяй текст заголовка на Тест остановки",
-        })
+        st, created = self._req(
+            "POST",
+            "/api/tasks",
+            {
+                "site_id": 1,
+                "source_message": "Поменяй текст заголовка на Тест остановки",
+            },
+        )
         self.assertIn(st, (200, 201))
         tid = created["id"]
-        st_put, put_data = self._req("PUT", f"/api/tasks/{tid}", {"title": "Тест остановки", "page": "index.html", "files": ["index.html"], "change": "Поменять заголовок", "expected_result": "Новый заголовок", "acceptance_checks": ["Заголовок обновлён"], "human_confirmed": True, "unresolved_critical_questions": []})
+        st_put, put_data = self._req(
+            "PUT",
+            f"/api/tasks/{tid}",
+            {
+                "title": "Тест остановки",
+                "page": "index.html",
+                "files": ["index.html"],
+                "change": "Поменять заголовок",
+                "expected_result": "Новый заголовок",
+                "acceptance_checks": ["Заголовок обновлён"],
+                "human_confirmed": True,
+                "unresolved_critical_questions": [],
+            },
+        )
         self.assertEqual(st_put, 200, f"PUT failed: {put_data}")
 
         before_files = sb_mod.read_workspace_files(site_slug=sb_mod.PRIMARY_SITE_SLUG)
@@ -342,11 +491,16 @@ class ConstructorChatAndStopTest(unittest.TestCase):
             return {
                 "model_name": "mock-slow",
                 "summary": "Поздний ответ после остановки",
-                "files": {"index.html": before_files["index.html"] + "\n<!-- should not apply -->"},
+                "files": {
+                    "index.html": before_files["index.html"]
+                    + "\n<!-- should not apply -->"
+                },
             }
 
         with mock.patch.object(srv_mod, "run_editor_agent", side_effect=slow_editor):
-            st_run, run_data = self._req("POST", f"/api/tasks/{tid}/run-agent", {"async": True, "mode": "demo"})
+            st_run, run_data = self._req(
+                "POST", f"/api/tasks/{tid}/run-agent", {"async": True, "mode": "demo"}
+            )
             self.assertEqual(st_run, 202)
             self.assertEqual(run_data["status"], "in_progress")
             self.assertTrue(started_ev.wait(timeout=3.0))

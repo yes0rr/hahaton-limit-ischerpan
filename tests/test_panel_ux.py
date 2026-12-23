@@ -7,8 +7,8 @@ import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
-from urllib.request import Request, urlopen
 from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 os.environ.setdefault("VOICE_PRELOAD", "0")
 
@@ -57,19 +57,28 @@ class PanelUxBackendTest(unittest.TestCase):
 
     @classmethod
     def _register_and_login(cls):
-        st, _, sc = cls._req("POST", "/api/register", {
-            "name": "Тест UX",
-            "email": "ux-test@example.com",
-            "password": "Password123!",
-        })
+        st, _, sc = cls._req(
+            "POST",
+            "/api/register",
+            {
+                "name": "Тест UX",
+                "email": "ux-test@example.com",
+                "password": "Password123!",
+            },
+        )
         assert st in (200, 201), f"register failed: {st}"
         return sc.split(";")[0]
 
     def test_01_attach_agent_job_server_restart_reason_and_running_elapsed(self):
-        st, created, _ = self._req("POST", "/api/tasks", {
-            "source_message": "Проверить перезапуск агента",
-            "site_id": 1,
-        }, cookie=self.cookie)
+        st, created, _ = self._req(
+            "POST",
+            "/api/tasks",
+            {
+                "source_message": "Проверить перезапуск агента",
+                "site_id": 1,
+            },
+            cookie=self.cookie,
+        )
         self.assertEqual(st, 201)
         tid = created["id"]
         # Имитируем зависшую в БД задачу in_progress без job в памяти (после перезапуска сервера)
@@ -110,38 +119,59 @@ class PanelUxBackendTest(unittest.TestCase):
 
         def fake_suggestions(cfg, tasks, files):
             calls.append(len(files))
-            return [{"title": "Идея " + str(len(calls)), "evidence": "e1", "request": "Сделай лучше", "files": ["index.html"]}]
+            return [
+                {
+                    "title": "Идея " + str(len(calls)),
+                    "evidence": "e1",
+                    "request": "Сделай лучше",
+                    "files": ["index.html"],
+                }
+            ]
 
-        with mock.patch.object(server, "default_agent_mode", return_value="api"), \
-             mock.patch.object(server, "site_suggestions", side_effect=fake_suggestions):
-            st1, r1, _ = self._req("POST", "/api/sites/1/suggestions", {}, cookie=self.cookie)
+        with (
+            mock.patch.object(server, "default_agent_mode", return_value="api"),
+            mock.patch.object(server, "site_suggestions", side_effect=fake_suggestions),
+        ):
+            st1, r1, _ = self._req(
+                "POST", "/api/sites/1/suggestions", {}, cookie=self.cookie
+            )
             self.assertEqual(st1, 200)
             self.assertFalse(r1["cached"])
             self.assertEqual(len(calls), 1)
 
-            st2, r2, _ = self._req("POST", "/api/sites/1/suggestions", {}, cookie=self.cookie)
+            st2, r2, _ = self._req(
+                "POST", "/api/sites/1/suggestions", {}, cookie=self.cookie
+            )
             self.assertEqual(st2, 200)
             self.assertTrue(r2["cached"])
             self.assertEqual(len(calls), 1)
             self.assertEqual(r2["suggestions"][0]["title"], "Идея 1")
 
-            st3, r3, _ = self._req("POST", "/api/sites/1/suggestions", {"force": True}, cookie=self.cookie)
+            st3, r3, _ = self._req(
+                "POST", "/api/sites/1/suggestions", {"force": True}, cookie=self.cookie
+            )
             self.assertEqual(st3, 200)
             self.assertFalse(r3["cached"])
             self.assertEqual(len(calls), 2)
             self.assertEqual(r3["suggestions"][0]["title"], "Идея 2")
 
     def test_03_constructor_chat_selected_elements_make_button(self):
-        res = handle_constructor_chat({
-            "message": "сделай это кнопкой",
-            "selected": {"selector": "p.lead", "tag": "p", "text": "Записаться сейчас"},
-            "selected_elements": [
-                {"selector": "p.lead", "tag": "p", "text": "Записаться сейчас"},
-            ],
-            "blocks_summary": [
-                {"selector": "p.lead", "tag": "p", "text": "Записаться сейчас"},
-            ],
-        })
+        res = handle_constructor_chat(
+            {
+                "message": "сделай это кнопкой",
+                "selected": {
+                    "selector": "p.lead",
+                    "tag": "p",
+                    "text": "Записаться сейчас",
+                },
+                "selected_elements": [
+                    {"selector": "p.lead", "tag": "p", "text": "Записаться сейчас"},
+                ],
+                "blocks_summary": [
+                    {"selector": "p.lead", "tag": "p", "text": "Записаться сейчас"},
+                ],
+            }
+        )
         self.assertTrue(res["ok"])
         self.assertEqual(res["intent"], "edit")
         self.assertEqual(len(res["operations"]), 1)
@@ -168,17 +198,25 @@ class PanelUxBackendTest(unittest.TestCase):
             self.assertEqual(status, 200)
             demo_id = demo["user"]["id"]
             other = db.create_user("owner-private@example.org", "Owner", "unused")
-            private_site = db.create_site("Private", "private.local", owner_user_id=other["id"])
-            demo_site = db.create_site("Demo repo", "demo-repo.local", owner_user_id=demo_id)
+            private_site = db.create_site(
+                "Private", "private.local", owner_user_id=other["id"]
+            )
+            demo_site = db.create_site(
+                "Demo repo", "demo-repo.local", owner_user_id=demo_id
+            )
             status, state, _ = self._req("GET", "/api/state", cookie=cookie)
             self.assertEqual(status, 200)
             ids = {site["id"] for site in state["sites"]}
             self.assertIn(demo_site["id"], ids)
             self.assertNotIn(private_site["id"], ids)
             self.assertTrue(any(site["slug"] == "open-city" for site in state["sites"]))
-            status, _, _ = self._req("GET", f"/api/tasks?site_id={private_site['id']}", cookie=cookie)
+            status, _, _ = self._req(
+                "GET", f"/api/tasks?site_id={private_site['id']}", cookie=cookie
+            )
             self.assertEqual(status, 404)
-            status, _, _ = self._req("POST", "/api/demo/reset", {"confirm": "СБРОСИТЬ"}, cookie=cookie)
+            status, _, _ = self._req(
+                "POST", "/api/demo/reset", {"confirm": "СБРОСИТЬ"}, cookie=cookie
+            )
             self.assertEqual(status, 403)
             self.assertIsNotNone(db.get_site(private_site["id"]))
 

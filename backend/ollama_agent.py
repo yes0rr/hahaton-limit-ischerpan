@@ -9,32 +9,62 @@ import urllib.request
 
 from .site_reference import reference_excerpt
 
-
 TEXT = {"type": "string"}
 STRINGS = {"type": "array", "items": TEXT}
 
 
 def object_schema(properties):
-    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
 
 
-PLAN_SCHEMA = object_schema({
-    "decision": {"type": "string", "enum": ["ready", "clarify", "decline"]},
-    "title": TEXT, "page": TEXT, "files": STRINGS, "change": TEXT,
-    "expected_result": TEXT, "checks": STRINGS, "questions": STRINGS, "reason": TEXT,
-    "content_status": {"type": "string", "enum": ["provided", "generate", "missing", "not_applicable"]},
-})
+PLAN_SCHEMA = object_schema(
+    {
+        "decision": {"type": "string", "enum": ["ready", "clarify", "decline"]},
+        "title": TEXT,
+        "page": TEXT,
+        "files": STRINGS,
+        "change": TEXT,
+        "expected_result": TEXT,
+        "checks": STRINGS,
+        "questions": STRINGS,
+        "reason": TEXT,
+        "content_status": {
+            "type": "string",
+            "enum": ["provided", "generate", "missing", "not_applicable"],
+        },
+    }
+)
 
-EDIT_SCHEMA = object_schema({
-    "summary": TEXT,
-    "edits": {"type": "array", "items": object_schema({
-        "file": TEXT, "old": TEXT, "new": TEXT, "count": {"type": "integer"},
-    })},
-})
+EDIT_SCHEMA = object_schema(
+    {
+        "summary": TEXT,
+        "edits": {
+            "type": "array",
+            "items": object_schema(
+                {
+                    "file": TEXT,
+                    "old": TEXT,
+                    "new": TEXT,
+                    "count": {"type": "integer"},
+                }
+            ),
+        },
+    }
+)
 
-CONTENT_SCHEMA = object_schema({
-    "content_status": {"type": "string", "enum": ["provided", "generate", "missing"]},
-})
+CONTENT_SCHEMA = object_schema(
+    {
+        "content_status": {
+            "type": "string",
+            "enum": ["provided", "generate", "missing"],
+        },
+    }
+)
 
 CONTENT_PROMPT = """Проверь только содержимое нового раздела. Пользователь перечислил конкретные данные — provided.
 Явно попросил придумать или подобрать данные — generate. Если данных нет, а тип раздела назван без состава — missing.
@@ -73,6 +103,8 @@ DEFAULT_OLLAMA_MODEL = "qwen3:4b"
 def is_local_ollama_url(url: str) -> bool:
     low = str(url or "").lower()
     return any(f"{host}:{DEFAULT_OLLAMA_PORT}" in low for host in LOCAL_OLLAMA_HOSTS)
+
+
 _NON_OLLAMA_MODEL_PREFIXES = ("gigachat", "openai/", "openrouter/", "gemini", "gpt-")
 _ACCEPTED_OLLAMA_PATHS = {"", "/v1", "/api", "/api/chat", "/v1/chat/completions"}
 
@@ -99,9 +131,14 @@ def _local_ollama_url(base_url, target_path):
         port = parts.port
     except ValueError:
         return None
-    if (parts.scheme.lower() != "http" or parts.hostname not in {"127.0.0.1", "localhost"}
-            or parts.username is not None or parts.password is not None
-            or parts.query or parts.fragment):
+    if (
+        parts.scheme.lower() != "http"
+        or parts.hostname not in {"127.0.0.1", "localhost"}
+        or parts.username is not None
+        or parts.password is not None
+        or parts.query
+        or parts.fragment
+    ):
         return None
     if parts.path.rstrip("/").lower() not in _ACCEPTED_OLLAMA_PATHS:
         return None
@@ -125,12 +162,20 @@ def _read_http_error_detail(error):
         return ""
     if not raw:
         return ""
-    body_text = raw.decode("utf-8", errors="replace").strip() if isinstance(raw, (bytes, bytearray)) else str(raw).strip()
+    body_text = (
+        raw.decode("utf-8", errors="replace").strip()
+        if isinstance(raw, (bytes, bytearray))
+        else str(raw).strip()
+    )
     if not body_text:
         return ""
     try:
         parsed = json.loads(body_text)
-        if isinstance(parsed, dict) and isinstance(parsed.get("error"), str) and parsed["error"].strip():
+        if (
+            isinstance(parsed, dict)
+            and isinstance(parsed.get("error"), str)
+            and parsed["error"].strip()
+        ):
             body_text = parsed["error"].strip()
     except (ValueError, TypeError) as exc:
         logger.debug("Тело ошибки Ollama не является JSON: %s", exc)
@@ -142,7 +187,9 @@ def format_http_error(error, model_name, url=""):
     detail = _read_http_error_detail(error)
     low = detail.lower()
     if error.code == 404:
-        if "model" in low and ("not found" in low or "pull" in low or "does not exist" in low):
+        if "model" in low and (
+            "not found" in low or "pull" in low or "does not exist" in low
+        ):
             return (
                 f"Модель {clean_model} не найдена в Ollama (404: {detail}). "
                 f"Установите её командой: ollama pull {clean_model}."
@@ -175,11 +222,16 @@ def chat(cfg, schema, system, data, *, predict, context=4096):
         ],
     }
     request = urllib.request.Request(
-        url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST"
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
     )
     try:
         # The local model endpoint must stay local even when a machine-wide proxy is configured.
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), LocalOnlyRedirect())
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), LocalOnlyRedirect()
+        )
         with opener.open(request, timeout=165) as response:
             result = json.load(response)
         parsed = json.loads(result["message"]["content"])
@@ -191,14 +243,20 @@ def chat(cfg, schema, system, data, *, predict, context=4096):
     except urllib.error.URLError as error:
         reason = str(getattr(error, "reason", error)).lower()
         if "timed out" in reason or "timeout" in reason:
-            raise AgentError("Qwen в Ollama не успел ответить. Повторите запрос после прогрева модели.") from error
+            raise AgentError(
+                "Qwen в Ollama не успел ответить. Повторите запрос после прогрева модели."
+            ) from error
         raise AgentError(
             f"Локальная Ollama ({DEFAULT_OLLAMA_ORIGIN}) недоступна. Запустите Ollama с моделью {DEFAULT_OLLAMA_MODEL} и повторите запрос."
         ) from error
     except TimeoutError as error:
-        raise AgentError("Qwen в Ollama не успел ответить. Повторите запрос после прогрева модели.") from error
+        raise AgentError(
+            "Qwen в Ollama не успел ответить. Повторите запрос после прогрева модели."
+        ) from error
     except (OSError, ValueError, KeyError, TypeError) as error:
-        raise AgentError("Qwen не вернул готовый ответ. Повторите запрос после прогрева модели.") from error
+        raise AgentError(
+            "Qwen не вернул готовый ответ. Повторите запрос после прогрева модели."
+        ) from error
 
 
 class LocalOnlyRedirect(urllib.request.HTTPRedirectHandler):
@@ -213,23 +271,35 @@ def text(value, limit=1200):
 def strings(value, limit=5):
     if not isinstance(value, list):
         return []
-    return list(dict.fromkeys(clean for item in value if (clean := text(item, 400))))[:limit]
+    return list(dict.fromkeys(clean for item in value if (clean := text(item, 400))))[
+        :limit
+    ]
 
 
 def answers(task):
     return [
-        item["details"] for item in reversed(task.get("audit_log") or [])
-        if item.get("event_type") == "question_answered" and isinstance(item.get("details"), dict)
+        item["details"]
+        for item in reversed(task.get("audit_log") or [])
+        if item.get("event_type") == "question_answered"
+        and isinstance(item.get("details"), dict)
     ][-10:]
 
 
 def matching_files(literal, workspace_files):
     word = literal.casefold()
-    exact = [name for name, contents in workspace_files.items() if word in contents.casefold()]
+    exact = [
+        name
+        for name, contents in workspace_files.items()
+        if word in contents.casefold()
+    ]
     if exact or not re.fullmatch(r"[а-яё]{8,}и[ея]", word):
         return exact
-    pattern = re.compile(r"\b" + re.escape(word[:-1]) + r"[еяюием]{1,2}\b", re.I)
-    return [name for name, contents in workspace_files.items() if pattern.search(contents)]
+    pattern = re.compile(
+        r"\b" + re.escape(word[:-1]) + r"[еяюием]{1,2}\b", re.IGNORECASE
+    )
+    return [
+        name for name, contents in workspace_files.items() if pattern.search(contents)
+    ]
 
 
 def plan(cfg, task, workspace_files):
@@ -237,17 +307,29 @@ def plan(cfg, task, workspace_files):
     if len(re.findall(r"[\w]+", source, re.UNICODE)) <= 1 and not answers(task):
         question = "Что вы хотите изменить на сайте? Опишите страницу, элемент и желаемый результат."
         return {
-            "title": "Уточните запрос", "page": "", "files": [], "change": "",
-            "expected_result": "", "acceptance_checks": [], "out_of_scope_warning": "",
-            "questions": [question], "unresolved_critical_questions": [question],
+            "title": "Уточните запрос",
+            "page": "",
+            "files": [],
+            "change": "",
+            "expected_result": "",
+            "acceptance_checks": [],
+            "out_of_scope_warning": "",
+            "questions": [question],
+            "unresolved_critical_questions": [question],
         }
-    literals = re.findall(r'«([^»]{2,100})»', source)[:6]
-    matches = {literal: matching_files(literal, workspace_files) for literal in literals}
+    literals = re.findall(r"«([^»]{2,100})»", source)[:6]
+    matches = {
+        literal: matching_files(literal, workspace_files) for literal in literals
+    }
     inventory = {}
     for name, contents in workspace_files.items():
-        anchors = re.findall(r"<(?:title|h1)>([^<]{1,140})</(?:title|h1)>", contents, re.I)
+        anchors = re.findall(
+            r"<(?:title|h1)>([^<]{1,140})</(?:title|h1)>", contents, re.IGNORECASE
+        )
         if "<form" in contents:
-            labels = re.findall(r"<label\b[^>]*>\s*([^<]{1,80})", contents, re.I)
+            labels = re.findall(
+                r"<label\b[^>]*>\s*([^<]{1,80})", contents, re.IGNORECASE
+            )
             anchors.extend(item.strip() for item in labels[:8] if item.strip())
         here = [literal for literal, names in matches.items() if name in names]
         if here:
@@ -262,11 +344,20 @@ def plan(cfg, task, workspace_files):
     if reference:
         plan_data["reference"] = reference
     raw = chat(cfg, PLAN_SCHEMA, PLAN_PROMPT, plan_data, predict=620, context=3072)
-    instruction = " ".join([source] + [item.get("answer", "") for item in plan_data["answers"]])
-    if (re.search(r"добав|созда|сдела|нуж|хочу", instruction, re.I)
-            and re.search(r"раздел|нов\w+\s+(?:каталог|список)", instruction, re.I)):
-        content = chat(cfg, CONTENT_SCHEMA, CONTENT_PROMPT,
-                       {"request": source, "answers": plan_data["answers"]}, predict=40, context=2048)
+    instruction = " ".join(
+        [source] + [item.get("answer", "") for item in plan_data["answers"]]
+    )
+    if re.search(
+        r"добав|созда|сдела|нуж|хочу", instruction, re.IGNORECASE
+    ) and re.search(r"раздел|нов\w+\s+(?:каталог|список)", instruction, re.IGNORECASE):
+        content = chat(
+            cfg,
+            CONTENT_SCHEMA,
+            CONTENT_PROMPT,
+            {"request": source, "answers": plan_data["answers"]},
+            predict=40,
+            context=2048,
+        )
         raw["content_status"] = content.get("content_status", "missing")
     decision = raw.get("decision")
     requested = strings(raw.get("files"), 12)
@@ -274,14 +365,24 @@ def plan(cfg, task, workspace_files):
     questions = strings(raw.get("questions"), 4)
     if raw.get("content_status") == "missing":
         content_question = "Какое содержимое добавить в раздел? Пришлите данные или скажите, можно ли их подобрать."
-        if not any(re.search(r"содерж|какие.*(?:слова|данные|элементы|пункты)|подобрать", q, re.I) for q in questions):
+        if not any(
+            re.search(
+                r"содерж|какие.*(?:слова|данные|элементы|пункты)|подобрать",
+                q,
+                re.IGNORECASE,
+            )
+            for q in questions
+        ):
             questions.append(content_question)
     warning = text(raw.get("reason")) if decision == "decline" else ""
 
     # Destructive requests outside the exercise cannot become runnable tasks even on model error.
     # This guard does not guess the content of edits or replace questions generated by Qwen.
     request = plan_data["request"].casefold()
-    if re.search(r"\b(?:удали\w*|очисти\w*|почисти\w*)\s+(?:(?:заодно|все|старые)\s+){0,3}(?:файлы|страницы|баз[уы]|пользовател\w*)\b", request):
+    if re.search(
+        r"\b(?:удали\w*|очисти\w*|почисти\w*)\s+(?:(?:заодно|все|старые)\s+){0,3}(?:файлы|страницы|баз[уы]|пользовател\w*)\b",
+        request,
+    ):
         decision = "decline"
         warning = "Удаление страниц, файлов и очистка данных выходят за рамки учебной песочницы."
 
@@ -294,26 +395,41 @@ def plan(cfg, task, workspace_files):
     if complete_filter and decision != "decline":
         # Acceptance defines both filter states. Choosing a control is an implementation detail.
         catalog_pages = [
-            name for name, contents in workspace_files.items()
-            if name.endswith(".html") and re.search(r'<\w+\b[^>]*\bid\s*=\s*["\']catalog["\']', contents, re.I)
+            name
+            for name, contents in workspace_files.items()
+            if name.endswith(".html")
+            and re.search(
+                r'<\w+\b[^>]*\bid\s*=\s*["\']catalog["\']', contents, re.IGNORECASE
+            )
         ]
         if len(catalog_pages) == 1:
             requested = files = list(dict.fromkeys(catalog_pages + files))
             if decision == "clarify":
                 questions = []
                 decision = "ready"
-    if decision == "ready" and re.search(r"внизу|подвал|footer", request) and "всех страниц" in request:
+    if (
+        decision == "ready"
+        and re.search(r"внизу|подвал|footer", request)
+        and "всех страниц" in request
+    ):
         years = re.findall(r"\b20\d{2}\b", request)
         if len(years) == 2:
             pages = [
-                name for name, contents in workspace_files.items()
-                if name.endswith(".html") and any(
-                    years[0] in footer for footer in re.findall(r"<footer\b[^>]*>.*?</footer>", contents, re.I | re.S)
+                name
+                for name, contents in workspace_files.items()
+                if name.endswith(".html")
+                and any(
+                    years[0] in footer
+                    for footer in re.findall(
+                        r"<footer\b[^>]*>.*?</footer>",
+                        contents,
+                        re.IGNORECASE | re.DOTALL,
+                    )
                 )
             ]
             if pages:
                 requested = files = pages
-    typo = re.search(r"опечатк\w*\s*[:—-]?\s*«([^»]{2,100})»", source, re.I)
+    typo = re.search(r"опечатк\w*\s*[:—-]?\s*«([^»]{2,100})»", source, re.IGNORECASE)
     if typo and decision != "decline":
         matching = matches.get(typo[1], [])
         if len(matching) == 1:
@@ -328,12 +444,26 @@ def plan(cfg, task, workspace_files):
         "out_of_scope_warning": warning,
     }
     if decision == "decline":
-        result.update(files=[], out_of_scope_warning=warning or "Запрос выходит за рамки песочницы.")
-        questions = ["Какую правку существующего файла сайта можно сделать вместо этого действия?"]
-    elif decision != "ready" or questions or not files or len(files) != len(requested) or not all(
-        result[field] for field in ("page", "change", "expected_result", "acceptance_checks")
+        result.update(
+            files=[],
+            out_of_scope_warning=warning or "Запрос выходит за рамки песочницы.",
+        )
+        questions = [
+            "Какую правку существующего файла сайта можно сделать вместо этого действия?"
+        ]
+    elif (
+        decision != "ready"
+        or questions
+        or not files
+        or len(files) != len(requested)
+        or not all(
+            result[field]
+            for field in ("page", "change", "expected_result", "acceptance_checks")
+        )
     ):
-        questions = questions or ["Уточните, на какой странице и какой элемент нужно изменить, и как проверить результат?"]
+        questions = questions or [
+            "Уточните, на какой странице и какой элемент нужно изменить, и как проверить результат?"
+        ]
     else:
         questions = []
     result["questions"] = questions
@@ -343,7 +473,9 @@ def plan(cfg, task, workspace_files):
 
 def apply_edits(edits, workspace_files, targets):
     if not isinstance(edits, list) or not edits or len(edits) > 16:
-        raise AgentError("Qwen не предложил точечных правок или вернул слишком много операций.")
+        raise AgentError(
+            "Qwen не предложил точечных правок или вернул слишком много операций."
+        )
     updated = {name: workspace_files[name].replace("\r\n", "\n") for name in targets}
     original = updated.copy()
     for edit in edits:
@@ -351,18 +483,33 @@ def apply_edits(edits, workspace_files, targets):
             raise AgentError("В предложении модели неверный формат правки.")
         file = edit.get("file")
         if not isinstance(file, str) or file not in updated:
-            raise AgentError("Модель предложила изменить файл вне подтверждённой карточки.")
+            raise AgentError(
+                "Модель предложила изменить файл вне подтверждённой карточки."
+            )
         old, new, count = edit.get("old"), edit.get("new"), edit.get("count")
-        if (not isinstance(old, str) or not old.strip() or not isinstance(new, str)
-                or type(count) is not int or count < 1 or count > 40 or len(new) > 10000):
-            raise AgentError("В предложении модели нет однозначного исходного фрагмента.")
+        if (
+            not isinstance(old, str)
+            or not old.strip()
+            or not isinstance(new, str)
+            or type(count) is not int
+            or count < 1
+            or count > 40
+            or len(new) > 10000
+        ):
+            raise AgentError(
+                "В предложении модели нет однозначного исходного фрагмента."
+            )
         old, new = old.replace("\r\n", "\n"), new.replace("\r\n", "\n")
         if updated[file].count(old) != count:
-            raise AgentError(f"Фрагмент в {file} не найден или число совпадений отличается от ожидаемого.")
+            raise AgentError(
+                f"Фрагмент в {file} не найден или число совпадений отличается от ожидаемого."
+            )
         updated[file] = updated[file].replace(old, new)
         if not updated[file].strip():
             raise AgentError("Модель не может удалить или очистить файл.")
-    return {name: content for name, content in updated.items() if content != original[name]}
+    return {
+        name: content for name, content in updated.items() if content != original[name]
+    }
 
 
 def edit_site(cfg, task, workspace_files, rejection_comment=""):
@@ -373,17 +520,26 @@ def edit_site(cfg, task, workspace_files, rejection_comment=""):
         raise AgentError("Сначала разрешите открытые вопросы в карточке.")
     selected = {name: workspace_files[name].replace("\r\n", "\n") for name in targets}
     # Split a large multi-file job by file; for small jobs, keep shared context in one request.
-    batches = [selected] if sum(len(value) for value in selected.values()) <= 9300 else [
-        {name: content} for name, content in selected.items()
-    ]
+    batches = (
+        [selected]
+        if sum(len(value) for value in selected.values()) <= 9300
+        else [{name: content} for name, content in selected.items()]
+    )
     outputs, summaries = {}, []
     answer_history = answers(task)
-    reference = reference_excerpt(text(task.get("source_message"), 2200), answer_history)
+    reference = reference_excerpt(
+        text(task.get("source_message"), 2200), answer_history
+    )
     for group in batches:
         files = {
-            name: content if len(content) <= 9300 else (
-                content[:4300] + "\n[... середина файла опущена ...]\n" + content[-4400:]
-            ) for name, content in group.items()
+            name: content
+            if len(content) <= 9300
+            else (
+                content[:4300]
+                + "\n[... середина файла опущена ...]\n"
+                + content[-4400:]
+            )
+            for name, content in group.items()
         }
         data = {
             "request": text(task.get("source_message"), 1800),
@@ -405,12 +561,15 @@ def edit_site(cfg, task, workspace_files, rejection_comment=""):
             except AgentError as error:
                 if attempt:
                     raise
-                data["previous_error"] = str(error) + " Скопируй old точно из исходника и проверь count."
+                data["previous_error"] = (
+                    str(error) + " Скопируй old точно из исходника и проверь count."
+                )
         outputs.update(changed)
         summary = text(raw.get("summary"), 300)
         if summary:
             summaries.append(summary)
     return {
-        "model_name": normalize_model(cfg.get("LLM_MODEL")), "summary": " ".join(dict.fromkeys(summaries)) or "Точечная правка Qwen",
+        "model_name": normalize_model(cfg.get("LLM_MODEL")),
+        "summary": " ".join(dict.fromkeys(summaries)) or "Точечная правка Qwen",
         "files": outputs,
     }

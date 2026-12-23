@@ -5,12 +5,21 @@ from urllib.parse import unquote, urlsplit
 
 from .ollama_agent import STRINGS, TEXT, chat, endpoint, object_schema, strings, text
 
-
-SCHEMA = object_schema({
-    "suggestions": {"type": "array", "items": object_schema({
-        "evidence_id": TEXT, "title": TEXT, "request": TEXT, "files": STRINGS,
-    })},
-})
+SCHEMA = object_schema(
+    {
+        "suggestions": {
+            "type": "array",
+            "items": object_schema(
+                {
+                    "evidence_id": TEXT,
+                    "title": TEXT,
+                    "request": TEXT,
+                    "files": STRINGS,
+                }
+            ),
+        },
+    }
+)
 
 
 class PageSignals(HTMLParser):
@@ -51,18 +60,28 @@ def collect_signals(tasks, files):
                 continue
             target = unquote(link.path.removeprefix("./"))
             if "/" not in target and target not in files:
-                findings.append(f"Локальная ссылка ведёт на отсутствующую страницу: {text(target, 100)}.")
+                findings.append(
+                    f"Локальная ссылка ведёт на отсутствующую страницу: {text(target, 100)}."
+                )
         for finding in list(dict.fromkeys(findings))[:4]:
             signals.append({"description": name + ": " + finding, "files": [name]})
     for task in tasks:
-        if not task.get("in_chat") or task.get("status") not in {"accepted", "rejected", "rolled_back"}:
+        if not task.get("in_chat") or task.get("status") not in {
+            "accepted",
+            "rejected",
+            "rolled_back",
+        }:
             continue
         title = text(task.get("title") or task.get("source_message"), 130)
         if title:
-            signals.append({
-                "description": f"Недавняя задача ({task['status']}): {title}.",
-                "files": [file for file in strings(task.get("files")) if file in files],
-            })
+            signals.append(
+                {
+                    "description": f"Недавняя задача ({task['status']}): {title}.",
+                    "files": [
+                        file for file in strings(task.get("files")) if file in files
+                    ],
+                }
+            )
     return {str(index): signal for index, signal in enumerate(signals[:14], start=1)}
 
 
@@ -88,8 +107,12 @@ def site_suggestions(cfg, tasks, files):
         title = text(item.get("title"), 120)
         if not (evidence and title and request):
             continue
-        result.append({
-            "title": title, "request": request, "evidence": evidence["description"],
-            "files": [file for file in strings(item.get("files")) if file in files],
-        })
+        result.append(
+            {
+                "title": title,
+                "request": request,
+                "evidence": evidence["description"],
+                "files": [file for file in strings(item.get("files")) if file in files],
+            }
+        )
     return result

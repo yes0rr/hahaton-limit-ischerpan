@@ -1,8 +1,9 @@
 import json
 import os
 import sqlite3
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any
 from urllib.parse import unquote, urlparse
 
 from .sandbox import DATA_DIR, PRIMARY_SITE_SLUG, get_site_allowed_files, sanitize_slug
@@ -10,6 +11,7 @@ from .sandbox import DATA_DIR, PRIMARY_SITE_SLUG, get_site_allowed_files, saniti
 ROOT_DIR = DATA_DIR.parent
 DB_PATH = DATA_DIR / "app.db"
 MESSAGES_PATH = DATA_DIR / "messages.json"
+
 
 def load_preset_messages() -> list[dict[str, Any]]:
     if MESSAGES_PATH.exists():
@@ -36,7 +38,7 @@ def now_str() -> str:
 
 
 def utc_now_str(offset_seconds: int = 0) -> str:
-    dt = datetime.now(timezone.utc) + timedelta(seconds=offset_seconds)
+    dt = datetime.now(UTC) + timedelta(seconds=offset_seconds)
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -82,7 +84,7 @@ class _PgRow(dict):
         return super().__getitem__(key)
 
 
-def _open_pg_raw(url: str) -> Tuple[Any, str]:
+def _open_pg_raw(url: str) -> tuple[Any, str]:
     try:
         import psycopg  # type: ignore
 
@@ -95,7 +97,7 @@ def _open_pg_raw(url: str) -> Tuple[Any, str]:
         import pg8000.dbapi  # type: ignore
 
         parsed = urlparse(url)
-        kwargs: Dict[str, Any] = {
+        kwargs: dict[str, Any] = {
             "user": unquote(parsed.username or ""),
             "password": unquote(parsed.password or ""),
             "host": parsed.hostname or "127.0.0.1",
@@ -107,7 +109,7 @@ def _open_pg_raw(url: str) -> Tuple[Any, str]:
     except ImportError as exc:
         raise RuntimeError(
             "Для PostgreSQL нужен драйвер psycopg или pg8000. "
-            "Установите: pip install \"psycopg[binary]\" (или pip install pg8000)."
+            'Установите: pip install "psycopg[binary]" (или pip install pg8000).'
         ) from exc
 
 
@@ -117,7 +119,7 @@ class _DBCursor:
         self._backend = backend
 
     @property
-    def lastrowid(self) -> Optional[int]:
+    def lastrowid(self) -> int | None:
         return getattr(self._cur, "lastrowid", None)
 
     @property
@@ -135,7 +137,7 @@ class _DBCursor:
     def fetchone(self) -> Any:
         return self._wrap_row(self._cur.fetchone())
 
-    def fetchall(self) -> List[Any]:
+    def fetchall(self) -> list[Any]:
         rows = self._cur.fetchall()
         if self._backend == "sqlite":
             return rows
@@ -549,39 +551,76 @@ def init_db() -> None:
             if conn.backend == "postgresql":
                 for stmt in _PG_SCHEMA_STATEMENTS:
                     conn.execute(stmt)
-                conn.execute("ALTER TABLE archived_sites ADD COLUMN IF NOT EXISTS archived_by INTEGER REFERENCES users(id) ON DELETE SET NULL")
-                conn.execute("ALTER TABLE archived_sites ADD COLUMN IF NOT EXISTS archived_at TEXT NOT NULL DEFAULT ''")
-                conn.execute("ALTER TABLE constructor_drafts ADD COLUMN IF NOT EXISTS chat_history_json TEXT NOT NULL DEFAULT '[]'")
+                conn.execute(
+                    "ALTER TABLE archived_sites ADD COLUMN IF NOT EXISTS archived_by INTEGER REFERENCES users(id) ON DELETE SET NULL"
+                )
+                conn.execute(
+                    "ALTER TABLE archived_sites ADD COLUMN IF NOT EXISTS archived_at TEXT NOT NULL DEFAULT ''"
+                )
+                conn.execute(
+                    "ALTER TABLE constructor_drafts ADD COLUMN IF NOT EXISTS chat_history_json TEXT NOT NULL DEFAULT '[]'"
+                )
             else:
                 conn.executescript(_SQLITE_SCHEMA_SCRIPT)
                 # Мягкая миграция, если БД была создана ранее без site_id / in_chat
-                cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+                cols = {
+                    r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()
+                }
                 if "site_id" not in cols:
-                    conn.execute("ALTER TABLE tasks ADD COLUMN site_id INTEGER DEFAULT 1")
-                arch_cols = {r[1] for r in conn.execute("PRAGMA table_info(archived_sites)").fetchall()}
+                    conn.execute(
+                        "ALTER TABLE tasks ADD COLUMN site_id INTEGER DEFAULT 1"
+                    )
+                arch_cols = {
+                    r[1]
+                    for r in conn.execute(
+                        "PRAGMA table_info(archived_sites)"
+                    ).fetchall()
+                }
                 if "archived_by" not in arch_cols:
-                    conn.execute("ALTER TABLE archived_sites ADD COLUMN archived_by INTEGER")
+                    conn.execute(
+                        "ALTER TABLE archived_sites ADD COLUMN archived_by INTEGER"
+                    )
                 if "archived_at" not in arch_cols:
-                    conn.execute("ALTER TABLE archived_sites ADD COLUMN archived_at TEXT NOT NULL DEFAULT ''")
-                draft_cols = {r[1] for r in conn.execute("PRAGMA table_info(constructor_drafts)").fetchall()}
+                    conn.execute(
+                        "ALTER TABLE archived_sites ADD COLUMN archived_at TEXT NOT NULL DEFAULT ''"
+                    )
+                draft_cols = {
+                    r[1]
+                    for r in conn.execute(
+                        "PRAGMA table_info(constructor_drafts)"
+                    ).fetchall()
+                }
                 if "chat_history_json" not in draft_cols:
-                    conn.execute("ALTER TABLE constructor_drafts ADD COLUMN chat_history_json TEXT NOT NULL DEFAULT '[]'")
+                    conn.execute(
+                        "ALTER TABLE constructor_drafts ADD COLUMN chat_history_json TEXT NOT NULL DEFAULT '[]'"
+                    )
                 if "in_chat" not in cols:
-                    conn.execute("ALTER TABLE tasks ADD COLUMN in_chat INTEGER DEFAULT 0")
+                    conn.execute(
+                        "ALTER TABLE tasks ADD COLUMN in_chat INTEGER DEFAULT 0"
+                    )
                     conn.execute(
                         """
                         UPDATE tasks SET in_chat = 1
                         WHERE title != '' OR status != 'draft' OR source_message_id NOT LIKE 'T%'
                         """
                     )
-                audit_cols = {r[1] for r in conn.execute("PRAGMA table_info(audit_log)").fetchall()}
+                audit_cols = {
+                    r[1]
+                    for r in conn.execute("PRAGMA table_info(audit_log)").fetchall()
+                }
                 if "user_id" not in audit_cols:
                     conn.execute("ALTER TABLE audit_log ADD COLUMN user_id INTEGER")
-                user_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+                user_cols = {
+                    r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()
+                }
                 if "avatar_data" not in user_cols:
-                    conn.execute("ALTER TABLE users ADD COLUMN avatar_data TEXT NOT NULL DEFAULT ''")
+                    conn.execute(
+                        "ALTER TABLE users ADD COLUMN avatar_data TEXT NOT NULL DEFAULT ''"
+                    )
                 if "settings_json" not in user_cols:
-                    conn.execute("ALTER TABLE users ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'")
+                    conn.execute(
+                        "ALTER TABLE users ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'"
+                    )
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS site_owners (
                     site_id INTEGER PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,
@@ -601,7 +640,9 @@ def _backfill_stage1_tables(conn: _DBConn) -> None:
     ).fetchall()
     for tr in task_rows:
         tid = int(tr["id"])
-        has_q = conn.execute("SELECT 1 FROM task_questions WHERE task_id = ? LIMIT 1", (tid,)).fetchone()
+        has_q = conn.execute(
+            "SELECT 1 FROM task_questions WHERE task_id = ? LIMIT 1", (tid,)
+        ).fetchone()
         if has_q:
             continue
         try:
@@ -632,7 +673,9 @@ def _backfill_stage1_tables(conn: _DBConn) -> None:
     ).fetchall()
     for ar in att_rows:
         aid = int(ar["id"])
-        has_f = conn.execute("SELECT 1 FROM attempt_files WHERE attempt_id = ? LIMIT 1", (aid,)).fetchone()
+        has_f = conn.execute(
+            "SELECT 1 FROM attempt_files WHERE attempt_id = ? LIMIT 1", (aid,)
+        ).fetchone()
         if has_f:
             continue
         try:
@@ -651,6 +694,7 @@ def _backfill_stage1_tables(conn: _DBConn) -> None:
                 (aid, str(path), str(content or ""), applied_at),
             )
 
+
 def seed_preset_messages() -> None:
     init_db()
     conn = get_conn()
@@ -658,7 +702,9 @@ def seed_preset_messages() -> None:
         with conn:
             ts = now_str()
             # 1. Основной учебный сайт
-            site_row = conn.execute("SELECT id FROM sites WHERE slug = ?", (PRIMARY_SITE_SLUG,)).fetchone()
+            site_row = conn.execute(
+                "SELECT id FROM sites WHERE slug = ?", (PRIMARY_SITE_SLUG,)
+            ).fetchone()
             if not site_row:
                 primary_id = conn.insert_returning_id(
                     """
@@ -677,7 +723,9 @@ def seed_preset_messages() -> None:
                 primary_id = site_row["id"]
 
             # 2. Учебные сообщения T1-T8
-            count = conn.execute("SELECT COUNT(*) AS cnt FROM tasks WHERE site_id = ?", (primary_id,)).fetchone()[0]
+            count = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM tasks WHERE site_id = ?", (primary_id,)
+            ).fetchone()[0]
             if count == 0:
                 messages = load_preset_messages() or DEFAULT_PRESET_MESSAGES
                 for m in messages:
@@ -707,7 +755,9 @@ def seed_preset_messages() -> None:
                         (
                             task_id,
                             f"Получено учебное сообщение {m.get('id', '')}: «{m.get('message', '')}»",
-                            json.dumps({"clarity": m.get("clarity", "")}, ensure_ascii=False),
+                            json.dumps(
+                                {"clarity": m.get("clarity", "")}, ensure_ascii=False
+                            ),
                             ts,
                         ),
                     )
@@ -715,18 +765,22 @@ def seed_preset_messages() -> None:
         conn.close()
 
 
-def reset_demo_study_site() -> Dict[str, Any]:
+def reset_demo_study_site() -> dict[str, Any]:
     """Сбрасывает только учебный сайт (open-city) к исходным пресетам, не трогая других пользователей и сайты."""
     init_db()
     conn = get_conn()
-    deleted_task_ids: List[int] = []
+    deleted_task_ids: list[int] = []
     backend = conn.backend
     try:
         with conn:
-            site_row = conn.execute("SELECT id FROM sites WHERE slug = ?", (PRIMARY_SITE_SLUG,)).fetchone()
+            site_row = conn.execute(
+                "SELECT id FROM sites WHERE slug = ?", (PRIMARY_SITE_SLUG,)
+            ).fetchone()
             if site_row:
                 site_id = int(site_row["id"])
-                task_rows = conn.execute("SELECT id FROM tasks WHERE site_id = ?", (site_id,)).fetchall()
+                task_rows = conn.execute(
+                    "SELECT id FROM tasks WHERE site_id = ?", (site_id,)
+                ).fetchall()
                 deleted_task_ids = [int(r["id"]) for r in task_rows]
                 conn.execute(
                     "DELETE FROM attempt_files WHERE attempt_id IN ("
@@ -746,7 +800,9 @@ def reset_demo_study_site() -> Dict[str, Any]:
                     (site_id,),
                 )
                 conn.execute("DELETE FROM tasks WHERE site_id = ?", (site_id,))
-                conn.execute("DELETE FROM constructor_drafts WHERE site_id = ?", (site_id,))
+                conn.execute(
+                    "DELETE FROM constructor_drafts WHERE site_id = ?", (site_id,)
+                )
                 conn.execute("DELETE FROM site_audit_log WHERE site_id = ?", (site_id,))
                 conn.execute("DELETE FROM archived_sites WHERE site_id = ?", (site_id,))
                 conn.execute(
@@ -770,7 +826,9 @@ def reset_demo_study_site() -> Dict[str, Any]:
     conn = get_conn()
     try:
         with conn:
-            site_row = conn.execute("SELECT id FROM sites WHERE slug = ?", (PRIMARY_SITE_SLUG,)).fetchone()
+            site_row = conn.execute(
+                "SELECT id FROM sites WHERE slug = ?", (PRIMARY_SITE_SLUG,)
+            ).fetchone()
             primary_id = int(site_row["id"]) if site_row else 1
             conn.execute(
                 """
@@ -780,7 +838,9 @@ def reset_demo_study_site() -> Dict[str, Any]:
                 (
                     primary_id,
                     "Учебный сайт «Центр „Открытый город“» сброшен к исходному состоянию.",
-                    json.dumps({"deleted_tasks": len(deleted_task_ids)}, ensure_ascii=False),
+                    json.dumps(
+                        {"deleted_tasks": len(deleted_task_ids)}, ensure_ascii=False
+                    ),
                     now_str(),
                 ),
             )
@@ -800,7 +860,9 @@ def reset_db() -> None:
     try:
         with conn:
             if conn.backend == "postgresql":
-                conn.execute("TRUNCATE TABLE attempt_files, task_questions, archived_sites, constructor_drafts, site_audit_log, audit_log, attempts, tasks, sites RESTART IDENTITY CASCADE")
+                conn.execute(
+                    "TRUNCATE TABLE attempt_files, task_questions, archived_sites, constructor_drafts, site_audit_log, audit_log, attempts, tasks, sites RESTART IDENTITY CASCADE"
+                )
             else:
                 conn.execute("DELETE FROM attempt_files")
                 conn.execute("DELETE FROM task_questions")
@@ -832,7 +894,7 @@ def list_archived_site_ids() -> set:
         conn.close()
 
 
-def archive_site(site_id: int, user_id: Optional[int] = None) -> None:
+def archive_site(site_id: int, user_id: int | None = None) -> None:
     conn = get_conn()
     try:
         with conn:
@@ -848,15 +910,19 @@ def archive_site(site_id: int, user_id: Optional[int] = None) -> None:
         conn.close()
 
 
-def list_sites() -> List[Dict[str, Any]]:
+def list_sites() -> list[dict[str, Any]]:
     conn = get_conn()
     try:
-        rows = conn.execute("SELECT * FROM sites ORDER BY is_primary DESC, id ASC").fetchall()
+        rows = conn.execute(
+            "SELECT * FROM sites ORDER BY is_primary DESC, id ASC"
+        ).fetchall()
         sites = []
         for r in rows:
             sid = r["id"]
             slug = r["slug"]
-            t_rows = conn.execute("SELECT status, in_chat FROM tasks WHERE site_id = ?", (sid,)).fetchall()
+            t_rows = conn.execute(
+                "SELECT status, in_chat FROM tasks WHERE site_id = ?", (sid,)
+            ).fetchall()
             accepted = sum(1 for t in t_rows if t["status"] == "accepted")
             active_in_chat = sum(1 for t in t_rows if t["in_chat"])
             pending_review = sum(1 for t in t_rows if t["status"] == "review")
@@ -881,7 +947,7 @@ def list_sites() -> List[Dict[str, Any]]:
         conn.close()
 
 
-def get_site(site_id: int) -> Optional[Dict[str, Any]]:
+def get_site(site_id: int) -> dict[str, Any] | None:
     conn = get_conn()
     try:
         r = conn.execute("SELECT * FROM sites WHERE id = ?", (site_id,)).fetchone()
@@ -901,7 +967,9 @@ def get_site(site_id: int) -> Optional[Dict[str, Any]]:
         conn.close()
 
 
-def create_site(name: str, domain: str = "", description: str = "", owner_user_id: Optional[int] = None) -> Dict[str, Any]:
+def create_site(
+    name: str, domain: str = "", description: str = "", owner_user_id: int | None = None
+) -> dict[str, Any]:
     conn = get_conn()
     try:
         base_slug = sanitize_slug(domain.split(".")[0] if domain else name)
@@ -918,10 +986,19 @@ def create_site(name: str, domain: str = "", description: str = "", owner_user_i
                 INSERT INTO sites (slug, name, domain, description, is_primary, created_at)
                 VALUES (?, ?, ?, ?, 0, ?)
                 """,
-                (slug, name.strip(), dom, description.strip() or "Подключённый клиентский сайт", ts),
+                (
+                    slug,
+                    name.strip(),
+                    dom,
+                    description.strip() or "Подключённый клиентский сайт",
+                    ts,
+                ),
             )
             if owner_user_id is not None:
-                conn.execute("INSERT INTO site_owners (site_id, user_id) VALUES (?, ?)", (site_id, owner_user_id))
+                conn.execute(
+                    "INSERT INTO site_owners (site_id, user_id) VALUES (?, ?)",
+                    (site_id, owner_user_id),
+                )
         return get_site(site_id)
     finally:
         conn.close()
@@ -932,8 +1009,8 @@ def add_audit(
     event_type: str,
     actor: str,
     message: str,
-    details: Optional[dict] = None,
-    user_id: Optional[int] = None,
+    details: dict | None = None,
+    user_id: int | None = None,
 ) -> None:
     conn = get_conn()
     try:
@@ -962,9 +1039,9 @@ def add_site_audit(
     event_type: str,
     actor: str,
     message: str,
-    details: Optional[dict] = None,
-    user_id: Optional[int] = None,
-    task_id: Optional[int] = None,
+    details: dict | None = None,
+    user_id: int | None = None,
+    task_id: int | None = None,
 ) -> None:
     conn = get_conn()
     try:
@@ -989,7 +1066,7 @@ def add_site_audit(
         conn.close()
 
 
-def list_site_audit(site_id: int, limit: int = 150) -> List[Dict[str, Any]]:
+def list_site_audit(site_id: int, limit: int = 150) -> list[dict[str, Any]]:
     conn = get_conn()
     try:
         sid = int(site_id or 1)
@@ -1016,7 +1093,7 @@ def list_site_audit(site_id: int, limit: int = 150) -> List[Dict[str, Any]]:
             """,
             (sid, limit),
         ).fetchall()
-        items: List[Dict[str, Any]] = []
+        items: list[dict[str, Any]] = []
         for r in list(task_rows) + list(site_rows):
             try:
                 det = json.loads(r["details_json"] or "{}")
@@ -1032,16 +1109,21 @@ def list_site_audit(site_id: int, limit: int = 150) -> List[Dict[str, Any]]:
                     "message": r["message"],
                     "details": det,
                     "created_at": r["created_at"],
-                    "task_title": r["task_title"] or r["task_code"] or (f"Задача #{r['task_id']}" if r["task_id"] else "Конструктор"),
+                    "task_title": r["task_title"]
+                    or r["task_code"]
+                    or (f"Задача #{r['task_id']}" if r["task_id"] else "Конструктор"),
                 }
             )
-        items.sort(key=lambda x: (str(x.get("created_at") or ""), int(x.get("id") or 0)), reverse=True)
+        items.sort(
+            key=lambda x: (str(x.get("created_at") or ""), int(x.get("id") or 0)),
+            reverse=True,
+        )
         return items[:limit]
     finally:
         conn.close()
 
 
-def _row_to_task(row: Any, site_slug: str = PRIMARY_SITE_SLUG) -> Dict[str, Any]:
+def _row_to_task(row: Any, site_slug: str = PRIMARY_SITE_SLUG) -> dict[str, Any]:
     return {
         "id": row["id"],
         "site_id": row["site_id"] or 1,
@@ -1058,7 +1140,9 @@ def _row_to_task(row: Any, site_slug: str = PRIMARY_SITE_SLUG) -> Dict[str, Any]
         "expected_result": row["expected_result"],
         "acceptance_checks": json.loads(row["acceptance_checks_json"] or "[]"),
         "questions": json.loads(row["questions_json"] or "[]"),
-        "unresolved_critical_questions": json.loads(row["unresolved_critical_questions_json"] or "[]"),
+        "unresolved_critical_questions": json.loads(
+            row["unresolved_critical_questions_json"] or "[]"
+        ),
         "status": row["status"],
         "human_confirmed": bool(row["human_confirmed"]),
         "out_of_scope_warning": row["out_of_scope_warning"],
@@ -1068,7 +1152,7 @@ def _row_to_task(row: Any, site_slug: str = PRIMARY_SITE_SLUG) -> Dict[str, Any]
     }
 
 
-def _row_to_attempt(row: Any, site_slug: str = PRIMARY_SITE_SLUG) -> Dict[str, Any]:
+def _row_to_attempt(row: Any, site_slug: str = PRIMARY_SITE_SLUG) -> dict[str, Any]:
     return {
         "id": row["id"],
         "task_id": row["task_id"],
@@ -1090,12 +1174,19 @@ def _row_to_attempt(row: Any, site_slug: str = PRIMARY_SITE_SLUG) -> Dict[str, A
     }
 
 
-def list_tasks(site_id: Optional[int] = None, include_details: bool = False) -> List[Dict[str, Any]]:
+def list_tasks(
+    site_id: int | None = None, include_details: bool = False
+) -> list[dict[str, Any]]:
     conn = get_conn()
     try:
-        slug_map = {r["id"]: r["slug"] for r in conn.execute("SELECT id, slug FROM sites").fetchall()}
+        slug_map = {
+            r["id"]: r["slug"]
+            for r in conn.execute("SELECT id, slug FROM sites").fetchall()
+        }
         if site_id is not None:
-            rows = conn.execute("SELECT * FROM tasks WHERE site_id = ? ORDER BY id ASC", (site_id,)).fetchall()
+            rows = conn.execute(
+                "SELECT * FROM tasks WHERE site_id = ? ORDER BY id ASC", (site_id,)
+            ).fetchall()
         else:
             rows = conn.execute("SELECT * FROM tasks ORDER BY id ASC").fetchall()
         tasks = []
@@ -1104,12 +1195,14 @@ def list_tasks(site_id: Optional[int] = None, include_details: bool = False) -> 
             t = _row_to_task(r, slug)
             if include_details:
                 att_rows = conn.execute(
-                    "SELECT * FROM attempts WHERE task_id = ? ORDER BY number ASC", (t["id"],)
+                    "SELECT * FROM attempts WHERE task_id = ? ORDER BY number ASC",
+                    (t["id"],),
                 ).fetchall()
                 t["attempts"] = [_row_to_attempt(a, slug) for a in att_rows]
                 t["attempts_count"] = len(att_rows)
                 log_rows = conn.execute(
-                    "SELECT * FROM audit_log WHERE task_id = ? ORDER BY id DESC", (t["id"],)
+                    "SELECT * FROM audit_log WHERE task_id = ? ORDER BY id DESC",
+                    (t["id"],),
                 ).fetchall()
                 t["audit_log"] = [
                     {
@@ -1133,13 +1226,15 @@ def list_tasks(site_id: Optional[int] = None, include_details: bool = False) -> 
         conn.close()
 
 
-def get_task_detail(task_id: int) -> Optional[Dict[str, Any]]:
+def get_task_detail(task_id: int) -> dict[str, Any] | None:
     conn = get_conn()
     try:
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         if not row:
             return None
-        srow = conn.execute("SELECT slug FROM sites WHERE id = ?", (row["site_id"] or 1,)).fetchone()
+        srow = conn.execute(
+            "SELECT slug FROM sites WHERE id = ?", (row["site_id"] or 1,)
+        ).fetchone()
         slug = srow["slug"] if srow else PRIMARY_SITE_SLUG
         task = _row_to_task(row, slug)
         att_rows = conn.execute(
@@ -1165,7 +1260,7 @@ def get_task_detail(task_id: int) -> Optional[Dict[str, Any]]:
         conn.close()
 
 
-def get_attempt(task_id: int, attempt_num: int) -> Optional[Dict[str, Any]]:
+def get_attempt(task_id: int, attempt_num: int) -> dict[str, Any] | None:
     conn = get_conn()
     try:
         row = conn.execute(
@@ -1179,7 +1274,7 @@ def get_attempt(task_id: int, attempt_num: int) -> Optional[Dict[str, Any]]:
         conn.close()
 
 
-def get_attempt_proposed_files(task_id: int, attempt_num: int) -> Optional[Dict[str, str]]:
+def get_attempt_proposed_files(task_id: int, attempt_num: int) -> dict[str, str] | None:
     conn = get_conn()
     try:
         row = conn.execute(
@@ -1199,7 +1294,7 @@ def get_attempt_proposed_files(task_id: int, attempt_num: int) -> Optional[Dict[
         conn.close()
 
 
-def list_task_questions(task_id: int) -> List[Dict[str, Any]]:
+def list_task_questions(task_id: int) -> list[dict[str, Any]]:
     conn = get_conn()
     try:
         rows = conn.execute(
@@ -1225,13 +1320,17 @@ def list_task_questions(task_id: int) -> List[Dict[str, Any]]:
         conn.close()
 
 
-def _sync_task_questions_conn(conn: _DBConn, task_id: int, questions: List[str], unresolved: List[str]) -> None:
+def _sync_task_questions_conn(
+    conn: _DBConn, task_id: int, questions: list[str], unresolved: list[str]
+) -> None:
     existing = conn.execute(
         "SELECT question, answer, answered_by, created_at, answered_at FROM task_questions WHERE task_id = ?",
         (task_id,),
     ).fetchall()
     prev_map = {r["question"]: r for r in existing}
-    unres_set = {str(x).strip() for x in (unresolved or []) if isinstance(x, str) and x.strip()}
+    unres_set = {
+        str(x).strip() for x in (unresolved or []) if isinstance(x, str) and x.strip()
+    }
     ordered = []
     for q in list(questions or []) + list(unresolved or []):
         if isinstance(q, str) and q.strip() and q.strip() not in ordered:
@@ -1262,7 +1361,9 @@ def _sync_task_questions_conn(conn: _DBConn, task_id: int, questions: List[str],
         )
 
 
-def record_task_question_answers(task_id: int, answers: List[Dict[str, Any]], user_id: Optional[int] = None) -> None:
+def record_task_question_answers(
+    task_id: int, answers: list[dict[str, Any]], user_id: int | None = None
+) -> None:
     if not answers:
         return
     ts = now_str()
@@ -1299,7 +1400,7 @@ def record_task_question_answers(task_id: int, answers: List[Dict[str, Any]], us
         conn.close()
 
 
-def list_attempt_files(attempt_id: int) -> List[Dict[str, Any]]:
+def list_attempt_files(attempt_id: int) -> list[dict[str, Any]]:
     conn = get_conn()
     try:
         rows = conn.execute(
@@ -1323,7 +1424,9 @@ def list_attempt_files(attempt_id: int) -> List[Dict[str, Any]]:
         conn.close()
 
 
-def mark_attempt_files_applied(task_id: int, attempt_num: int, before_snapshot: Optional[Dict[str, str]] = None) -> None:
+def mark_attempt_files_applied(
+    task_id: int, attempt_num: int, before_snapshot: dict[str, str] | None = None
+) -> None:
     ts = now_str()
     conn = get_conn()
     try:
@@ -1335,7 +1438,10 @@ def mark_attempt_files_applied(task_id: int, attempt_num: int, before_snapshot: 
             if not row:
                 return
             att_id = row["id"]
-            conn.execute("UPDATE attempt_files SET applied_at = ? WHERE attempt_id = ?", (ts, att_id))
+            conn.execute(
+                "UPDATE attempt_files SET applied_at = ? WHERE attempt_id = ?",
+                (ts, att_id),
+            )
             if isinstance(before_snapshot, dict):
                 for path, before_txt in before_snapshot.items():
                     conn.execute(
@@ -1364,7 +1470,7 @@ def mark_task_attempt_files_rolled_back(task_id: int) -> None:
         conn.close()
 
 
-def get_task_rollback_data(task_id: int) -> tuple[str, Dict[str, str]]:
+def get_task_rollback_data(task_id: int) -> tuple[str, dict[str, str]]:
     conn = get_conn()
     try:
         row = conn.execute(
@@ -1373,7 +1479,9 @@ def get_task_rollback_data(task_id: int) -> tuple[str, Dict[str, str]]:
         ).fetchone()
         if not row:
             return "", {}
-        return row["accepted_commit_hash"] or "", json.loads(row["before_snapshot_json"] or "{}")
+        return row["accepted_commit_hash"] or "", json.loads(
+            row["before_snapshot_json"] or "{}"
+        )
     finally:
         conn.close()
 
@@ -1382,13 +1490,15 @@ def create_custom_task(
     message: str,
     site_id: int = 1,
     actor: str = "Заказчик",
-    user_id: Optional[int] = None,
+    user_id: int | None = None,
 ) -> int:
     ts = now_str()
     conn = get_conn()
     try:
         with conn:
-            count = conn.execute("SELECT COUNT(*) AS cnt FROM tasks WHERE site_id = ?", (site_id,)).fetchone()[0]
+            count = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM tasks WHERE site_id = ?", (site_id,)
+            ).fetchone()[0]
             msg_id = f"C{count + 1}"
             task_id = conn.insert_returning_id(
                 """
@@ -1403,14 +1513,20 @@ def create_custom_task(
                 INSERT INTO audit_log (task_id, user_id, event_type, actor, message, details_json, created_at)
                 VALUES (?, ?, 'message_received', ?, ?, '{}', ?)
                 """,
-                (task_id, user_id, actor, f"Новое сообщение {msg_id}: «{message.strip()}»", ts),
+                (
+                    task_id,
+                    user_id,
+                    actor,
+                    f"Новое сообщение {msg_id}: «{message.strip()}»",
+                    ts,
+                ),
             )
             return task_id
     finally:
         conn.close()
 
 
-def update_task_fields(task_id: int, payload: Dict[str, Any]) -> None:
+def update_task_fields(task_id: int, payload: dict[str, Any]) -> None:
     allowed_map = {
         "in_chat": "in_chat",
         "title": "title",
@@ -1470,20 +1586,21 @@ def insert_attempt(
     mode: str,
     model_name: str,
     summary: str,
-    changed_files: List[str],
-    out_of_scope_files: List[str],
-    proposed_files: Dict[str, str],
+    changed_files: list[str],
+    out_of_scope_files: list[str],
+    proposed_files: dict[str, str],
     diff_text: str,
-    diff_files: List[dict],
-    auto_checks: List[dict],
-    reviewer_notes: List[dict],
-    base_files: Optional[Dict[str, str]] = None,
+    diff_files: list[dict],
+    auto_checks: list[dict],
+    reviewer_notes: list[dict],
+    base_files: dict[str, str] | None = None,
 ) -> int:
     conn = get_conn()
     try:
         with conn:
             last_num = conn.execute(
-                "SELECT COALESCE(MAX(number), 0) AS max_num FROM attempts WHERE task_id = ?", (task_id,)
+                "SELECT COALESCE(MAX(number), 0) AS max_num FROM attempts WHERE task_id = ?",
+                (task_id,),
             ).fetchone()[0]
             num = last_num + 1
             att_id = conn.insert_returning_id(
@@ -1525,7 +1642,9 @@ def insert_attempt(
         conn.close()
 
 
-def update_attempt_decision(task_id: int, attempt_num: int, decision: str, comment: str = "") -> None:
+def update_attempt_decision(
+    task_id: int, attempt_num: int, decision: str, comment: str = ""
+) -> None:
     conn = get_conn()
     try:
         with conn:
@@ -1541,15 +1660,19 @@ def update_attempt_decision(task_id: int, attempt_num: int, decision: str, comme
         conn.close()
 
 
-def compute_stats(site_id: Optional[int] = None) -> Dict[str, Any]:
+def compute_stats(site_id: int | None = None) -> dict[str, Any]:
     conn = get_conn()
     try:
         if site_id is not None:
-            tasks = conn.execute("SELECT * FROM tasks WHERE site_id = ?", (site_id,)).fetchall()
+            tasks = conn.execute(
+                "SELECT * FROM tasks WHERE site_id = ?", (site_id,)
+            ).fetchall()
             t_ids = [t["id"] for t in tasks]
             if t_ids:
                 qmarks = ",".join("?" for _ in t_ids)
-                attempts = conn.execute(f"SELECT * FROM attempts WHERE task_id IN ({qmarks})", t_ids).fetchall()
+                attempts = conn.execute(
+                    f"SELECT * FROM attempts WHERE task_id IN ({qmarks})", t_ids
+                ).fetchall()
             else:
                 attempts = []
         else:
@@ -1569,7 +1692,7 @@ def compute_stats(site_id: Optional[int] = None) -> Dict[str, Any]:
         or t["status"] == "declined"
     ]
 
-    att_by_task: Dict[int, List[Any]] = {}
+    att_by_task: dict[int, list[Any]] = {}
     for a in attempts:
         att_by_task.setdefault(a["task_id"], []).append(a)
 
@@ -1588,7 +1711,11 @@ def compute_stats(site_id: Optional[int] = None) -> Dict[str, Any]:
         if a["decision"] == "rejected" and a["comment"] and a["comment"].strip()
     ]
 
-    avg_attempts = round(sum(attempts_for_done) / len(attempts_for_done), 2) if attempts_for_done else 0.0
+    avg_attempts = (
+        round(sum(attempts_for_done) / len(attempts_for_done), 2)
+        if attempts_for_done
+        else 0.0
+    )
     return {
         "total_tasks": total_tasks,
         "accepted_count": len(accepted_tasks),
@@ -1602,7 +1729,7 @@ def compute_stats(site_id: Optional[int] = None) -> Dict[str, Any]:
     }
 
 
-def _parse_user_settings(raw: Any) -> Dict[str, Any]:
+def _parse_user_settings(raw: Any) -> dict[str, Any]:
     if isinstance(raw, dict):
         return raw
     try:
@@ -1612,13 +1739,15 @@ def _parse_user_settings(raw: Any) -> Dict[str, Any]:
         return {}
 
 
-def create_user(email: str, name: str, password_hash: str) -> Optional[Dict[str, Any]]:
+def create_user(email: str, name: str, password_hash: str) -> dict[str, Any] | None:
     norm_email = email.strip().lower()
     clean_name = name.strip()
     ts = utc_now_str()
     conn = get_conn()
     try:
-        existing = conn.execute("SELECT id FROM users WHERE email = ?", (norm_email,)).fetchone()
+        existing = conn.execute(
+            "SELECT id FROM users WHERE email = ?", (norm_email,)
+        ).fetchone()
         if existing:
             return None
         with conn:
@@ -1646,7 +1775,7 @@ def create_user(email: str, name: str, password_hash: str) -> Optional[Dict[str,
         conn.close()
 
 
-def get_user_by_email(email: str) -> Optional[Dict[str, Any]]:
+def get_user_by_email(email: str) -> dict[str, Any] | None:
     norm_email = email.strip().lower()
     conn = get_conn()
     try:
@@ -1669,7 +1798,7 @@ def get_user_by_email(email: str) -> Optional[Dict[str, Any]]:
         conn.close()
 
 
-def get_user_by_id(user_id: int) -> Optional[Dict[str, Any]]:
+def get_user_by_id(user_id: int) -> dict[str, Any] | None:
     conn = get_conn()
     try:
         row = conn.execute(
@@ -1693,13 +1822,13 @@ def get_user_by_id(user_id: int) -> Optional[Dict[str, Any]]:
 
 def update_user_profile(
     user_id: int,
-    name: Optional[str] = None,
-    password_hash: Optional[str] = None,
-    avatar_data: Optional[str] = None,
-    settings: Optional[Dict[str, Any]] = None,
-) -> Optional[Dict[str, Any]]:
+    name: str | None = None,
+    password_hash: str | None = None,
+    avatar_data: str | None = None,
+    settings: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
     sets = []
-    vals: List[Any] = []
+    vals: list[Any] = []
     if name is not None:
         sets.append("name = ?")
         vals.append(name.strip())
@@ -1723,7 +1852,9 @@ def update_user_profile(
     return get_user_by_id(user_id)
 
 
-def create_session(user_id: int, token_hash: str, ttl_seconds: int = 7 * 24 * 60 * 60) -> Dict[str, Any]:
+def create_session(
+    user_id: int, token_hash: str, ttl_seconds: int = 7 * 24 * 60 * 60
+) -> dict[str, Any]:
     now_ts = utc_now_str()
     exp_ts = utc_now_str(offset_seconds=ttl_seconds)
     conn = get_conn()
@@ -1748,7 +1879,7 @@ def create_session(user_id: int, token_hash: str, ttl_seconds: int = 7 * 24 * 60
         conn.close()
 
 
-def get_session_user(token_hash: str) -> Optional[Dict[str, Any]]:
+def get_session_user(token_hash: str) -> dict[str, Any] | None:
     if not token_hash:
         return None
     now_ts = utc_now_str()
@@ -1826,7 +1957,9 @@ def cleanup_expired_sessions() -> int:
         conn.close()
 
 
-def get_constructor_draft(site_id: int, user_id: int, page_file: str = "index.html") -> Optional[Dict[str, Any]]:
+def get_constructor_draft(
+    site_id: int, user_id: int, page_file: str = "index.html"
+) -> dict[str, Any] | None:
     conn = get_conn()
     try:
         row = conn.execute(
@@ -1868,10 +2001,10 @@ def save_constructor_draft(
     site_id: int,
     user_id: int,
     page_file: str,
-    changes: List[Dict[str, Any]],
-    generated_page: Optional[Dict[str, Any]] = None,
-    chat_history: Optional[List[Dict[str, Any]]] = None,
-) -> Dict[str, Any]:
+    changes: list[dict[str, Any]],
+    generated_page: dict[str, Any] | None = None,
+    chat_history: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     ts = now_str()
     ch_list = changes if isinstance(changes, list) else []
     gp_val = generated_page if isinstance(generated_page, dict) else None
@@ -1891,7 +2024,9 @@ def save_constructor_draft(
                         hist_list = json.loads(existing["chat_history_json"] or "[]")
                     except Exception:
                         hist_list = []
-                hist_json = json.dumps(hist_list if isinstance(hist_list, list) else [], ensure_ascii=False)
+                hist_json = json.dumps(
+                    hist_list if isinstance(hist_list, list) else [], ensure_ascii=False
+                )
                 conn.execute(
                     """
                     UPDATE constructor_drafts
@@ -1923,7 +2058,9 @@ def save_constructor_draft(
         conn.close()
 
 
-def delete_constructor_draft(site_id: int, user_id: int, page_file: str = "index.html") -> None:
+def delete_constructor_draft(
+    site_id: int, user_id: int, page_file: str = "index.html"
+) -> None:
     conn = get_conn()
     try:
         with conn:

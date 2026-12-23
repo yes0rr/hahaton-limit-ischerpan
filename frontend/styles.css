@@ -3766,13 +3766,6 @@ body.mobile-drawer-open {
   .shell.shell-mobile-ready .composer-bar input {
     font-size: 16px;
   }
-  .shell.shell-mobile-ready .page-main {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-y: auto !important;
-    overflow-x: hidden !important;
-    padding: 14px 14px 20px !important;
-  }
   .shell.shell-mobile-ready .profile-avatar-col {
     border-right: 0;
     padding-right: 0;

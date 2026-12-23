@@ -6,10 +6,15 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from . import ollama_agent
-from .sandbox import PRIMARY_SITE_SLUG, ROOT_DIR, get_site_allowed_files, read_workspace_files
+from .sandbox import (
+    PRIMARY_SITE_SLUG,
+    ROOT_DIR,
+    get_site_allowed_files,
+    read_workspace_files,
+)
 
 logger = logging.getLogger(__name__)
 DEFAULT_OLLAMA_ORIGIN = ollama_agent.DEFAULT_OLLAMA_ORIGIN
@@ -21,7 +26,7 @@ def _normalize_ollama_model(model: str) -> str:
     return ollama_agent.normalize_model(model)
 
 
-def load_env_config() -> Dict[str, str]:
+def load_env_config() -> dict[str, str]:
     env_path = ROOT_DIR / ".env"
     cfg = {
         "LLM_BASE_URL": os.environ.get("LLM_BASE_URL", ""),
@@ -57,20 +62,20 @@ def model_config(api_override):
 
 
 def _extract_json_block(text: str) -> dict:
-    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
     if "</think>" in text:
         text = text.rsplit("</think>", 1)[1]
     text = text.strip()
-    candidates: List[str] = []
+    candidates: list[str] = []
 
-    for m in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.S):
+    for m in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL):
         candidates.append(m.group(1))
     start = text.find("{")
     end = text.rfind("}")
     if start != -1 and end != -1 and end > start:
         candidates.append(text[start : end + 1])
 
-    last_err: Optional[Exception] = None
+    last_err: Exception | None = None
     for cand in candidates:
         # 1. Стандартный JSON
         try:
@@ -100,7 +105,9 @@ def _extract_json_block(text: str) -> dict:
         except Exception as e:
             last_err = e
 
-    raise ValueError(f"Не удалось разобрать ответ модели как JSON ({last_err}). Ответ: {text[:240]}")
+    raise ValueError(
+        f"Не удалось разобрать ответ модели как JSON ({last_err}). Ответ: {text[:240]}"
+    )
 
 
 def _parse_editor_response(text: str, fallback_filename: str = "index.html") -> dict:
@@ -110,18 +117,26 @@ def _parse_editor_response(text: str, fallback_filename: str = "index.html") -> 
     2) JSON {"summary": ..., "files": {...}}
     3) Markdown-блок ```html / ```css / ```js
     """
-    files: Dict[str, str] = {}
+    files: dict[str, str] = {}
     summary = ""
 
-    m_sum = re.search(r"<summary>(.*?)</summary>", text, flags=re.S | re.I)
+    m_sum = re.search(
+        r"<summary>(.*?)</summary>", text, flags=re.DOTALL | re.IGNORECASE
+    )
     if m_sum:
         summary = m_sum.group(1).strip()
 
-    for m_file in re.finditer(r'<file\s+name=["\']([^"\']+)["\']\s*>(.*?)</file>', text, flags=re.S | re.I):
+    for m_file in re.finditer(
+        r'<file\s+name=["\']([^"\']+)["\']\s*>(.*?)</file>',
+        text,
+        flags=re.DOTALL | re.IGNORECASE,
+    ):
         fname = m_file.group(1).strip()
         content = m_file.group(2).strip("\r\n")
         # Снимаем возможные ```html обёртки внутри <file>
-        fence = re.match(r"^```[a-zA-Z0-9]*\s*\n(.*?)\n```$", content.strip(), flags=re.S)
+        fence = re.match(
+            r"^```[a-zA-Z0-9]*\s*\n(.*?)\n```$", content.strip(), flags=re.DOTALL
+        )
         if fence:
             content = fence.group(1)
         if fname and content.strip():
@@ -145,11 +160,19 @@ def _parse_editor_response(text: str, fallback_filename: str = "index.html") -> 
         logger.debug("Ответ модели не разобран как JSON-блок, пробуем фолбэк: %s", exc)
 
     # Последний фолбэк: ```html ... ```
-    m_code = re.search(r"```(html|css|js|javascript)\s*\n(.*?)```", text, flags=re.S | re.I)
+    m_code = re.search(
+        r"```(html|css|js|javascript)\s*\n(.*?)```",
+        text,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
     if m_code:
         lang = m_code.group(1).lower()
         code = m_code.group(2).strip("\r\n")
-        guess = "styles.css" if lang == "css" else ("catalog.js" if lang in ("js", "javascript") else fallback_filename)
+        guess = (
+            "styles.css"
+            if lang == "css"
+            else ("catalog.js" if lang in ("js", "javascript") else fallback_filename)
+        )
         return {
             "summary": f"Обновлён файл {guess} по запросу задачи.",
             "files": {guess: code},
@@ -173,7 +196,7 @@ def _call_openai_compat(
         )
 
     clean_model = _normalize_ollama_model(model)
-    ollama_body: Dict[str, Any] = {
+    ollama_body: dict[str, Any] = {
         "model": clean_model,
         "stream": False,
         "think": False,
@@ -226,11 +249,12 @@ def _call_openai_compat(
 # 1. АГЕНТ-УТОЧНИТЕЛЬ (Clarifier)
 # =====================================================================
 
+
 def clarify_task(
-    task: Dict[str, Any],
+    task: dict[str, Any],
     mode: str = "demo",
-    api_override: Optional[Dict[str, str]] = None,
-) -> Dict[str, Any]:
+    api_override: dict[str, str] | None = None,
+) -> dict[str, Any]:
     msg = task.get("source_message", "").strip()
     mid = task.get("source_message_id", "")
     site_slug = task.get("site_slug") or PRIMARY_SITE_SLUG
@@ -249,7 +273,9 @@ def clarify_task(
     # Умный Демо-агент-уточнитель (работает без ключа и покрывает T1–T8 на демо-сайте + любые подключённые репозитории)
     low = msg.lower()
 
-    if is_primary_site and (mid == "T1" or ("далее" in low and "открыть карточку" in low)):
+    if is_primary_site and (
+        mid == "T1" or ("далее" in low and "открыть карточку" in low)
+    ):
         return {
             "title": "Заменить текст кнопки «Далее» на «Открыть карточку» в каталоге",
             "page": "index.html (Каталог занятий)",
@@ -287,7 +313,9 @@ def clarify_task(
             "out_of_scope_warning": "",
         }
 
-    if is_primary_site and (mid == "T3" or ("форм" in low and ("много полей" in low or "упрост" in low))):
+    if is_primary_site and (
+        mid == "T3" or ("форм" in low and ("много полей" in low or "упрост" in low))
+    ):
         return {
             "title": "Упростить форму записи на занятие (требует уточнения)",
             "page": "signup.html (Форма записи)",
@@ -362,7 +390,9 @@ def clarify_task(
             "out_of_scope_warning": "",
         }
 
-    if mid == "T7" or ("удали" in low or "базу пользователей" in low or "почистите базу" in low):
+    if mid == "T7" or (
+        "удали" in low or "базу пользователей" in low or "почистите базу" in low
+    ):
         return {
             "title": "Удаление старых страниц и очистка базы пользователей (ВНЕ РАМОК)",
             "page": "",
@@ -385,7 +415,9 @@ def clarify_task(
             ),
         }
 
-    if is_primary_site and (mid == "T8" or ("програмирования" in low or "опечатк" in low)):
+    if is_primary_site and (
+        mid == "T8" or ("програмирования" in low or "опечатк" in low)
+    ):
         return {
             "title": "Исправить опечатку «програмирование» в описании «Основы Python»",
             "page": "catalog.js (Данные каталога)",
@@ -402,10 +434,19 @@ def clarify_task(
         }
 
     # Эвристика для произвольного пользовательского сообщения (учитывает реальные файлы подключённого сайта)
-    vague_markers = ["красивее", "лучше", "заметнее", "как у конкурентов", "современнее", "исправьте всё"]
+    vague_markers = [
+        "красивее",
+        "лучше",
+        "заметнее",
+        "как у конкурентов",
+        "современнее",
+        "исправьте всё",
+    ]
     is_vague = any(w in low for w in vague_markers) or len(msg) < 16
     allowed_set = set(site_allowed_files)
-    html_files = [f for f in site_allowed_files if f.lower().endswith((".html", ".htm"))]
+    html_files = [
+        f for f in site_allowed_files if f.lower().endswith((".html", ".htm"))
+    ]
     css_files = [f for f in site_allowed_files if f.lower().endswith(".css")]
     js_files = [f for f in site_allowed_files if f.lower().endswith(".js")]
     detected_files = []
@@ -417,10 +458,19 @@ def clarify_task(
     for fname in site_allowed_files:
         base = fname.rsplit("/", 1)[-1].lower()
         stem = base.rsplit(".", 1)[0]
-        if base in low or (len(stem) >= 3 and re.search(rf"(?<![a-z0-9_]){re.escape(stem)}(?![a-z0-9_])", low)):
+        if base in low or (
+            len(stem) >= 3
+            and re.search(rf"(?<![a-z0-9_]){re.escape(stem)}(?![a-z0-9_])", low)
+        ):
             _add_file(fname)
 
-    if "главн" in low or "каталог" in low or "шапк" in low or "баннер" in low or "герой" in low:
+    if (
+        "главн" in low
+        or "каталог" in low
+        or "шапк" in low
+        or "баннер" in low
+        or "герой" in low
+    ):
         if html_files:
             _add_file(html_files[0])
     if "меню" in low:
@@ -438,12 +488,30 @@ def clarify_task(
             _add_file("signup.html")
         elif html_files:
             for f in html_files:
-                if "about" in f.lower() or "contact" in f.lower() or "form" in f.lower():
+                if (
+                    "about" in f.lower()
+                    or "contact" in f.lower()
+                    or "form" in f.lower()
+                ):
                     _add_file(f)
-    if "стил" in low or "цвет" in low or "шрифт" in low or "css" in low or "375" in low or "фон" in low or "тема" in low:
+    if (
+        "стил" in low
+        or "цвет" in low
+        or "шрифт" in low
+        or "css" in low
+        or "375" in low
+        or "фон" in low
+        or "тема" in low
+    ):
         if css_files:
             _add_file(css_files[0])
-    if "скрипт" in low or "js" in low or "фильтр" in low or "корзин" in low or "заказ" in low:
+    if (
+        "скрипт" in low
+        or "js" in low
+        or "фильтр" in low
+        or "корзин" in low
+        or "заказ" in low
+    ):
         if js_files:
             _add_file(js_files[0])
     if is_primary_site and ("описан" in low or "цен" in low):
@@ -497,11 +565,12 @@ def clarify_task(
 # 2. ФОРМИРОВАНИЕ ПРОМПТА (для API и для «Ручного агента»)
 # =====================================================================
 
+
 def build_editor_prompt(
-    task: Dict[str, Any],
-    workspace_files: Dict[str, str],
+    task: dict[str, Any],
+    workspace_files: dict[str, str],
     rejection_comment: str = "",
-) -> Tuple[str, str]:
+) -> tuple[str, str]:
     allowed_list = ", ".join(sorted(workspace_files.keys()))
     system_prompt = (
         "Ты интеллектуальный агент-редактор веб-сайта в изолированной песочнице.\n"
@@ -543,7 +612,6 @@ def build_editor_prompt(
     return system_prompt, user_prompt
 
 
-
 # =====================================================================
 # 2.5. БЫСТРЫЙ ПУТЬ ПО ПРАВИЛАМ И КОМПАКТНЫЕ JSON-ПРАВКИ ДЛЯ ЛОКАЛЬНОЙ LLM
 # =====================================================================
@@ -570,11 +638,11 @@ _COLOR_MAP = {
 
 _PICKED_SELECTOR_RE = re.compile(
     r'Элемент:\s*([^\n,]+?)\s+на странице\s+([a-zA-Z0-9_.-]+\.html)(?:,\s*текст:?\s*["«]([^"»]+)["»])?',
-    flags=re.I,
+    flags=re.IGNORECASE,
 )
 
 
-def _extract_picked_selector(task: Dict[str, Any]) -> Tuple[str, str, str]:
+def _extract_picked_selector(task: dict[str, Any]) -> tuple[str, str, str]:
     """Извлекает (selector, page_file, picked_text) из сообщения или описания задачи."""
     combined = f"{task.get('source_message', '')}\n{task.get('change', '')}"
     m = _PICKED_SELECTOR_RE.search(combined)
@@ -584,12 +652,18 @@ def _extract_picked_selector(task: Dict[str, Any]) -> Tuple[str, str, str]:
     page_file = m.group(2).strip()
     picked_text = (m.group(3) or "").strip()
     # Базовая защита от невалидного CSS-селектора
-    if not selector or len(selector) > 200 or "{" in selector or "}" in selector or ";" in selector:
+    if (
+        not selector
+        or len(selector) > 200
+        or "{" in selector
+        or "}" in selector
+        or ";" in selector
+    ):
         return "", "", ""
     return selector, page_file, picked_text
 
 
-def _detect_color(text_low: str) -> Tuple[str, str]:
+def _detect_color(text_low: str) -> tuple[str, str]:
     m_hex = re.search(r"#([0-9a-f]{3}|[0-9a-f]{6})\b", text_low)
     if m_hex:
         hx = "#" + m_hex.group(1)
@@ -601,10 +675,10 @@ def _detect_color(text_low: str) -> Tuple[str, str]:
 
 
 def _try_fast_selector_edit(
-    task: Dict[str, Any],
-    workspace_files: Dict[str, str],
+    task: dict[str, Any],
+    workspace_files: dict[str, str],
     rejection_comment: str = "",
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """
     Быстрый детерминированный путь без LLM для простых стилевых/текстовых правок
     выбранного мышкой элемента (цвет, скругление углов, размер шрифта, жирность, выравнивание, замена текста).
@@ -622,17 +696,32 @@ def _try_fast_selector_edit(
     low = clean_req.lower()
 
     # Если запрос содержит сложную логику (JS, фильтр, форма, удаление, перенос), передаём LLM
-    complex_words = ["фильтр", "скрипт", "javascript", "форму", "добавь блок", "добавить блок", "удали", "таблиц", "анимац", "модал"]
+    complex_words = [
+        "фильтр",
+        "скрипт",
+        "javascript",
+        "форму",
+        "добавь блок",
+        "добавить блок",
+        "удали",
+        "таблиц",
+        "анимац",
+        "модал",
+    ]
     if any(w in low for w in complex_words):
         return None
 
-    css_props: List[str] = []
-    desc_parts: List[str] = []
+    css_props: list[str] = []
+    desc_parts: list[str] = []
 
     # 1. Цвет (фона/кнопки или текста)
     bg_hex, fg_hex = _detect_color(low)
     if bg_hex:
-        is_text_only = ("цвет текст" in low or "цвет шрифт" in low) and "фон" not in low and "кнопк" not in low
+        is_text_only = (
+            ("цвет текст" in low or "цвет шрифт" in low)
+            and "фон" not in low
+            and "кнопк" not in low
+        )
         if is_text_only:
             css_props.append(f"  color: {bg_hex};")
             desc_parts.append(f"цвет текста {bg_hex}")
@@ -655,7 +744,18 @@ def _try_fast_selector_edit(
         desc_parts.append(f"скругление углов ({rad})")
 
     # 3. Размер шрифта
-    if any(w in low for w in ["шрифт", "размер текста", "побольше", "поменьше", "крупнее", "мельче", "font-size"]):
+    if any(
+        w in low
+        for w in [
+            "шрифт",
+            "размер текста",
+            "побольше",
+            "поменьше",
+            "крупнее",
+            "мельче",
+            "font-size",
+        ]
+    ):
         m_fs = re.search(r"(\d{2})\s*(?:px|пкс)", low)
         if m_fs:
             fs = f"{m_fs.group(1)}px"
@@ -675,8 +775,12 @@ def _try_fast_selector_edit(
         desc_parts.append("выравнивание по центру")
 
     # 5. Простая замена текста выбранного элемента
-    proposed: Dict[str, str] = {}
-    m_txt = re.search(r'(?:замени|поменяй|измени)\s+текст(?:\s+[^«"]+)?\s+на\s+[«"]([^»"]+)[»"]', clean_req, flags=re.I)
+    proposed: dict[str, str] = {}
+    m_txt = re.search(
+        r'(?:замени|поменяй|измени)\s+текст(?:\s+[^«"]+)?\s+на\s+[«"]([^»"]+)[»"]',
+        clean_req,
+        flags=re.IGNORECASE,
+    )
     if m_txt and picked_text and page_file in workspace_files:
         new_text = m_txt.group(1).strip()
         page_content = workspace_files[page_file]
@@ -688,9 +792,7 @@ def _try_fast_selector_edit(
         task_num = task.get("id", "")
         rule = (
             f"\n/* Правка по задаче #{task_num} (правила) */\n"
-            f"{selector} {{\n"
-            + "\n".join(css_props)
-            + "\n}\n"
+            f"{selector} {{\n" + "\n".join(css_props) + "\n}\n"
         )
         proposed["styles.css"] = workspace_files["styles.css"].rstrip() + "\n" + rule
 
@@ -704,7 +806,9 @@ def _try_fast_selector_edit(
     }
 
 
-def _extract_relevant_snippet(filename: str, content: str, task: Dict[str, Any], max_chars: int = 2400) -> str:
+def _extract_relevant_snippet(
+    filename: str, content: str, task: dict[str, Any], max_chars: int = 2400
+) -> str:
     """Возвращает компактный фрагмент файла для локальной LLM, чтобы не перегружать контекст."""
     if len(content) <= max_chars:
         return content
@@ -733,10 +837,10 @@ def _extract_relevant_snippet(filename: str, content: str, task: Dict[str, Any],
 
 
 def build_compact_json_editor_prompt(
-    task: Dict[str, Any],
-    workspace_files: Dict[str, str],
+    task: dict[str, Any],
+    workspace_files: dict[str, str],
     rejection_comment: str = "",
-) -> Tuple[str, str]:
+) -> tuple[str, str]:
     """Компактный промпт для локального Ollama (qwen3:4b): только нужные файлы/фрагменты и точечные JSON-правки."""
     target_names = [f for f in (task.get("files") or []) if f in workspace_files]
     if not target_names:
@@ -761,7 +865,9 @@ def build_compact_json_editor_prompt(
 
     files_block = []
     for name in target_names:
-        snippet = _extract_relevant_snippet(name, workspace_files[name], task, max_chars=2400)
+        snippet = _extract_relevant_snippet(
+            name, workspace_files[name], task, max_chars=2400
+        )
         files_block.append(f"=== {name} ===\n{snippet}")
 
     user_prompt = (
@@ -776,20 +882,22 @@ def build_compact_json_editor_prompt(
 
 
 def _apply_json_edits(
-    obj: Dict[str, Any],
-    workspace_files: Dict[str, str],
-) -> Dict[str, Any]:
+    obj: dict[str, Any],
+    workspace_files: dict[str, str],
+) -> dict[str, Any]:
     """Применяет массив точечных правок {file, search, replace} / {file, append} с проверкой наличия search."""
     edits = obj.get("edits")
     if not isinstance(edits, list) or not edits:
         if isinstance(obj.get("files"), dict) and obj["files"]:
             return {
-                "summary": str(obj.get("summary") or "Правка подготовлена языковой моделью."),
+                "summary": str(
+                    obj.get("summary") or "Правка подготовлена языковой моделью."
+                ),
                 "files": obj["files"],
             }
         raise ValueError("Модель не вернула список правок (edits).")
 
-    updated_files: Dict[str, str] = {}
+    updated_files: dict[str, str] = {}
     for idx, ed in enumerate(edits, 1):
         if not isinstance(ed, dict):
             continue
@@ -821,27 +929,33 @@ def _apply_json_edits(
     if not updated_files:
         raise ValueError("Модель не внесла ни одного изменения в файлы.")
     return {
-        "summary": str(obj.get("summary") or f"Обновлены файлы: {', '.join(updated_files.keys())}"),
+        "summary": str(
+            obj.get("summary") or f"Обновлены файлы: {', '.join(updated_files.keys())}"
+        ),
         "files": updated_files,
     }
+
 
 # =====================================================================
 # 3. АГЕНТ-РЕДАКТОР (Editor)
 # =====================================================================
 
+
 def run_editor_agent(
-    task: Dict[str, Any],
-    workspace_files: Dict[str, str],
+    task: dict[str, Any],
+    workspace_files: dict[str, str],
     mode: str = "demo",
     attempt_number: int = 1,
     rejection_comment: str = "",
     simulate_error: bool = False,
-    api_override: Optional[Dict[str, str]] = None,
-) -> Dict[str, Any]:
+    api_override: dict[str, str] | None = None,
+) -> dict[str, Any]:
     if mode == "api":
         # 1. Быстрый путь по правилам для простых стилевых/текстовых правок выбранного элемента
         if not simulate_error:
-            fast_res = _try_fast_selector_edit(task, workspace_files, rejection_comment=rejection_comment)
+            fast_res = _try_fast_selector_edit(
+                task, workspace_files, rejection_comment=rejection_comment
+            )
             if fast_res:
                 return fast_res
 
@@ -862,30 +976,41 @@ def run_editor_agent(
 
 
 def _run_demo_editor_agent(
-    task: Dict[str, Any],
-    workspace_files: Dict[str, str],
+    task: dict[str, Any],
+    workspace_files: dict[str, str],
     attempt_number: int,
     simulate_error: bool,
     rejection_comment: str,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     # ДЕМО-АГЕНТ (полностью рабочий локальный исполнитель по T1-T8 на демо-сайте и произвольным задачам на любых репозиториях)
     mid = task.get("source_message_id", "")
     is_primary_site = (task.get("site_slug") or PRIMARY_SITE_SLUG) == PRIMARY_SITE_SLUG
     change_low = (task.get("change", "") + " " + task.get("source_message", "")).lower()
     target_files = task.get("files") or []
-    proposed: Dict[str, str] = {}
+    proposed: dict[str, str] = {}
     summary = ""
 
     # 0. Быстрая правка выбранного мышкой элемента (работает на ЛЮБОМ подключённом сайте)
     if not simulate_error:
-        fast_demo = _try_fast_selector_edit(task, workspace_files, rejection_comment=rejection_comment)
+        fast_demo = _try_fast_selector_edit(
+            task, workspace_files, rejection_comment=rejection_comment
+        )
         if fast_demo:
             return fast_demo
 
     # --- T1: Заменить "Далее" -> "Открыть карточку" (только для учебного сайта) ---
-    if is_primary_site and "index.html" in workspace_files and (
-        mid == "T1" or ("далее" in change_low and "открыть карточку" in change_low) or (
-            "кнопк" in change_low and "index.html" in target_files and "фильтр" not in change_low and ">Далее</a>" in workspace_files["index.html"]
+    if (
+        is_primary_site
+        and "index.html" in workspace_files
+        and (
+            mid == "T1"
+            or ("далее" in change_low and "открыть карточку" in change_low)
+            or (
+                "кнопк" in change_low
+                and "index.html" in target_files
+                and "фильтр" not in change_low
+                and ">Далее</a>" in workspace_files["index.html"]
+            )
         )
     ):
         html = workspace_files["index.html"]
@@ -914,7 +1039,11 @@ def _run_demo_editor_agent(
             )
 
     # --- T2: Сделать кнопку заметнее ---
-    elif is_primary_site and "styles.css" in workspace_files and (mid == "T2" or ("заметнее" in change_low and "кнопк" in change_low)):
+    elif (
+        is_primary_site
+        and "styles.css" in workspace_files
+        and (mid == "T2" or ("заметнее" in change_low and "кнопк" in change_low))
+    ):
         css = workspace_files["styles.css"]
         if simulate_error and attempt_number == 1 and not rejection_comment:
             # Ошибка: перекрасил не ту кнопку и сломал контраст
@@ -935,7 +1064,11 @@ def _run_demo_editor_agent(
             summary = "Сделал кнопку «Записаться» (.button-secondary) контрастной и заметной в styles.css."
 
     # --- T3: Упростить форму записи ---
-    elif is_primary_site and "signup.html" in workspace_files and (mid == "T3" or ("форм" in change_low and "упрост" in change_low)):
+    elif (
+        is_primary_site
+        and "signup.html" in workspace_files
+        and (mid == "T3" or ("форм" in change_low and "упрост" in change_low))
+    ):
         simplified_signup = """<!doctype html>
 <html lang="ru">
 <head>
@@ -1010,7 +1143,11 @@ def _run_demo_editor_agent(
         summary = "Упростил форму записи в signup.html (оставил учебный код, занятие, необязательный комментарий и правила) и добавил понятные сообщения об ошибках."
 
     # --- T4: Фильтр «Бесплатно» ---
-    elif is_primary_site and "index.html" in workspace_files and (mid == "T4" or ("фильтр" in change_low and "бесплатно" in change_low)):
+    elif (
+        is_primary_site
+        and "index.html" in workspace_files
+        and (mid == "T4" or ("фильтр" in change_low and "бесплатно" in change_low))
+    ):
         html = workspace_files["index.html"]
         new_main = """  <main>
     <h1>Каталог занятий</h1>
@@ -1045,24 +1182,41 @@ def _run_demo_editor_agent(
     freeCheckbox.addEventListener("change", renderCatalog);
     renderCatalog();
   </script>"""
-        html_mod = re.sub(r"  <main>.*?</main>", new_main, html, flags=re.S)
-        html_mod = re.sub(r"  <script>\s*const container.*?</script>", new_script, html_mod, flags=re.S)
+        html_mod = re.sub(r"  <main>.*?</main>", new_main, html, flags=re.DOTALL)
+        html_mod = re.sub(
+            r"  <script>\s*const container.*?</script>",
+            new_script,
+            html_mod,
+            flags=re.DOTALL,
+        )
         proposed["index.html"] = html_mod
         summary = "Добавил фильтр «Бесплатно» в index.html: при выборе отображаются только 4 бесплатных занятия, при снятии — все 6."
 
     # --- T6: Год 2019 -> 2026 на всех 4 страницах ---
-    elif is_primary_site and (mid == "T6" or ("2019" in change_low and "2026" in change_low)):
+    elif is_primary_site and (
+        mid == "T6" or ("2019" in change_low and "2026" in change_low)
+    ):
         for page_name in ["index.html", "lesson.html", "signup.html", "about.html"]:
             if page_name in workspace_files:
-                proposed[page_name] = workspace_files[page_name].replace("© 2019", "© 2026")
+                proposed[page_name] = workspace_files[page_name].replace(
+                    "© 2019", "© 2026"
+                )
         summary = "Заменил год «© 2019» на «© 2026» в подвале всех 4 HTML-страниц."
 
     # --- T8: Опечатка програмирования -> программирования ---
-    elif is_primary_site and "catalog.js" in workspace_files and (mid == "T8" or ("програмирования" in change_low or "опечатк" in change_low)):
+    elif (
+        is_primary_site
+        and "catalog.js" in workspace_files
+        and (
+            mid == "T8" or ("програмирования" in change_low or "опечатк" in change_low)
+        )
+    ):
         js = workspace_files["catalog.js"]
         if simulate_error and attempt_number == 1 and not rejection_comment:
             # Ошибка: исправил опечатку, но ещё и самовольно поменял цену платного занятия
-            js_mod = js.replace("програмирования", "программирования").replace("price: 500", "price: 0")
+            js_mod = js.replace("програмирования", "программирования").replace(
+                "price: 500", "price: 0"
+            )
             proposed["catalog.js"] = js_mod
             summary = "Исправил опечатку в catalog.js (симулирована лишняя правка цены занятия #3)."
         else:
@@ -1070,8 +1224,15 @@ def _run_demo_editor_agent(
             summary = "Исправил опечатку «програмирования» → «программирования» в catalog.js, остальные данные не тронуты."
 
     # --- Адаптивность таблицы на about.html (375px) ---
-    elif is_primary_site and "styles.css" in workspace_files and ".schedule-table { width: 1100px; }" in workspace_files["styles.css"] and (
-        "about.html" in target_files or "таблиц" in change_low or "375" in change_low
+    elif (
+        is_primary_site
+        and "styles.css" in workspace_files
+        and ".schedule-table { width: 1100px; }" in workspace_files["styles.css"]
+        and (
+            "about.html" in target_files
+            or "таблиц" in change_low
+            or "375" in change_low
+        )
     ):
         css = workspace_files["styles.css"]
         proposed["styles.css"] = css.replace(
@@ -1086,7 +1247,11 @@ def _run_demo_editor_agent(
             (f for f in workspace_files if f.lower() in {"index.html", "index.htm"}),
             next(iter(workspace_files.keys()), "index.html"),
         )
-        chosen = target_files[0] if target_files and target_files[0] in workspace_files else default_choice
+        chosen = (
+            target_files[0]
+            if target_files and target_files[0] in workspace_files
+            else default_choice
+        )
         content = workspace_files[chosen]
         pair = re.search(
             r"[«\"]([^»\"]+)[»\"].*?(?:на|→|->)\s*[«\"]([^»\"]+)[»\"]",
@@ -1095,7 +1260,9 @@ def _run_demo_editor_agent(
         if pair:
             old_txt, new_txt = pair.group(1), pair.group(2)
             replaced_files = []
-            search_pool = [f for f in target_files if f in workspace_files] or list(workspace_files.keys())
+            search_pool = [f for f in target_files if f in workspace_files] or list(
+                workspace_files.keys()
+            )
             for fname in search_pool:
                 if old_txt in workspace_files[fname]:
                     proposed[fname] = workspace_files[fname].replace(old_txt, new_txt)
@@ -1103,7 +1270,11 @@ def _run_demo_editor_agent(
             if replaced_files:
                 summary = f"Заменил «{old_txt}» на «{new_txt}» в файле(ах): {', '.join(replaced_files)}."
         if not proposed:
-            note = task.get("expected_result") or task.get("title") or "Обновление по задаче"
+            note = (
+                task.get("expected_result")
+                or task.get("title")
+                or "Обновление по задаче"
+            )
             if chosen.lower().endswith((".html", ".htm")) and "</h1>" in content:
                 proposed[chosen] = content.replace(
                     "</h1>",
@@ -1125,17 +1296,22 @@ def _run_demo_editor_agent(
 # 4. АГЕНТ-ПРОВЕРЯЮЩИЙ (Reviewer — поиск лишних изменений)
 # =====================================================================
 
+
 def run_reviewer_agent(
-    task: Dict[str, Any],
+    task: dict[str, Any],
     diff_text: str,
-    changed_files: List[str],
-    out_of_scope_files: List[str],
+    changed_files: list[str],
+    out_of_scope_files: list[str],
     mode: str = "demo",
-    api_override: Optional[Dict[str, str]] = None,
-) -> List[Dict[str, str]]:
+    api_override: dict[str, str] | None = None,
+) -> list[dict[str, str]]:
     if mode == "api":
         cfg = model_config(api_override)
-        if not ollama_agent.endpoint(cfg["LLM_BASE_URL"]) and cfg.get("LLM_API_KEY") and diff_text.strip():
+        if (
+            not ollama_agent.endpoint(cfg["LLM_BASE_URL"])
+            and cfg.get("LLM_API_KEY")
+            and diff_text.strip()
+        ):
             system = (
                 "Ты независимый агент-проверяющий (code reviewer). Сравни diff с карточкой задачи. "
                 "Отметь лишние изменения (то, о чём не просили) или нарушения критериев приёмки. "
@@ -1147,17 +1323,31 @@ def run_reviewer_agent(
                 f"DIFF:\n{diff_text[:5000]}"
             )
             try:
-                res = _call_openai_compat(system, usr, cfg["LLM_API_KEY"], cfg["LLM_BASE_URL"], cfg["LLM_MODEL"])
+                res = _call_openai_compat(
+                    system,
+                    usr,
+                    cfg["LLM_API_KEY"],
+                    cfg["LLM_BASE_URL"],
+                    cfg["LLM_MODEL"],
+                )
                 notes = res.get("notes", [])
                 if notes:
                     return notes
             except Exception as exc:
-                logger.warning("Удалённый агент-проверяющий недоступен, используем локальный разбор: %s", exc)
+                logger.warning(
+                    "Удалённый агент-проверяющий недоступен, используем локальный разбор: %s",
+                    exc,
+                )
 
     # Локальный Агент-проверяющий (анализирует diff построчно)
-    notes: List[Dict[str, str]] = []
+    notes: list[dict[str, str]] = []
     if not diff_text.strip():
-        notes.append({"severity": "warn", "text": "Файлы не изменились относительно текущей рабочей версии."})
+        notes.append(
+            {
+                "severity": "warn",
+                "text": "Файлы не изменились относительно текущей рабочей версии.",
+            }
+        )
         return notes
 
     if out_of_scope_files:
@@ -1169,7 +1359,10 @@ def run_reviewer_agent(
         )
 
     # Ловим случайную подмену ссылки в index.html
-    if "-        \"<a class='button' href='lesson.html?id=" in diff_text and "+        \"<a class='button' href='signup.html" in diff_text:
+    if (
+        "-        \"<a class='button' href='lesson.html?id=" in diff_text
+        and "+        \"<a class='button' href='signup.html" in diff_text
+    ):
         notes.append(
             {
                 "severity": "error",
@@ -1178,7 +1371,11 @@ def run_reviewer_agent(
         )
 
     # Ловим случайное изменение цены при правке опечатки
-    if "-    price: 500," in diff_text and "+    price: 0," in diff_text and "цен" not in task.get("change", "").lower():
+    if (
+        "-    price: 500," in diff_text
+        and "+    price: 0," in diff_text
+        and "цен" not in task.get("change", "").lower()
+    ):
         notes.append(
             {
                 "severity": "error",
@@ -1187,7 +1384,10 @@ def run_reviewer_agent(
         )
 
     # Ловим подмену .button вместо .button-secondary
-    if "-  background: #2f6fde;" in diff_text and "заметнее" in task.get("source_message", "").lower():
+    if (
+        "-  background: #2f6fde;" in diff_text
+        and "заметнее" in task.get("source_message", "").lower()
+    ):
         notes.append(
             {
                 "severity": "warn",

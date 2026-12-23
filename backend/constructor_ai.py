@@ -19,7 +19,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from backend import ollama_agent
 from backend.llm_service import _call_openai_compat, _extract_json_block, model_config
@@ -48,7 +48,7 @@ HEX_COLOR_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 TAG_RE = re.compile(r"<[^>]+>")
 
 # Небольшой словарь частых опечаток для проверки без LLM
-TYPO_DICT: Dict[str, str] = {
+TYPO_DICT: dict[str, str] = {
     "приветсвуем": "приветствуем",
     "програмирование": "программирование",
     "програмирования": "программирования",
@@ -90,7 +90,7 @@ def _clean_color(value: Any, default: str) -> str:
     return default
 
 
-def _parse_rgb(color_str: str) -> Optional[Tuple[int, int, int]]:
+def _parse_rgb(color_str: str) -> tuple[int, int, int] | None:
     """Разбираем #hex или rgb(r, g, b) в кортеж (r, g, b)."""
     if not color_str:
         return None
@@ -108,7 +108,7 @@ def _parse_rgb(color_str: str) -> Optional[Tuple[int, int, int]]:
     return None
 
 
-def _rel_luminance(rgb: Tuple[int, int, int]) -> float:
+def _rel_luminance(rgb: tuple[int, int, int]) -> float:
     def channel(v: int) -> float:
         x = v / 255.0
         return x / 12.92 if x <= 0.03928 else math.pow((x + 0.055) / 1.055, 2.4)
@@ -117,7 +117,7 @@ def _rel_luminance(rgb: Tuple[int, int, int]) -> float:
     return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
 
 
-def _contrast_ratio(fg: str, bg: str) -> Optional[float]:
+def _contrast_ratio(fg: str, bg: str) -> float | None:
     """Считаем контраст по формуле WCAG (от 1.0 до 21.0)."""
     c1 = _parse_rgb(fg)
     c2 = _parse_rgb(bg)
@@ -130,13 +130,13 @@ def _contrast_ratio(fg: str, bg: str) -> Optional[float]:
     return (lighter + 0.05) / (darker + 0.05)
 
 
-def _can_try_llm(cfg: Dict[str, str]) -> bool:
+def _can_try_llm(cfg: dict[str, str]) -> bool:
     """Проверяем, задан ли локальный адрес Ollama."""
     base = cfg.get("LLM_BASE_URL", "").strip().lower()
     return bool("localhost" in base or "127.0.0.1" in base)
 
 
-CONSTRUCTOR_HINTS_SCHEMA: Dict[str, Any] = {
+CONSTRUCTOR_HINTS_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
     "required": ["suggestions"],
@@ -151,7 +151,10 @@ CONSTRUCTOR_HINTS_SCHEMA: Dict[str, Any] = {
                     "title": {"type": "string"},
                     "reason": {"type": "string"},
                     "selector": {"type": "string"},
-                    "action": {"type": "string", "enum": ["set_text", "set_style", "add_block"]},
+                    "action": {
+                        "type": "string",
+                        "enum": ["set_text", "set_style", "add_block"],
+                    },
                     "value": {
                         "anyOf": [
                             {"type": "string"},
@@ -178,7 +181,7 @@ CONSTRUCTOR_HINTS_SCHEMA: Dict[str, Any] = {
     },
 }
 
-CONSTRUCTOR_ASK_SCHEMA: Dict[str, Any] = {
+CONSTRUCTOR_ASK_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
     "required": ["answer"],
@@ -194,7 +197,10 @@ CONSTRUCTOR_ASK_SCHEMA: Dict[str, Any] = {
                     "properties": {
                         "label": {"type": "string"},
                         "selector": {"type": "string"},
-                        "action": {"type": "string", "enum": ["set_text", "set_style", "add_block"]},
+                        "action": {
+                            "type": "string",
+                            "enum": ["set_text", "set_style", "add_block"],
+                        },
                         "value": {
                             "anyOf": [
                                 {"type": "string"},
@@ -221,7 +227,7 @@ CONSTRUCTOR_ASK_SCHEMA: Dict[str, Any] = {
 }
 
 
-def _is_valid_json_reply(parsed: Any, required_keys: Optional[Tuple[str, ...]]) -> bool:
+def _is_valid_json_reply(parsed: Any, required_keys: tuple[str, ...] | None) -> bool:
     if not isinstance(parsed, dict):
         return False
     return not (required_keys and not any(k in parsed for k in required_keys))
@@ -230,13 +236,13 @@ def _is_valid_json_reply(parsed: Any, required_keys: Optional[Tuple[str, ...]]) 
 def _try_llm_json(
     system_prompt: str,
     user_prompt: str,
-    api_override: Optional[dict] = None,
+    api_override: dict | None = None,
     num_predict: int = 500,
     temperature: float = 0.15,
     timeout: int = 25,
     response_format: Any = "json",
-    required_keys: Optional[Tuple[str, ...]] = None,
-) -> Optional[dict]:
+    required_keys: tuple[str, ...] | None = None,
+) -> dict | None:
     """Пробуем запросить JSON у настроенной LLM; при любой ошибке возвращаем None."""
     cfg = model_config(api_override)
     if not _can_try_llm(cfg):
@@ -250,7 +256,8 @@ def _try_llm_json(
         attempts = [
             (system_prompt, user_prompt, temperature),
             (
-                system_prompt + "\nНе повторяй входные данные. Верни только JSON строго по схеме.",
+                system_prompt
+                + "\nНе повторяй входные данные. Верни только JSON строго по схеме.",
                 user_prompt,
                 0.05,
             ),
@@ -285,7 +292,9 @@ def _try_llm_json(
         return None
 
     try:
-        res = _call_openai_compat(system_prompt, user_prompt, api_key, base_url, model, raw_text=False)
+        res = _call_openai_compat(
+            system_prompt, user_prompt, api_key, base_url, model, raw_text=False
+        )
         if _is_valid_json_reply(res, required_keys):
             return res
     except Exception:
@@ -293,7 +302,7 @@ def _try_llm_json(
     return None
 
 
-def _sanitize_block(raw: Any) -> Optional[Dict[str, Any]]:
+def _sanitize_block(raw: Any) -> dict[str, Any] | None:
     """Строго валидируем один блок от LLM или шаблона."""
     if not isinstance(raw, dict):
         return None
@@ -308,10 +317,14 @@ def _sanitize_block(raw: Any) -> Optional[Dict[str, Any]]:
         return {
             "type": "hero",
             "title": _clean_text(raw.get("title") or "Добро пожаловать", 120),
-            "subtitle": _clean_text(raw.get("subtitle") or "Короткое описание предложения", 240),
+            "subtitle": _clean_text(
+                raw.get("subtitle") or "Короткое описание предложения", 240
+            ),
             "button_text": _clean_text(raw.get("button_text") or "Записаться", 40),
             "color": color,
-            "bg_color": _clean_color(raw.get("bg_color") or raw.get("bgColor"), "#f1f5fb"),
+            "bg_color": _clean_color(
+                raw.get("bg_color") or raw.get("bgColor"), "#f1f5fb"
+            ),
         }
     if btype == "heading":
         return {
@@ -323,7 +336,9 @@ def _sanitize_block(raw: Any) -> Optional[Dict[str, Any]]:
     if btype == "text":
         return {
             "type": "text",
-            "text": _clean_text(raw.get("text") or "Текст абзаца о вашем проекте.", 400),
+            "text": _clean_text(
+                raw.get("text") or "Текст абзаца о вашем проекте.", 400
+            ),
             "color": _clean_color(raw.get("color"), "#334155"),
             "bg_color": bg_color,
         }
@@ -332,7 +347,9 @@ def _sanitize_block(raw: Any) -> Optional[Dict[str, Any]]:
             "type": "button",
             "text": _clean_text(raw.get("text") or "Оставить заявку", 48),
             "color": _clean_color(raw.get("color"), "#ffffff"),
-            "bg_color": _clean_color(raw.get("bg_color") or raw.get("bgColor"), "#0b67f5"),
+            "bg_color": _clean_color(
+                raw.get("bg_color") or raw.get("bgColor"), "#0b67f5"
+            ),
         }
     if btype == "image":
         return {
@@ -340,25 +357,37 @@ def _sanitize_block(raw: Any) -> Optional[Dict[str, Any]]:
             "caption": _clean_text(raw.get("caption") or "Фотография или схема", 100),
             "alt": _clean_text(raw.get("alt") or "", 120),
             "color": color,
-            "bg_color": _clean_color(raw.get("bg_color") or raw.get("bgColor"), "#e2e8f0"),
+            "bg_color": _clean_color(
+                raw.get("bg_color") or raw.get("bgColor"), "#e2e8f0"
+            ),
         }
     if btype == "cards":
         raw_items = raw.get("items")
-        items: List[Dict[str, str]] = []
+        items: list[dict[str, str]] = []
         if isinstance(raw_items, list):
             for it in raw_items[:6]:
                 if isinstance(it, dict):
                     items.append(
                         {
                             "title": _clean_text(it.get("title") or "Пункт", 70),
-                            "text": _clean_text(it.get("text") or "Короткое описание.", 180),
+                            "text": _clean_text(
+                                it.get("text") or "Короткое описание.", 180
+                            ),
                             "meta": _clean_text(it.get("meta") or "", 50),
                         }
                     )
         if not items:
             items = [
-                {"title": "Базовый", "text": "Основные занятия в группе.", "meta": "2 500 руб/мес"},
-                {"title": "Продвинутый", "text": "Проекты и разбор с наставником.", "meta": "4 000 руб/мес"},
+                {
+                    "title": "Базовый",
+                    "text": "Основные занятия в группе.",
+                    "meta": "2 500 руб/мес",
+                },
+                {
+                    "title": "Продвинутый",
+                    "text": "Проекты и разбор с наставником.",
+                    "meta": "4 000 руб/мес",
+                },
             ]
         return {
             "type": "cards",
@@ -369,7 +398,7 @@ def _sanitize_block(raw: Any) -> Optional[Dict[str, Any]]:
         }
     if btype == "form":
         raw_fields = raw.get("fields")
-        fields: List[str] = []
+        fields: list[str] = []
         if isinstance(raw_fields, list):
             for f in raw_fields[:5]:
                 cf = _clean_text(f, 40)
@@ -381,21 +410,31 @@ def _sanitize_block(raw: Any) -> Optional[Dict[str, Any]]:
             "type": "form",
             "title": _clean_text(raw.get("title") or "Запись на занятие", 80),
             "fields": fields,
-            "button_text": _clean_text(raw.get("button_text") or "Отправить заявку", 40),
+            "button_text": _clean_text(
+                raw.get("button_text") or "Отправить заявку", 40
+            ),
             "color": color,
-            "bg_color": _clean_color(raw.get("bg_color") or raw.get("bgColor"), "#f8fafc"),
+            "bg_color": _clean_color(
+                raw.get("bg_color") or raw.get("bgColor"), "#f8fafc"
+            ),
         }
     if btype == "footer":
         return {
             "type": "footer",
-            "text": _clean_text(raw.get("text") or "Контакты: +7 (900) 000-00-00, hello@example.ru · 2026", 200),
+            "text": _clean_text(
+                raw.get("text")
+                or "Контакты: +7 (900) 000-00-00, hello@example.ru · 2026",
+                200,
+            ),
             "color": _clean_color(raw.get("color"), "#475569"),
-            "bg_color": _clean_color(raw.get("bg_color") or raw.get("bgColor"), "#f1f5f9"),
+            "bg_color": _clean_color(
+                raw.get("bg_color") or raw.get("bgColor"), "#f1f5f9"
+            ),
         }
     return None
 
 
-def _find_typo(text: str) -> Optional[Tuple[str, str]]:
+def _find_typo(text: str) -> tuple[str, str] | None:
     """Ищем первую опечатку из словаря в тексте."""
     if not text:
         return None
@@ -410,7 +449,9 @@ def _find_typo(text: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-def _rule_based_page_hints(blocks_summary: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _rule_based_page_hints(
+    blocks_summary: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
     """
     Быстрые проактивные проверки страницы без LLM:
     - контраст кнопок и блоков (WCAG)
@@ -420,7 +461,7 @@ def _rule_based_page_hints(blocks_summary: List[Dict[str, Any]]) -> List[Dict[st
     - устаревший год в подвале
     - отсутствие контактов или формы записи
     """
-    tips: List[Dict[str, Any]] = []
+    tips: list[dict[str, Any]] = []
     has_contacts = False
     has_form = False
     has_cta = False
@@ -450,7 +491,10 @@ def _rule_based_page_hints(blocks_summary: List[Dict[str, Any]]) -> List[Dict[st
         if sel and color and bg:
             ratio = _contrast_ratio(color, bg)
             if ratio is not None and ratio < 4.5:
-                is_btn = tag in ("button", "a") or "btn" in str(b.get("className") or "").lower()
+                is_btn = (
+                    tag in ("button", "a")
+                    or "btn" in str(b.get("className") or "").lower()
+                )
                 tips.append(
                     {
                         "id": f"contrast-{idx}",
@@ -512,7 +556,11 @@ def _rule_based_page_hints(blocks_summary: List[Dict[str, Any]]) -> List[Dict[st
             )
 
         # 5. Устаревший год в подвале
-        if (tag == "footer" or "footer" in sel) and re.search(r"\b20(1[5-9]|2[0-3])\b", text) and sel:
+        if (
+            (tag == "footer" or "footer" in sel)
+            and re.search(r"\b20(1[5-9]|2[0-3])\b", text)
+            and sel
+        ):
             new_footer = re.sub(r"\b20(1[5-9]|2[0-3])\b", "2026", text)
             tips.append(
                 {
@@ -584,7 +632,7 @@ def _rule_based_page_hints(blocks_summary: List[Dict[str, Any]]) -> List[Dict[st
     return tips[:5]
 
 
-def _rule_based_block_hints(kind: str, block: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _rule_based_block_hints(kind: str, block: dict[str, Any]) -> list[dict[str, Any]]:
     """Подсказки для одного выбранного блока без LLM."""
     sel = str(block.get("selector") or "").strip()
     tag = str(block.get("tag") or "").lower()
@@ -623,7 +671,7 @@ def _rule_based_block_hints(kind: str, block: Dict[str, Any]) -> List[Dict[str, 
 
     if kind == "fix_errors":
         fixed = text
-        reasons: List[str] = []
+        reasons: list[str] = []
         typo = _find_typo(fixed)
         if typo:
             fixed = re.sub(rf"\b{re.escape(typo[0])}\b", typo[1], fixed, count=1)
@@ -656,13 +704,19 @@ def _rule_based_block_hints(kind: str, block: Dict[str, Any]) -> List[Dict[str, 
                 "reason": "Можно чуть освежить формулировку, чтобы читалась короче.",
                 "selector": sel,
                 "action": "set_text",
-                "value": text.rstrip(".") if len(text) < 40 and tag in ("h1", "h2", "h3", "button", "a") else text,
+                "value": text.rstrip(".")
+                if len(text) < 40 and tag in ("h1", "h2", "h3", "button", "a")
+                else text,
             }
         ]
 
     # kind == "improve_text"
     if tag in ("button", "a"):
-        better = "Записаться бесплатно" if "далее" in text.lower() or "отправ" in text.lower() else "Узнать подробнее и записаться"
+        better = (
+            "Записаться бесплатно"
+            if "далее" in text.lower() or "отправ" in text.lower()
+            else "Узнать подробнее и записаться"
+        )
         return [
             {
                 "id": "block-improve-btn",
@@ -674,7 +728,11 @@ def _rule_based_block_hints(kind: str, block: Dict[str, Any]) -> List[Dict[str, 
             }
         ]
     if tag in ("h1", "h2", "h3"):
-        better = f"{text}: просто и понятно" if len(text) < 28 else text[:46].rsplit(" ", 1)[0]
+        better = (
+            f"{text}: просто и понятно"
+            if len(text) < 28
+            else text[:46].rsplit(" ", 1)[0]
+        )
         return [
             {
                 "id": "block-improve-head",
@@ -685,7 +743,11 @@ def _rule_based_block_hints(kind: str, block: Dict[str, Any]) -> List[Dict[str, 
                 "value": better,
             }
         ]
-    better_p = (text.rstrip(".") + ". Подходит для начинающих, запись занимает 1 минуту.") if text else "Короткий и понятный текст с пользой для посетителя."
+    better_p = (
+        (text.rstrip(".") + ". Подходит для начинающих, запись занимает 1 минуту.")
+        if text
+        else "Короткий и понятный текст с пользой для посетителя."
+    )
     return [
         {
             "id": "block-improve-text",
@@ -698,7 +760,7 @@ def _rule_based_block_hints(kind: str, block: Dict[str, Any]) -> List[Dict[str, 
     ]
 
 
-def _sanitize_suggestion(raw: Any, idx: int) -> Optional[Dict[str, Any]]:
+def _sanitize_suggestion(raw: Any, idx: int) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     action = str(raw.get("action") or "").strip()
@@ -718,11 +780,13 @@ def _sanitize_suggestion(raw: Any, idx: int) -> Optional[Dict[str, Any]]:
     elif action == "set_style":
         if not isinstance(val, dict):
             return None
-        safe_style: Dict[str, str] = {}
+        safe_style: dict[str, str] = {}
         if "color" in val:
             safe_style["color"] = _clean_color(val["color"], "#0f172a")
         if "backgroundColor" in val:
-            safe_style["backgroundColor"] = _clean_color(val["backgroundColor"], "#ffffff")
+            safe_style["backgroundColor"] = _clean_color(
+                val["backgroundColor"], "#ffffff"
+            )
         if "fontSize" in val:
             fs = str(val["fontSize"]).strip()
             if re.match(r"^\d{2}px$", fs):
@@ -750,14 +814,20 @@ def _sanitize_suggestion(raw: Any, idx: int) -> Optional[Dict[str, Any]]:
     }
 
 
-def generate_hints(payload: Dict[str, Any], api_override: Optional[dict] = None) -> Dict[str, Any]:
+def generate_hints(
+    payload: dict[str, Any], api_override: dict | None = None
+) -> dict[str, Any]:
     """
     Возвращает подсказки «Что можно улучшить» для всей страницы или выбранного блока.
     Правила работают всегда; если доступна LLM, добавляет её предложения.
     """
     kind = str(payload.get("kind") or "page_review").strip()
     block = payload.get("block") if isinstance(payload.get("block"), dict) else None
-    blocks_summary = payload.get("blocks_summary") if isinstance(payload.get("blocks_summary"), list) else []
+    blocks_summary = (
+        payload.get("blocks_summary")
+        if isinstance(payload.get("blocks_summary"), list)
+        else []
+    )
 
     hints_mode = str(payload.get("hints_mode") or "all").strip().lower()
     if kind == "page_review":
@@ -777,7 +847,11 @@ def generate_hints(payload: Dict[str, Any], api_override: Optional[dict] = None)
 
     # Компактный промпт для быстрого ответа ИИ
     short_blocks = [
-        {"sel": b.get("selector", ""), "tag": b.get("tag", ""), "txt": str(b.get("text", ""))[:70]}
+        {
+            "sel": b.get("selector", ""),
+            "tag": b.get("tag", ""),
+            "txt": str(b.get("text", ""))[:70],
+        }
         for b in blocks_summary[:10]
         if isinstance(b, dict)
     ]
@@ -807,7 +881,7 @@ def generate_hints(payload: Dict[str, Any], api_override: Optional[dict] = None)
         required_keys=("suggestions",),
     )
     if llm_res and isinstance(llm_res.get("suggestions"), list):
-        llm_tips: List[Dict[str, Any]] = []
+        llm_tips: list[dict[str, Any]] = []
         for i, raw_s in enumerate(llm_res["suggestions"][:3]):
             st = _sanitize_suggestion(raw_s, i)
             if st:
@@ -851,7 +925,7 @@ def generate_hints(payload: Dict[str, Any], api_override: Optional[dict] = None)
 
 
 # Встроенный справочник (12 пунктов) для режима «Спросить ИИ» без LLM
-FAQ_ENTRIES: List[Dict[str, Any]] = [
+FAQ_ENTRIES: list[dict[str, Any]] = [
     {
         "keywords": ["форм", "запис", "заявк", "обратн"],
         "answer": "Чтобы добавить форму записи, откройте вкладку «Блок» и нажмите «Форма записи» внизу, или нажмите «Применить» прямо здесь. Форма появится на странице, и вы сможете отредактировать её заголовок и кнопку.",
@@ -876,7 +950,11 @@ FAQ_ENTRIES: List[Dict[str, Any]] = [
             "label": "Сделать выбранный блок контрастной синей кнопкой",
             "selector": "__SELECTED__",
             "action": "set_style",
-            "value": {"backgroundColor": "#0b67f5", "color": "#ffffff", "fontSize": "17px"},
+            "value": {
+                "backgroundColor": "#0b67f5",
+                "color": "#ffffff",
+                "fontSize": "17px",
+            },
         },
     },
     {
@@ -905,8 +983,16 @@ FAQ_ENTRIES: List[Dict[str, Any]] = [
                 "type": "cards",
                 "title": "Программы и цены",
                 "items": [
-                    {"title": "Базовый", "text": "Занятия в группе 2 раза в неделю.", "meta": "2 900 руб/мес"},
-                    {"title": "Проектный", "text": "Групповые занятия и разбор с наставником.", "meta": "4 200 руб/мес"},
+                    {
+                        "title": "Базовый",
+                        "text": "Занятия в группе 2 раза в неделю.",
+                        "meta": "2 900 руб/мес",
+                    },
+                    {
+                        "title": "Проектный",
+                        "text": "Групповые занятия и разбор с наставником.",
+                        "meta": "4 200 руб/мес",
+                    },
                 ],
                 "color": "#0f172a",
                 "bg_color": "#ffffff",
@@ -967,7 +1053,9 @@ FAQ_ENTRIES: List[Dict[str, Any]] = [
 ]
 
 
-def answer_constructor_question(payload: Dict[str, Any], api_override: Optional[dict] = None) -> Dict[str, Any]:
+def answer_constructor_question(
+    payload: dict[str, Any], api_override: dict | None = None
+) -> dict[str, Any]:
     """
     Отвечает на свободный вопрос пользователя в чате «Спросить ИИ».
     Если ответ предполагает правку, возвращает proposed_change для подтверждения кнопкой «Применить».
@@ -977,7 +1065,11 @@ def answer_constructor_question(payload: Dict[str, Any], api_override: Optional[
         return {"ok": False, "error": "Напишите вопрос."}
 
     block = payload.get("block") if isinstance(payload.get("block"), dict) else None
-    blocks_summary = payload.get("blocks_summary") if isinstance(payload.get("blocks_summary"), list) else []
+    blocks_summary = (
+        payload.get("blocks_summary")
+        if isinstance(payload.get("blocks_summary"), list)
+        else []
+    )
 
     sys_prompt = (
         "Ты помощник визуального конструктора сайтов. Отвечай коротко и просто по-русски, без длинного тире. "
@@ -1005,7 +1097,8 @@ def answer_constructor_question(payload: Dict[str, Any], api_override: Optional[
                     "id": "ask-change",
                     "title": pc.get("label") or "Применить правку",
                     "reason": "",
-                    "selector": pc.get("selector") or (block.get("selector") if block else "body"),
+                    "selector": pc.get("selector")
+                    or (block.get("selector") if block else "body"),
                     "action": pc.get("action"),
                     "value": pc.get("value"),
                 },
@@ -1042,7 +1135,9 @@ def answer_constructor_question(payload: Dict[str, Any], api_override: Optional[
         if isinstance(pc, dict):
             sel = pc.get("selector")
             if sel == "__SELECTED__":
-                sel = block.get("selector") if (block and block.get("selector")) else None
+                sel = (
+                    block.get("selector") if (block and block.get("selector")) else None
+                )
             if sel:
                 resolved_pc = {
                     "label": pc["label"],
@@ -1096,20 +1191,30 @@ ALLOWED_STYLE_PROPS = {
 }
 ALLOWED_FONT_WEIGHTS = {"400", "500", "600", "700", "normal", "bold"}
 ALLOWED_TEXT_ALIGNS = {"left", "center", "right"}
-FORBIDDEN_TARGETS = {"body", "html", "head", "script", "style", "iframe", "meta", "link", "*"}
+FORBIDDEN_TARGETS = {
+    "body",
+    "html",
+    "head",
+    "script",
+    "style",
+    "iframe",
+    "meta",
+    "link",
+    "*",
+}
 
 SELECTOR_SAFE_RE = re.compile(r"^[a-zA-Z0-9_.\-#:\[\]=\x22\x27\s>~+()-]{1,200}$")
 DANGEROUS_CONTENT_RE = re.compile(
     r"(<\s*script|<\s*iframe|<\s*object|<\s*embed|<\s*svg|javascript\s*:|vbscript\s*:|data\s*:\s*text/html|on[a-z]{2,20}\s*=|expression\s*\(|url\s*\()",
-    re.I,
+    re.IGNORECASE,
 )
-PX_VAL_RE = re.compile(r"^(\d{1,3})px$", re.I)
-PADDING_VAL_RE = re.compile(r"^(\d{1,2})px(?:\s+(\d{1,2})px)?$", re.I)
+PX_VAL_RE = re.compile(r"^(\d{1,3})px$", re.IGNORECASE)
+PADDING_VAL_RE = re.compile(r"^(\d{1,2})px(?:\s+(\d{1,2})px)?$", re.IGNORECASE)
 
-_AI_STATUS_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_AI_STATUS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _AI_STATUS_TTL = 8.0
 
-RU_COLORS: List[Tuple[str, str, bool]] = [
+RU_COLORS: list[tuple[str, str, bool]] = [
     ("тёмно-зелён", "#14532d", True),
     ("темно-зелен", "#14532d", True),
     ("тёмно зелён", "#14532d", True),
@@ -1185,9 +1290,9 @@ def _probe_http_alive(url: str, timeout: float = 1.5) -> bool:
 
 
 def get_constructor_ai_status(
-    api_override: Optional[dict] = None,
+    api_override: dict | None = None,
     bypass_cache: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Честный статус ИИ для конструктора: подключён / не подключён и модель из .env."""
     cfg = model_config(api_override)
     base_url = cfg.get("LLM_BASE_URL", "").strip()
@@ -1218,7 +1323,10 @@ def get_constructor_ai_status(
     is_local_http = "localhost" in low_base or "127.0.0.1" in low_base
 
     if is_local_ollama:
-        probe_url = ollama_agent.tags_endpoint(base_url) or f"{ollama_agent.DEFAULT_OLLAMA_ORIGIN}/api/tags"
+        probe_url = (
+            ollama_agent.tags_endpoint(base_url)
+            or f"{ollama_agent.DEFAULT_OLLAMA_ORIGIN}/api/tags"
+        )
         alive = _probe_http_alive(probe_url, timeout=1.5)
         res = {
             "ok": True,
@@ -1226,7 +1334,9 @@ def get_constructor_ai_status(
             "mode": "ai" if alive else "template",
             "provider": "ollama",
             "model": model,
-            "label": f"ИИ подключён ({model})" if alive else "ИИ не подключён (режим шаблонов)",
+            "label": f"ИИ подключён ({model})"
+            if alive
+            else "ИИ не подключён (режим шаблонов)",
             "reason": "" if alive else "Локальная Ollama не отвечает",
         }
     elif is_local_http:
@@ -1238,7 +1348,9 @@ def get_constructor_ai_status(
             "mode": "ai" if alive else "template",
             "provider": "openai_compat",
             "model": model,
-            "label": f"ИИ подключён ({model})" if alive else "ИИ не подключён (режим шаблонов)",
+            "label": f"ИИ подключён ({model})"
+            if alive
+            else "ИИ не подключён (режим шаблонов)",
             "reason": "" if alive else "Локальный LLM-сервер не отвечает",
         }
     else:
@@ -1256,12 +1368,11 @@ def get_constructor_ai_status(
     return dict(res)
 
 
-
 # Схема ответа чата конструктора для Ollama (format = JSON Schema).
 # С format="json" qwen3:4b часто просто повторяет входной JSON или зацикливается
 # (Ollama отвечает 500 "token repeat limit reached"), и чат уходил в шаблоны.
 _CHAT_TEXT = {"type": "string"}
-CONSTRUCTOR_CHAT_SCHEMA: Dict[str, Any] = {
+CONSTRUCTOR_CHAT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
     "required": ["intent", "reply"],
@@ -1275,23 +1386,36 @@ CONSTRUCTOR_CHAT_SCHEMA: Dict[str, Any] = {
                 "additionalProperties": False,
                 "required": ["op", "target_selector", "summary"],
                 "properties": {
-                    "op": {"type": "string", "enum": ["add", "update", "remove", "move"]},
+                    "op": {
+                        "type": "string",
+                        "enum": ["add", "update", "remove", "move"],
+                    },
                     "target_selector": _CHAT_TEXT,
                     "summary": _CHAT_TEXT,
                     "text": _CHAT_TEXT,
-                    "position": {"type": "string", "enum": ["end", "start", "after", "before"]},
+                    "position": {
+                        "type": "string",
+                        "enum": ["end", "start", "after", "before"],
+                    },
                     "direction": {"type": "string", "enum": ["up", "down"]},
                     "style": {
                         "type": "object",
                         "additionalProperties": False,
-                        "properties": {"color": _CHAT_TEXT, "backgroundColor": _CHAT_TEXT, "fontSize": _CHAT_TEXT},
+                        "properties": {
+                            "color": _CHAT_TEXT,
+                            "backgroundColor": _CHAT_TEXT,
+                            "fontSize": _CHAT_TEXT,
+                        },
                     },
                     "block": {
                         "type": "object",
                         "additionalProperties": False,
                         "properties": {
-                            "type": _CHAT_TEXT, "text": _CHAT_TEXT, "color": _CHAT_TEXT,
-                            "bg_color": _CHAT_TEXT, "title": _CHAT_TEXT,
+                            "type": _CHAT_TEXT,
+                            "text": _CHAT_TEXT,
+                            "color": _CHAT_TEXT,
+                            "bg_color": _CHAT_TEXT,
+                            "title": _CHAT_TEXT,
                         },
                     },
                 },
@@ -1308,18 +1432,23 @@ _CHAT_SCHEMA_HINT = (
 
 def _looks_like_echo(parsed: Any) -> bool:
     """Модель вернула копию входных данных, а не ответ."""
-    return isinstance(parsed, dict) and "blocks_summary" in parsed and "intent" not in parsed and "reply" not in parsed
+    return (
+        isinstance(parsed, dict)
+        and "blocks_summary" in parsed
+        and "intent" not in parsed
+        and "reply" not in parsed
+    )
 
 
 def _call_llm_raw(
     system_prompt: str,
     user_prompt: str,
-    cfg: Dict[str, str],
+    cfg: dict[str, str],
     num_predict: int = 700,
     temperature: float = 0.1,
     timeout: int = 30,
     response_format: Any = "json",
-) -> Optional[str]:
+) -> str | None:
     base_url = cfg.get("LLM_BASE_URL", "").strip()
     if not ("localhost" in base_url.lower() or "127.0.0.1" in base_url.lower()):
         return None
@@ -1351,15 +1480,28 @@ def _call_llm_raw(
 
     parts = urllib.parse.urlsplit(base_url)
     if parts.scheme.lower() == "http" and parts.hostname in {"127.0.0.1", "localhost"}:
-        netloc = f"{parts.hostname}:{parts.port}" if parts.port is not None else parts.hostname
-        endpoint = urllib.parse.urlunsplit(("http", netloc, "/v1/chat/completions", "", ""))
+        netloc = (
+            f"{parts.hostname}:{parts.port}"
+            if parts.port is not None
+            else parts.hostname
+        )
+        endpoint = urllib.parse.urlunsplit(
+            ("http", netloc, "/v1/chat/completions", "", "")
+        )
     else:
         return None
     payload = {
         "model": model,
         "temperature": temperature,
         "max_tokens": num_predict,
-        "response_format": ({"type": "json_object"} if response_format == "json" else {"type": "json_schema", "json_schema": {"name": "constructor_chat", "schema": response_format}}),
+        "response_format": (
+            {"type": "json_object"}
+            if response_format == "json"
+            else {
+                "type": "json_schema",
+                "json_schema": {"name": "constructor_chat", "schema": response_format},
+            }
+        ),
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -1402,12 +1544,12 @@ def _try_llm_json_with_repair(
     system_prompt: str,
     user_prompt: str,
     schema_hint: str,
-    api_override: Optional[dict] = None,
+    api_override: dict | None = None,
     num_predict: int = 700,
     temperature: float = 0.1,
     timeout: int = 30,
     response_format: Any = "json",
-) -> Tuple[Optional[dict], str]:
+) -> tuple[dict | None, str]:
     """Запрашивает JSON у модели; при битом JSON делает один ретрай-ремонт."""
     cfg = model_config(api_override)
     if not _can_try_llm(cfg):
@@ -1465,11 +1607,16 @@ def _has_dangerous_content(val: Any) -> bool:
     if isinstance(val, list):
         return any(_has_dangerous_content(x) for x in val)
     if isinstance(val, dict):
-        return any(_has_dangerous_content(k) or _has_dangerous_content(v) for k, v in val.items())
+        return any(
+            _has_dangerous_content(k) or _has_dangerous_content(v)
+            for k, v in val.items()
+        )
     return False
 
 
-def _sanitize_selector(raw: Any, valid_selectors: Optional[set] = None, has_selected: bool = False) -> str:
+def _sanitize_selector(
+    raw: Any, valid_selectors: set | None = None, has_selected: bool = False
+) -> str:
     sel = str(raw or "").strip()
     if not sel:
         return ""
@@ -1486,7 +1633,7 @@ def _sanitize_selector(raw: Any, valid_selectors: Optional[set] = None, has_sele
     return sel
 
 
-def _sanitize_style_value(key: str, sval: str) -> Optional[str]:
+def _sanitize_style_value(key: str, sval: str) -> str | None:
     if key in ("color", "backgroundColor"):
         return sval.lower() if HEX_COLOR_RE.match(sval) else None
     if key == "fontSize":
@@ -1511,10 +1658,10 @@ def _sanitize_style_value(key: str, sval: str) -> Optional[str]:
     return None
 
 
-def _sanitize_style_dict(raw_style: Any) -> Optional[Dict[str, str]]:
+def _sanitize_style_dict(raw_style: Any) -> dict[str, str] | None:
     if not isinstance(raw_style, dict):
         return None
-    out: Dict[str, str] = {}
+    out: dict[str, str] = {}
     for k, v in raw_style.items():
         key = str(k).strip()
         if key not in ALLOWED_STYLE_PROPS:
@@ -1526,11 +1673,12 @@ def _sanitize_style_dict(raw_style: Any) -> Optional[Dict[str, str]]:
             out[key] = cleaned
     return out
 
+
 def _sanitize_operation(
     raw: Any,
-    valid_selectors: Optional[set] = None,
+    valid_selectors: set | None = None,
     has_selected: bool = False,
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     if _has_dangerous_content(raw):
@@ -1551,7 +1699,9 @@ def _sanitize_operation(
             pos = "end"
         target = ""
         if pos in ("after", "before"):
-            target = _sanitize_selector(raw.get("target_selector"), valid_selectors, has_selected)
+            target = _sanitize_selector(
+                raw.get("target_selector"), valid_selectors, has_selected
+            )
             if not target:
                 pos = "end"
         return {
@@ -1563,10 +1713,12 @@ def _sanitize_operation(
         }
 
     if op == "update":
-        target = _sanitize_selector(raw.get("target_selector"), valid_selectors, has_selected)
+        target = _sanitize_selector(
+            raw.get("target_selector"), valid_selectors, has_selected
+        )
         if not target:
             return None
-        out: Dict[str, Any] = {
+        out: dict[str, Any] = {
             "op": "update",
             "target_selector": target,
             "summary": summary or f"Обновлён блок {target}",
@@ -1585,12 +1737,14 @@ def _sanitize_operation(
                 out["style"] = st
                 has_any = True
         if "attr" in raw and isinstance(raw["attr"], dict):
-            attr_out: Dict[str, str] = {}
+            attr_out: dict[str, str] = {}
             for ak, av in raw["attr"].items():
                 ak_s = str(ak).strip().lower()
                 av_s = _clean_text(av, 240)
                 if ak_s == "href":
-                    if av_s and not av_s.lower().startswith(("javascript:", "data:", "vbscript:")):
+                    if av_s and not av_s.lower().startswith(
+                        ("javascript:", "data:", "vbscript:")
+                    ):
                         attr_out["href"] = av_s
                 elif ak_s == "alt":
                     attr_out["alt"] = av_s
@@ -1602,7 +1756,9 @@ def _sanitize_operation(
         return out
 
     if op == "remove":
-        target = _sanitize_selector(raw.get("target_selector"), valid_selectors, has_selected)
+        target = _sanitize_selector(
+            raw.get("target_selector"), valid_selectors, has_selected
+        )
         if not target:
             return None
         return {
@@ -1612,7 +1768,9 @@ def _sanitize_operation(
         }
 
     if op == "move":
-        target = _sanitize_selector(raw.get("target_selector"), valid_selectors, has_selected)
+        target = _sanitize_selector(
+            raw.get("target_selector"), valid_selectors, has_selected
+        )
         if not target:
             return None
         direction = str(raw.get("direction") or "").strip().lower()
@@ -1622,7 +1780,8 @@ def _sanitize_operation(
             "op": "move",
             "target_selector": target,
             "direction": direction,
-            "summary": summary or f"Перемещён блок ({'вверх' if direction == 'up' else 'вниз'})",
+            "summary": summary
+            or f"Перемещён блок ({'вверх' if direction == 'up' else 'вниз'})",
         }
 
     return None
@@ -1630,22 +1789,24 @@ def _sanitize_operation(
 
 def validate_operations(
     raw_ops: Any,
-    blocks_summary: Optional[List[Dict[str, Any]]] = None,
+    blocks_summary: list[dict[str, Any]] | None = None,
     has_selected: bool = False,
-) -> Tuple[List[Dict[str, Any]], int]:
+) -> tuple[list[dict[str, Any]], int]:
     if not isinstance(raw_ops, list):
         return [], 0
-    valid_selectors: Optional[set] = None
+    valid_selectors: set | None = None
     if isinstance(blocks_summary, list) and len(blocks_summary) > 0:
         valid_selectors = {
             str(b.get("selector", "")).strip()
             for b in blocks_summary
             if isinstance(b, dict) and str(b.get("selector", "")).strip()
         }
-    valid_ops: List[Dict[str, Any]] = []
+    valid_ops: list[dict[str, Any]] = []
     rejected = 0
     for item in raw_ops[:12]:
-        clean = _sanitize_operation(item, valid_selectors=valid_selectors, has_selected=has_selected)
+        clean = _sanitize_operation(
+            item, valid_selectors=valid_selectors, has_selected=has_selected
+        )
         if clean:
             valid_ops.append(clean)
         else:
@@ -1653,7 +1814,7 @@ def validate_operations(
     return valid_ops, rejected
 
 
-def _extract_color_from_text(text: str) -> Optional[Tuple[str, bool]]:
+def _extract_color_from_text(text: str) -> tuple[str, bool] | None:
     m_hex = re.search(r"#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b", text)
     if m_hex:
         hx = "#" + m_hex.group(1).lower()
@@ -1675,7 +1836,7 @@ def _extract_quoted_text(text: str) -> str:
     return ""
 
 
-def _matches_block_role(role: str, b: Dict[str, Any]) -> bool:
+def _matches_block_role(role: str, b: dict[str, Any]) -> bool:
     tag = str(b.get("tag", "")).lower()
     sel = str(b.get("selector", "")).lower()
     txt = str(b.get("text", "")).lower()
@@ -1694,21 +1855,30 @@ def _matches_block_role(role: str, b: Dict[str, Any]) -> bool:
     if role == "reviews":
         return "отзыв" in txt or "отзыв" in sel or "review" in sel
     if role == "cards":
-        return tag == "section" and any(w in txt for w in ("программ", "цен", "тариф", "карточ"))
+        return tag == "section" and any(
+            w in txt for w in ("программ", "цен", "тариф", "карточ")
+        )
     return False
 
 
 def _find_block_by_role(
-    blocks_summary: List[Dict[str, Any]],
+    blocks_summary: list[dict[str, Any]],
     role: str,
-    selected: Optional[Dict[str, Any]] = None,
-) -> Optional[Dict[str, Any]]:
+    selected: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
     if not blocks_summary:
-        return selected if isinstance(selected, dict) and selected.get("selector") else None
+        return (
+            selected
+            if isinstance(selected, dict) and selected.get("selector")
+            else None
+        )
 
     if role == "heading":
         for tag in ("h1", "h2", "h3"):
-            match = next((b for b in blocks_summary if str(b.get("tag", "")).lower() == tag), None)
+            match = next(
+                (b for b in blocks_summary if str(b.get("tag", "")).lower() == tag),
+                None,
+            )
             if match is not None:
                 return match
     else:
@@ -1722,18 +1892,28 @@ def _find_block_by_role(
         return selected
     return blocks_summary[0]
 
-def _fallback_chat(message: str,
-    blocks_summary: List[Dict[str, Any]],
-    selected: Optional[Dict[str, Any]],
-    ai_status: Dict[str, Any],
-    fallback_note: str = "", selected_elements: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+
+def _fallback_chat(
+    message: str,
+    blocks_summary: list[dict[str, Any]],
+    selected: dict[str, Any] | None,
+    ai_status: dict[str, Any],
+    fallback_note: str = "",
+    selected_elements: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Определение намерения (question / edit) и правки по правилам без модели."""
     msg = message.strip()
     low = msg.lower()
     has_sel = isinstance(selected, dict) and bool(selected.get("selector"))
     label = fallback_note or FALLBACK_LABEL
 
-    def _resp(intent: str, reply: str, ops: Optional[List[Dict[str, Any]]] = None, rej: int = 0, proposed: Any = None) -> Dict[str, Any]:
+    def _resp(
+        intent: str,
+        reply: str,
+        ops: list[dict[str, Any]] | None = None,
+        rej: int = 0,
+        proposed: Any = None,
+    ) -> dict[str, Any]:
         return {
             "ok": True,
             "intent": intent,
@@ -1751,14 +1931,27 @@ def _fallback_chat(message: str,
         return _resp("question", NO_NEW_SITE_REPLY)
 
     # 2. Явный вопрос без команды на правку
-    is_explicit_question = (
-        msg.endswith("?")
-        or low.startswith(("как ", "почему ", "зачем ", "что ", "где ", "подскажи", "объясни", "можно ли"))
+    is_explicit_question = msg.endswith("?") or low.startswith(
+        ("как ", "почему ", "зачем ", "что ", "где ", "подскажи", "объясни", "можно ли")
     )
     edit_verbs = (
-        "сделай", "добавь", "вставь", "поставь", "создай", "поменяй",
-        "измени", "замени", "удали", "убери", "скрой", "перекрась",
-        "увеличь", "уменьши", "подними", "опусти", "передвинь",
+        "сделай",
+        "добавь",
+        "вставь",
+        "поставь",
+        "создай",
+        "поменяй",
+        "измени",
+        "замени",
+        "удали",
+        "убери",
+        "скрой",
+        "перекрась",
+        "увеличь",
+        "уменьши",
+        "подними",
+        "опусти",
+        "передвинь",
     )
     has_edit_verb = any(v in low for v in edit_verbs)
 
@@ -1767,7 +1960,11 @@ def _fallback_chat(message: str,
             {"question": msg, "blocks_summary": blocks_summary, "selected": selected},
             api_override=None,
         )
-        return _resp("question", faq.get("answer") or "Опишите подробнее, что нужно сделать со страницей.", proposed=faq.get("proposed_change"))
+        return _resp(
+            "question",
+            faq.get("answer") or "Опишите подробнее, что нужно сделать со страницей.",
+            proposed=faq.get("proposed_change"),
+        )
 
     color_info = _extract_color_from_text(msg)
     quoted = _extract_quoted_text(msg)
@@ -1790,57 +1987,102 @@ def _fallback_chat(message: str,
             ("абзац", "text"),
         ):
             if kw in low:
-                target = _find_block_by_role(blocks_summary, role, selected if kw not in ("отзыв", "форм") else None)
+                target = _find_block_by_role(
+                    blocks_summary,
+                    role,
+                    selected if kw not in ("отзыв", "форм") else None,
+                )
                 break
         if target is None and has_sel:
             target = selected
         if target and target.get("selector"):
-            raw_ops = [{
-                "op": "remove",
-                "target_selector": target["selector"],
-                "summary": f"Удалён блок «{(target.get('text') or target.get('tag') or 'блок')[:40]}»",
-            }]
+            raw_ops = [
+                {
+                    "op": "remove",
+                    "target_selector": target["selector"],
+                    "summary": f"Удалён блок «{(target.get('text') or target.get('tag') or 'блок')[:40]}»",
+                }
+            ]
             ops, rej = validate_operations(raw_ops, blocks_summary, has_sel)
             if ops:
-                return _resp("edit", f"{ops[0]['summary']}. Можно отменить кнопкой ниже.", ops, rej)
-        return _resp("question", "Не нашёл такой блок на странице. Кликните по нужному блоку в превью и напишите «удали этот блок».")
+                return _resp(
+                    "edit",
+                    f"{ops[0]['summary']}. Можно отменить кнопкой ниже.",
+                    ops,
+                    rej,
+                )
+        return _resp(
+            "question",
+            "Не нашёл такой блок на странице. Кликните по нужному блоку в превью и напишите «удали этот блок».",
+        )
 
     # 3b-0. Превратить выделенный элемент/область в кнопку ("сделай это кнопкой")
-    if has_sel and "кнопк" in low and any(w in low for w in ("сделай это", "сделай кнопк", "преврати", "оформи как", "сделай из этого")):
+    if (
+        has_sel
+        and "кнопк" in low
+        and any(
+            w in low
+            for w in (
+                "сделай это",
+                "сделай кнопк",
+                "преврати",
+                "оформи как",
+                "сделай из этого",
+            )
+        )
+    ):
         bg = color_info[0] if color_info else "#0b67f5"
         fg = "#ffffff" if (not color_info or color_info[1]) else "#0f172a"
-        targets = [s for s in (selected_elements or [selected]) if isinstance(s, dict) and s.get("selector")]
+        targets = [
+            s
+            for s in (selected_elements or [selected])
+            if isinstance(s, dict) and s.get("selector")
+        ]
         raw_ops = []
         for tgt in targets[:5]:
-            raw_ops.append({
-                "op": "update",
-                "target_selector": tgt["selector"],
-                "style": {
-                    "backgroundColor": bg,
-                    "color": fg,
-                    "padding": "10px 18px",
-                    "borderRadius": "8px",
-                    "fontWeight": "600",
-                },
-                "summary": f"Оформлено как кнопка ({tgt.get('tag') or 'блок'})",
-            })
+            raw_ops.append(
+                {
+                    "op": "update",
+                    "target_selector": tgt["selector"],
+                    "style": {
+                        "backgroundColor": bg,
+                        "color": fg,
+                        "padding": "10px 18px",
+                        "borderRadius": "8px",
+                        "fontWeight": "600",
+                    },
+                    "summary": f"Оформлено как кнопка ({tgt.get('tag') or 'блок'})",
+                }
+            )
         ops, rej = validate_operations(raw_ops, blocks_summary, has_sel)
         if ops:
             cnt = len(ops)
-            return _resp("edit", f"Оформил выделенный фрагмент как кнопку ({cnt} эл.). Можно отменить ниже.", ops, rej)
+            return _resp(
+                "edit",
+                f"Оформил выделенный фрагмент как кнопку ({cnt} эл.). Можно отменить ниже.",
+                ops,
+                rej,
+            )
 
     # 3b. Добавить кнопку
-    if "кнопк" in low and any(w in low for w in ("сделай", "добавь", "поставь", "создай", "вставь")):
+    if "кнопк" in low and any(
+        w in low for w in ("сделай", "добавь", "поставь", "создай", "вставь")
+    ):
         btn_text = quoted
         if not btn_text:
             m_btn = re.search(
                 r"кнопк[уаиы]?\s+([А-Яа-яЁёA-Za-z0-9][А-Яа-яЁёA-Za-z0-9\s-]{0,35}?)(?:\s+(?:под|над|после|перед|в|на|с|для|цвета)\b|[.,!?]|$)",
                 msg,
-                re.I,
+                re.IGNORECASE,
             )
             if m_btn:
-                cand = m_btn.group(1).strip(" «»\"\'.,!?")
-                if cand and cand.lower() not in ("новую", "большую", "яркую", "красивую"):
+                cand = m_btn.group(1).strip(" «»\"'.,!?")
+                if cand and cand.lower() not in (
+                    "новую",
+                    "большую",
+                    "яркую",
+                    "красивую",
+                ):
                     btn_text = cand[0].upper() + cand[1:]
         btn_text = _clean_text(btn_text or "Записаться", 40)
         bg = color_info[0] if color_info else "#0b67f5"
@@ -1857,13 +2099,20 @@ def _fallback_chat(message: str,
         elif has_sel and any(w in low for w in ("под этим", "после этого", "рядом")):
             pos = "after"
             target_sel = "__SELECTED__"
-        raw_ops = [{
-            "op": "add",
-            "block": {"type": "button", "text": btn_text, "color": fg, "bg_color": bg},
-            "position": pos,
-            "target_selector": target_sel,
-            "summary": f"Добавлена кнопка «{btn_text}»",
-        }]
+        raw_ops = [
+            {
+                "op": "add",
+                "block": {
+                    "type": "button",
+                    "text": btn_text,
+                    "color": fg,
+                    "bg_color": bg,
+                },
+                "position": pos,
+                "target_selector": target_sel,
+                "summary": f"Добавлена кнопка «{btn_text}»",
+            }
+        ]
         ops, rej = validate_operations(raw_ops, blocks_summary, has_sel)
         if ops:
             where_txt = " под заголовком" if pos == "after" and target_sel else ""
@@ -1891,20 +2140,39 @@ def _fallback_chat(message: str,
                 "bg_color": "#f8fafc",
             }
             blk_name = "форму записи"
-        elif any(w in low for w in ("карточ", "цен", "тариф", "программ", "услуг", "отзыв")):
+        elif any(
+            w in low for w in ("карточ", "цен", "тариф", "программ", "услуг", "отзыв")
+        ):
             is_rev = "отзыв" in low
             add_blk = {
                 "type": "cards",
-                "title": quoted or ("Отзывы участников" if is_rev else "Программы и цены"),
+                "title": quoted
+                or ("Отзывы участников" if is_rev else "Программы и цены"),
                 "items": (
                     [
-                        {"title": "Анна, студентка", "text": "Понятные занятия и быстрая обратная связь.", "meta": "5/5"},
-                        {"title": "Дмитрий", "text": "Собрал первый проект за месяц.", "meta": "5/5"},
+                        {
+                            "title": "Анна, студентка",
+                            "text": "Понятные занятия и быстрая обратная связь.",
+                            "meta": "5/5",
+                        },
+                        {
+                            "title": "Дмитрий",
+                            "text": "Собрал первый проект за месяц.",
+                            "meta": "5/5",
+                        },
                     ]
                     if is_rev
                     else [
-                        {"title": "Базовый", "text": "Основные занятия и проверка практики", "meta": "Бесплатно"},
-                        {"title": "Продвинутый", "text": "Проекты с наставником и разбор", "meta": "3 900 ₽"},
+                        {
+                            "title": "Базовый",
+                            "text": "Основные занятия и проверка практики",
+                            "meta": "Бесплатно",
+                        },
+                        {
+                            "title": "Продвинутый",
+                            "text": "Проекты с наставником и разбор",
+                            "meta": "3 900 ₽",
+                        },
                     ]
                 ),
                 "color": "#0f172a",
@@ -1938,19 +2206,23 @@ def _fallback_chat(message: str,
             blk_name = "текстовый блок"
 
         if add_blk:
-            raw_ops = [{
-                "op": "add",
-                "block": add_blk,
-                "position": "end",
-                "target_selector": "",
-                "summary": f"Добавлен {blk_name}",
-            }]
+            raw_ops = [
+                {
+                    "op": "add",
+                    "block": add_blk,
+                    "position": "end",
+                    "target_selector": "",
+                    "summary": f"Добавлен {blk_name}",
+                }
+            ]
             ops, rej = validate_operations(raw_ops, blocks_summary, has_sel)
             if ops:
                 return _resp("edit", f"Добавил {blk_name} на страницу.", ops, rej)
 
     # 3d. Изменить цвет / фон
-    if color_info and any(w in low for w in ("цвет", "фон", "поменяй", "измени", "сделай", "перекрась")):
+    if color_info and any(
+        w in low for w in ("цвет", "фон", "поменяй", "измени", "сделай", "перекрась")
+    ):
         hx, is_dark = color_info
         role = "header"
         is_bg = True
@@ -1973,42 +2245,52 @@ def _fallback_chat(message: str,
             role = "selected"
             is_bg = "текст" not in low
 
-        target = selected if role == "selected" else _find_block_by_role(blocks_summary, role, selected)
+        target = (
+            selected
+            if role == "selected"
+            else _find_block_by_role(blocks_summary, role, selected)
+        )
         if target and target.get("selector"):
-            style: Dict[str, str] = {}
+            style: dict[str, str] = {}
             if is_bg:
                 style["backgroundColor"] = hx
                 style["color"] = "#ffffff" if is_dark else "#0f172a"
             else:
                 style["color"] = hx
-            raw_ops = [{
-                "op": "update",
-                "target_selector": target["selector"],
-                "style": style,
-                "summary": f"Изменён цвет ({hx})",
-            }]
+            raw_ops = [
+                {
+                    "op": "update",
+                    "target_selector": target["selector"],
+                    "style": style,
+                    "summary": f"Изменён цвет ({hx})",
+                }
+            ]
             ops, rej = validate_operations(raw_ops, blocks_summary, has_sel)
             if ops:
                 return _resp("edit", f"Поменял цвет на {hx}.", ops, rej)
 
     # 3e. Изменить размер шрифта
-    if any(w in low for w in ("крупн", "больш", "увелич", "мельч", "меньш", "уменьш")) and any(
-        w in low for w in ("текст", "шрифт", "заголов", "кнопк", "букв")
-    ):
+    if any(
+        w in low for w in ("крупн", "больш", "увелич", "мельч", "меньш", "уменьш")
+    ) and any(w in low for w in ("текст", "шрифт", "заголов", "кнопк", "букв")):
         bigger = any(w in low for w in ("крупн", "больш", "увелич"))
-        role = "heading" if "заголов" in low else ("button" if "кнопк" in low else "text")
+        role = (
+            "heading" if "заголов" in low else ("button" if "кнопк" in low else "text")
+        )
         target = _find_block_by_role(blocks_summary, role, selected)
         if target and target.get("selector"):
             cur_fs = str(target.get("fontSize") or "16px")
             m_px = re.search(r"(\d+)", cur_fs)
             base_px = int(m_px.group(1)) if m_px else (24 if role == "heading" else 16)
             new_px = max(12, min(48, base_px + (4 if bigger else -3)))
-            raw_ops = [{
-                "op": "update",
-                "target_selector": target["selector"],
-                "style": {"fontSize": f"{new_px}px"},
-                "summary": f"Размер шрифта изменён на {new_px}px",
-            }]
+            raw_ops = [
+                {
+                    "op": "update",
+                    "target_selector": target["selector"],
+                    "style": {"fontSize": f"{new_px}px"},
+                    "summary": f"Размер шрифта изменён на {new_px}px",
+                }
+            ]
             ops, rej = validate_operations(raw_ops, blocks_summary, has_sel)
             if ops:
                 return _resp("edit", f"Изменил размер шрифта на {new_px}px.", ops, rej)
@@ -2019,35 +2301,53 @@ def _fallback_chat(message: str,
     ):
         new_txt = quoted
         if not new_txt:
-            m_na = re.search(r"\bна\s+(.{2,120})$", msg, re.I)
+            m_na = re.search(r"\bна\s+(.{2,120})$", msg, re.IGNORECASE)
             if m_na:
-                new_txt = _clean_text(m_na.group(1).strip(" «»\"\'"), 120)
+                new_txt = _clean_text(m_na.group(1).strip(" «»\"'"), 120)
         if new_txt:
-            role = "heading" if "заголов" in low else ("button" if "кнопк" in low else "text")
+            role = (
+                "heading"
+                if "заголов" in low
+                else ("button" if "кнопк" in low else "text")
+            )
             target = _find_block_by_role(blocks_summary, role, selected)
             if target and target.get("selector"):
-                raw_ops = [{
-                    "op": "update",
-                    "target_selector": target["selector"],
-                    "text": new_txt,
-                    "summary": f"Текст изменён на «{new_txt[:40]}»",
-                }]
+                raw_ops = [
+                    {
+                        "op": "update",
+                        "target_selector": target["selector"],
+                        "text": new_txt,
+                        "summary": f"Текст изменён на «{new_txt[:40]}»",
+                    }
+                ]
                 ops, rej = validate_operations(raw_ops, blocks_summary, has_sel)
                 if ops:
                     return _resp("edit", f"Обновил текст на «{new_txt}».", ops, rej)
 
     # 3g. Переместить выбранный блок
-    if any(w in low for w in ("подним", "выше", "вверх", "опуст", "ниже", "вниз")) and has_sel:
-        direction = "up" if any(w in low for w in ("подним", "выше", "вверх")) else "down"
-        raw_ops = [{
-            "op": "move",
-            "target_selector": "__SELECTED__",
-            "direction": direction,
-            "summary": f"Блок перемещён {'выше' if direction == 'up' else 'ниже'}",
-        }]
+    if (
+        any(w in low for w in ("подним", "выше", "вверх", "опуст", "ниже", "вниз"))
+        and has_sel
+    ):
+        direction = (
+            "up" if any(w in low for w in ("подним", "выше", "вверх")) else "down"
+        )
+        raw_ops = [
+            {
+                "op": "move",
+                "target_selector": "__SELECTED__",
+                "direction": direction,
+                "summary": f"Блок перемещён {'выше' if direction == 'up' else 'ниже'}",
+            }
+        ]
         ops, rej = validate_operations(raw_ops, blocks_summary, has_sel)
         if ops:
-            return _resp("edit", f"Переместил выбранный блок {'выше' if direction == 'up' else 'ниже'}.", ops, rej)
+            return _resp(
+                "edit",
+                f"Переместил выбранный блок {'выше' if direction == 'up' else 'ниже'}.",
+                ops,
+                rej,
+            )
 
     # 4. Ответ из FAQ
     faq = answer_constructor_question(
@@ -2056,15 +2356,16 @@ def _fallback_chat(message: str,
     )
     return _resp(
         "question",
-        faq.get("answer") or "Могу ответить на вопрос о сайте или сделать точечную правку (например «сделай кнопку Записаться»).",
+        faq.get("answer")
+        or "Могу ответить на вопрос о сайте или сделать точечную правку (например «сделай кнопку Записаться»).",
         proposed=faq.get("proposed_change"),
     )
 
 
 def handle_constructor_chat(
-    payload: Dict[str, Any],
-    api_override: Optional[dict] = None,
-) -> Dict[str, Any]:
+    payload: dict[str, Any],
+    api_override: dict | None = None,
+) -> dict[str, Any]:
     """
     Единый чат конструктора (POST /api/constructor/chat).
     Поддерживает два намерения: question (вопрос) и edit (точечная правка существующего сайта).
@@ -2079,10 +2380,15 @@ def handle_constructor_chat(
         blocks_summary = []
     raw_sel_list = payload.get("selected_elements")
     selected_elements = [
-        item for item in (raw_sel_list if isinstance(raw_sel_list, list) else [])
+        item
+        for item in (raw_sel_list if isinstance(raw_sel_list, list) else [])
         if isinstance(item, dict) and item.get("selector")
     ][:10]
-    selected = payload.get("selected") if isinstance(payload.get("selected"), dict) else (selected_elements[0] if selected_elements else None)
+    selected = (
+        payload.get("selected")
+        if isinstance(payload.get("selected"), dict)
+        else (selected_elements[0] if selected_elements else None)
+    )
     has_sel = bool((selected and selected.get("selector")) or selected_elements)
     history = payload.get("history") if isinstance(payload.get("history"), list) else []
 
@@ -2142,12 +2448,17 @@ def handle_constructor_chat(
         else None
     )
     compact_hist = [
-        {"role": str(m.get("role", "user")), "text": _clean_text(m.get("text", ""), 140)}
+        {
+            "role": str(m.get("role", "user")),
+            "text": _clean_text(m.get("text", ""), 140),
+        }
         for m in history[-4:]
         if isinstance(m, dict) and m.get("text")
     ]
 
-    schema_hint = '{"intent":"question"|"edit","reply":"текст на русском","operations":[...]}'
+    schema_hint = (
+        '{"intent":"question"|"edit","reply":"текст на русском","operations":[...]}'
+    )
     sys_prompt = (
         "Ты помощник конструктора существующего сайта. Верни СТРОГО один JSON-объект без markdown.\n"
         "Ты НЕ создаёшь новый сайт с нуля. Если пользователь просит создать новый сайт, верни intent=question и вежливо объясни, что это не твоя функция.\n"
@@ -2155,15 +2466,15 @@ def handle_constructor_chat(
         "- question: вопрос или просьба совета без изменения страницы.\n"
         "- edit: точечная правка текущей страницы (добавить кнопку/блок, поменять цвет/текст/размер, удалить/переместить блок).\n\n"
         "Схема JSON:\n"
-        "1) question: {\"intent\":\"question\",\"reply\":\"короткий ответ на русском\"}\n"
-        "2) edit: {\"intent\":\"edit\",\"reply\":\"что сделано\",\"operations\":[...]}\n"
+        '1) question: {"intent":"question","reply":"короткий ответ на русском"}\n'
+        '2) edit: {"intent":"edit","reply":"что сделано","operations":[...]}\n'
         "   Операции:\n"
-        "   - {\"op\":\"add\",\"position\":\"end\"|\"start\"|\"after\"|\"before\",\"target_selector\":\"селектор из списка или ''\",\"block\":{\"type\":\"button\"|\"heading\"|\"text\"|\"cards\"|\"form\"|\"footer\"|\"image\"|\"hero\",...},\"summary\":\"...\"}\n"
-        "   - {\"op\":\"update\",\"target_selector\":\"селектор из списка\",\"text\":\"опц\",\"style\":{\"color\":\"#hex\",\"backgroundColor\":\"#hex\",\"fontSize\":\"18px\"},\"summary\":\"...\"}\n"
-        "   - {\"op\":\"remove\",\"target_selector\":\"селектор из списка\",\"summary\":\"...\"}\n"
-        "   - {\"op\":\"move\",\"target_selector\":\"селектор из списка\",\"direction\":\"up\"|\"down\",\"summary\":\"...\"}\n"
+        '   - {"op":"add","position":"end"|"start"|"after"|"before","target_selector":"селектор из списка или \'\'","block":{"type":"button"|"heading"|"text"|"cards"|"form"|"footer"|"image"|"hero",...},"summary":"..."}\n'
+        '   - {"op":"update","target_selector":"селектор из списка","text":"опц","style":{"color":"#hex","backgroundColor":"#hex","fontSize":"18px"},"summary":"..."}\n'
+        '   - {"op":"remove","target_selector":"селектор из списка","summary":"..."}\n'
+        '   - {"op":"move","target_selector":"селектор из списка","direction":"up"|"down","summary":"..."}\n'
         "   Запрещён HTML/JS. Селекторы бери ТОЛЬКО из blocks_summary.\n\n"
-        "Пример edit: {\"intent\":\"edit\",\"reply\":\"Добавил кнопку Записаться под заголовком.\",\"operations\":[{\"op\":\"add\",\"position\":\"after\",\"target_selector\":\"h1\",\"block\":{\"type\":\"button\",\"text\":\"Записаться\",\"color\":\"#ffffff\",\"bg_color\":\"#0b67f5\"},\"summary\":\"Добавлена кнопка «Записаться»\"}]}"
+        'Пример edit: {"intent":"edit","reply":"Добавил кнопку Записаться под заголовком.","operations":[{"op":"add","position":"after","target_selector":"h1","block":{"type":"button","text":"Записаться","color":"#ffffff","bg_color":"#0b67f5"},"summary":"Добавлена кнопка «Записаться»"}]}'
     )
     usr_prompt = json.dumps(
         {
@@ -2191,7 +2502,11 @@ def handle_constructor_chat(
             ai_down["connected"] = False
             ai_down["mode"] = "template"
             ai_down["label"] = "ИИ не подключён (режим шаблонов)"
-        note = FALLBACK_LABEL if not ai_down.get("connected") else f"Ответ по шаблону ({err})"
+        note = (
+            FALLBACK_LABEL
+            if not ai_down.get("connected")
+            else f"Ответ по шаблону ({err})"
+        )
         return _fallback_chat(
             message=message,
             blocks_summary=blocks_summary,
@@ -2214,13 +2529,19 @@ def handle_constructor_chat(
             "ai_status": ai_status,
         }
     if intent not in ("question", "edit"):
-        intent = "edit" if (isinstance(llm_res.get("operations"), list) and llm_res["operations"]) else "question"
+        intent = (
+            "edit"
+            if (isinstance(llm_res.get("operations"), list) and llm_res["operations"])
+            else "question"
+        )
 
     reply = _clean_text(llm_res.get("reply") or llm_res.get("answer") or "", 900)
 
     if intent == "edit":
         raw_ops = llm_res.get("operations")
-        ops, rejected = validate_operations(raw_ops, blocks_summary=blocks_summary, has_selected=has_sel)
+        ops, rejected = validate_operations(
+            raw_ops, blocks_summary=blocks_summary, has_selected=has_sel
+        )
         if not ops and rejected > 0:
             return {
                 "ok": False,
@@ -2236,7 +2557,8 @@ def handle_constructor_chat(
             return {
                 "ok": True,
                 "intent": "question",
-                "reply": reply or "Не удалось подобрать точную правку. Уточните, какой блок нужно изменить.",
+                "reply": reply
+                or "Не удалось подобрать точную правку. Уточните, какой блок нужно изменить.",
                 "operations": [],
                 "rejected_ops": rejected,
                 "proposed_change": None,
