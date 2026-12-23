@@ -1,3 +1,4 @@
+import hashlib
 import json
 import mimetypes
 import os
@@ -46,10 +47,13 @@ from backend.llm_service import (
     _parse_editor_response,
     build_editor_prompt,
     clarify_task,
+    default_agent_mode,
     load_env_config,
     run_editor_agent,
     run_reviewer_agent,
 )
+from backend.ollama_agent import AgentError
+from backend.site_advice import site_suggestions
 from backend.sandbox import (
     ALLOWED_FILES,
     PRIMARY_SITE_SLUG,
@@ -63,6 +67,11 @@ from backend.sandbox import (
 )
 
 FRONTEND_DIR = ROOT_DIR / "frontend"
+
+
+def _file_digest(content):
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
 
 
 class AppHandler(BaseHTTPRequestHandler):
@@ -159,6 +168,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     "allowed_files": get_site_allowed_files(slug),
                     "has_env_api_key": bool(cfg.get("LLM_API_KEY")),
                     "default_model": cfg.get("LLM_MODEL", "openai/gpt-4o-mini"),
+                    "default_agent_mode": default_agent_mode(),
                     "default_base_url": cfg.get("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
                 }
             )
@@ -264,6 +274,11 @@ class AppHandler(BaseHTTPRequestHandler):
                     return self._send_json({"error": "Сайт не найден"}, 404)
                 slug = site_obj["slug"]
                 s_action = parts[3]
+                if s_action == "suggestions":
+                    if default_agent_mode() != "api":
+                        return self._send_json({"error": "Для подсказок нужен локальный Qwen."}, 409)
+                    findings = site_suggestions(load_env_config(), list_tasks(site_id=int(parts[2])), read_workspace_files(site_slug=slug))
+                    return self._send_json({"suggestions": findings})
                 if s_action == "fork":
                     fork_name = str(body.get("name", "experiment")).strip()
                     base_ref = str(body.get("base_ref", "HEAD")).strip()
@@ -310,9 +325,27 @@ class AppHandler(BaseHTTPRequestHandler):
                     return self._send_json({"error": "Задача не найдена"}, 404)
                 slug = task.get("site_slug", PRIMARY_SITE_SLUG)
 
-                if action == "clarify":
-                    mode = body.get("mode", "demo")
-                    draft = clarify_task(task, mode=mode, api_override=body.get("api_config"))
+                if action == "answer":
+                    question = body.get("question")
+                    answer = body.get("answer")
+                    if question not in task["unresolved_critical_questions"] or not isinstance(answer, str) or not answer.strip():
+                        return self._send_json({"error": "Выберите открытый вопрос и введите ответ."}, 400)
+                    add_audit(task_id, "question_answered", "Человек", "Получен ответ на вопрос: " + question,
+                              {"question": question, "answer": answer.strip()[:1600]})
+                    task = get_task_detail(task_id)
+
+                if action in ("clarify", "answer"):
+                    mode = body.get("mode", default_agent_mode())
+                    if action == "answer" and default_agent_mode() == "demo" and mode == "demo":
+                        answer = body["answer"].strip()[:1600]
+                        draft = {
+                            "change": task["change"] + "\nУточнение заказчика: " + answer,
+                            "unresolved_critical_questions": [
+                                item for item in task["unresolved_critical_questions"] if item != body["question"]
+                            ],
+                        }
+                    else:
+                        draft = clarify_task(task, mode=mode, api_override=body.get("api_config"))
                     # Убеждаемся, что предложенные файлы существуют в песочнице этого сайта
                     allowed_here = set(get_site_allowed_files(slug))
                     if draft.get("files"):
@@ -363,7 +396,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     if not gate["can_handover"]:
                         return self._send_json({"error": "Передача агенту заблокирована: " + " ".join(gate["reasons"])}, 400)
 
-                    mode = body.get("mode", "demo")
+                    mode = body.get("mode", default_agent_mode())
                     simulate_error = bool(body.get("simulate_error", False))
                     rejection_comment = str(body.get("rejection_comment", "")).strip()
                     if not rejection_comment and task["attempts"]:
@@ -375,30 +408,47 @@ class AppHandler(BaseHTTPRequestHandler):
                     update_task_fields(task_id, {"status": "in_progress", "in_chat": True})
                     add_audit(task_id, "agent_started", "Человек → Агент", f"Запущена попытка #{next_num} (режим: {mode}).")
 
-                    ws_files = read_workspace_files(site_slug=slug)
-                    agent_res = run_editor_agent(
-                        task=task,
-                        workspace_files=ws_files,
-                        mode=mode,
-                        attempt_number=next_num,
-                        rejection_comment=rejection_comment,
-                        simulate_error=simulate_error,
-                        api_override=body.get("api_config"),
-                    )
-                    return self._save_attempt_response(
-                        task,
-                        mode,
-                        agent_res["model_name"],
-                        agent_res["summary"],
-                        agent_res["files"],
-                        body,
-                    )
+                    try:
+                        ws_files = read_workspace_files(site_slug=slug)
+                        agent_res = run_editor_agent(
+                            task=task,
+                            workspace_files=ws_files,
+                            mode=mode,
+                            attempt_number=next_num,
+                            rejection_comment=rejection_comment,
+                            simulate_error=simulate_error,
+                            api_override=body.get("api_config"),
+                        )
+                        return self._save_attempt_response(
+                            task,
+                            mode,
+                            agent_res["model_name"],
+                            agent_res["summary"],
+                            agent_res["files"],
+                            body,
+                            model_input=ws_files,
+                        )
+                    except (AgentError, SandboxViolation, RuntimeError) as error:
+                        update_task_fields(task_id, {"status": task["status"]})
+                        add_audit(task_id, "agent_failed", "Агент", str(error))
+                        raise
 
                 if action == "attempts" and len(parts) == 6 and parts[4].isdigit():
                     att_num = int(parts[4])
                     sub_action = parts[5]
 
                     if sub_action == "accept":
+                        attempt = next((item for item in task["attempts"] if item["number"] == att_num), None)
+                        if (not attempt or attempt["decision"] != "pending" or task["status"] != "review"
+                                or not evaluate_handover_gate(task)["can_handover"]):
+                            return self._send_json({"error": "Принять можно только готовую попытку подтверждённой задачи."}, 409)
+                        baseline = next((
+                            item["details"].get("base_hashes", {}) for item in task["audit_log"]
+                            if item["event_type"] == "attempt_ready" and item["details"].get("attempt") == att_num
+                        ), {})
+                        working = read_workspace_files(site_slug=slug) if baseline else {}
+                        if any(_file_digest(working.get(name, "")) != digest for name, digest in baseline.items()):
+                            return self._send_json({"error": "После предпросмотра рабочий сайт уже изменился. Подготовьте новую попытку."}, 409)
                         proposed = get_attempt_proposed_files(task_id, att_num)
                         if not proposed:
                             return self._send_json({"error": "Попытка не найдена"}, 404)
@@ -438,7 +488,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         )
                         if body.get("rerun", True):
                             fresh_task = get_task_detail(task_id)
-                            mode = body.get("mode", "demo")
+                            mode = body.get("mode", default_agent_mode())
                             ws_files = read_workspace_files(site_slug=slug)
                             next_num = len(fresh_task["attempts"]) + 1
                             agent_res = run_editor_agent(
@@ -457,6 +507,7 @@ class AppHandler(BaseHTTPRequestHandler):
                                 agent_res["summary"],
                                 agent_res["files"],
                                 body,
+                                model_input=ws_files,
                             )
 
                         updated = get_task_detail(task_id)
@@ -494,6 +545,8 @@ class AppHandler(BaseHTTPRequestHandler):
                     updated["gate"] = evaluate_handover_gate(updated)
                     return self._send_json(updated)
 
+        except AgentError as e:
+            return self._send_json({"error": str(e)}, 422)
         except SandboxViolation as e:
             return self._send_json({"error": f"Блокировка песочницы: {e}"}, 400)
         except Exception as e:
@@ -501,11 +554,15 @@ class AppHandler(BaseHTTPRequestHandler):
 
         self.send_error(404, "Not found")
 
-    def _save_attempt_response(self, task, mode, model_name, summary, proposed_files, body):
+    def _save_attempt_response(self, task, mode, model_name, summary, proposed_files, body, model_input=None):
         task_id = task["id"]
         slug = task.get("site_slug", PRIMARY_SITE_SLUG)
         next_num = len(task["attempts"]) + 1
         ws_files = read_workspace_files(site_slug=slug)
+        if model_input is not None and any(
+            ws_files.get(name) != model_input.get(name) for name in proposed_files
+        ):
+            raise AgentError("Рабочий сайт изменился во время подготовки правки. Запустите агента ещё раз.")
         staged = materialize_staging(
             task_id, next_num, proposed_files, task.get("files") or [], site_slug=slug
         )
@@ -545,7 +602,12 @@ class AppHandler(BaseHTTPRequestHandler):
             "attempt_ready",
             f"Агент ({model_name})",
             f"Попытка #{att_num} готова к проверке: {summary}",
-            {"changed_files": staged["changed_files"], "out_of_scope_files": staged["out_of_scope_files"]},
+            {
+                "changed_files": staged["changed_files"],
+                "out_of_scope_files": staged["out_of_scope_files"],
+                "attempt": att_num,
+                "base_hashes": {name: _file_digest(ws_files.get(name, "")) for name in staged["changed_files"]},
+            },
         )
         updated = get_task_detail(task_id)
         updated["gate"] = evaluate_handover_gate(updated)

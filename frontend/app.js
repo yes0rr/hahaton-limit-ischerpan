@@ -108,8 +108,11 @@
   }
 
   function loadApiConfig() {
+    if (state.defaultAgentMode === "api") {
+      return { mode: "api", base_url: "", model: "", api_key: "" };
+    }
     const saved = loadJson(sessionStorage, SESSION_API_CFG, null);
-    return saved || { mode: "demo", base_url: "", model: "", api_key: "" };
+    return saved || { mode: state.defaultAgentMode, base_url: "", model: "", api_key: "" };
   }
 
   function saveApiConfig(cfg) {
@@ -139,6 +142,8 @@
     profile: loadJson(localStorage, STORAGE_PROFILE, null),
     settings: Object.assign(defaultSettings(), loadJson(localStorage, STORAGE_SETTINGS, {})),
     onboarded: localStorage.getItem(STORAGE_ONBOARDED) === "1",
+    secureLogin: false,
+    demoAccount: false,
     authTab: "login", // login | register
     authError: "",
     showPass1: false,
@@ -160,6 +165,7 @@
     versionTree: null,
     allowedFiles: ["index.html", "lesson.html", "signup.html", "about.html", "styles.css", "catalog.js"],
     hasEnvApiKey: false,
+    defaultAgentMode: "demo",
     defaultModel: "openai/gpt-4o-mini",
     defaultBaseUrl: "https://openrouter.ai/api/v1",
 
@@ -256,6 +262,7 @@
       ? data.allowed_files
       : ["index.html"];
     state.hasEnvApiKey = Boolean(data.has_env_api_key);
+    state.defaultAgentMode = data.default_agent_mode === "api" ? "api" : "demo";
     if (data.default_model) state.defaultModel = data.default_model;
     if (data.default_base_url) state.defaultBaseUrl = data.default_base_url;
 
@@ -384,6 +391,18 @@
   }
 
   function openApiModal() {
+    if (state.demoAccount) {
+      return openModal({
+        title: "Модель на сервере",
+        bodyHtml: '<div class="alert-box info">В рабочей панели команды подключён Qwen. Демо-аккаунт предназначен для просмотра учебного сайта. Чтобы отправить запрос модели и подготовить правку, войдите в аккаунт команды.</div>',
+      });
+    }
+    if (state.defaultAgentMode === "api") {
+      return openModal({
+        title: "Модель на сервере",
+        bodyHtml: `<div class="alert-box info">Активная модель: <b>${esc(state.defaultModel)}</b> через локальную Ollama. Для работы в панели ключ API не нужен.</div>`,
+      });
+    }
     const cfg = loadApiConfig();
     openModal({
       title: "Настройки API модели",
@@ -1202,6 +1221,36 @@
     });
   }
 
+  async function handleSiteSuggestions() {
+    const site = getActiveSite();
+    if (!site) return;
+    await withBusy("Изучаю недавние правки и страницы...", async () => {
+      const result = await api(`/api/sites/${site.id}/suggestions`, {
+        method: "POST", body: "{}",
+      });
+      const items = result.suggestions || [];
+      openModal({
+        title: "Предложения Qwen",
+        bodyHtml: items.length ? items.map((item, index) => `
+          <div class="field">
+            <strong>${esc(item.title)}</strong>
+            <p>${esc(item.evidence)}</p>
+            <p>${esc(item.request)}</p>
+            <button type="button" class="btn btn-outline btn-sm" data-use-suggestion="${index}">Вставить в черновик</button>
+          </div>`).join("") : "<p>Пока нет улучшений, которые можно обосновать по страницам и истории.</p>",
+        onMount: (root) => {
+          root.querySelectorAll("[data-use-suggestion]").forEach((button) => {
+            button.onclick = () => {
+              state.composerText = items[Number(button.dataset.useSuggestion)].request;
+              closeModal();
+              render();
+            };
+          });
+        },
+      });
+    });
+  }
+
   async function handleClarifyTask(taskId) {
     await withBusy("Уточняю задачу...", async () => {
       await api(`/api/tasks/${taskId}/clarify`, {
@@ -1297,20 +1346,18 @@
   }
 
   async function handleResolveQuestion(task, qIndex, answerText) {
-    const remaining = (task.unresolved_critical_questions || []).filter((_, i) => i !== qIndex);
-    const updatedChange = answerText
-      ? ((task.change || "") + (task.change ? " " : "") + "Уточнение: " + answerText)
-      : (task.change || "");
-    await withBusy("Сохраняю ответ...", async () => {
-      await api(`/api/tasks/${task.id}`, {
-        method: "PUT",
-        body: JSON.stringify({
-          unresolved_critical_questions: remaining,
-          change: updatedChange,
-        }),
+    const question = task.unresolved_critical_questions?.[qIndex];
+    if (!question || !answerText.trim()) {
+      toast("Введите ответ на уточняющий вопрос", "error");
+      return;
+    }
+    await withBusy("Учитываю ответ в карточке...", async () => {
+      await api(`/api/tasks/${task.id}/answer`, {
+        method: "POST",
+        body: JSON.stringify({ ...buildApiPayload(), question, answer: answerText.trim() }),
       });
       await loadServerState(state.activeSiteId, task.id);
-      toast("Ответ учтён в карточке задачи", "success");
+      toast("Карточка обновлена с учётом ответа", "success");
     });
   }
 
@@ -1346,7 +1393,8 @@
 
   // ===== RENDER: AUTH =====
   function renderAuth() {
-    const isReg = state.authTab === "register";
+    const secure = state.secureLogin;
+    const isReg = !secure && state.authTab === "register";
     return `
       <div class="auth-page">
         <header class="auth-header">
@@ -1362,12 +1410,12 @@
         <main class="auth-main">
           <section class="auth-card">
             <h1>${isReg ? "Создайте аккаунт" : "Добро пожаловать"}</h1>
-            <p class="auth-lead">${isReg ? "Зарегистрируйтесь, чтобы начать работать с сайтами" : "Войдите или создайте аккаунт, чтобы работать с сайтами и правками"}</p>
+            <p class="auth-lead">${isReg ? "Зарегистрируйтесь, чтобы начать работать с сайтами" : "Войдите, чтобы работать с сайтами и правками"}</p>
 
-            <div class="seg-tabs">
+            ${secure ? "" : `<div class="seg-tabs">
               <button type="button" class="seg-tab ${!isReg ? "active" : ""}" id="tabLogin">Войти</button>
               <button type="button" class="seg-tab ${isReg ? "active" : ""}" id="tabRegister">Создать аккаунт</button>
-            </div>
+            </div>`}
 
             <form id="authForm" novalidate>
               ${isReg ? `
@@ -1378,8 +1426,8 @@
               ` : ""}
 
               <div class="field">
-                <label for="authEmail">Электронная почта</label>
-                <input id="authEmail" type="email" class="input" placeholder="name@example.com" autocomplete="email" />
+                <label for="authEmail">${secure ? "Логин" : "Электронная почта"}</label>
+                <input id="authEmail" type="${secure ? "text" : "email"}" class="input" placeholder="${secure ? "Логин команды" : "name@example.com"}" autocomplete="username" />
               </div>
 
               <div class="field">
@@ -1409,11 +1457,15 @@
               <button type="submit" class="btn btn-green btn-full">${isReg ? "Создать аккаунт" : "Войти"}</button>
             </form>
 
-            <div class="auth-divider">или продолжить с</div>
+            ${secure ? `
+              <div class="auth-divider">Учебные данные</div>
+              <button type="button" class="btn btn-outline btn-full" id="btnGuestLogin">Войти в демо</button>
+              <p class="auth-lead demo-login-note">Откроется панель с примерами отдельно от рабочей копии команды.</p>
+            ` : `<div class="auth-divider">или продолжить с</div>
             <div class="oauth-grid">
               <button type="button" class="btn btn-outline" id="oauthGoogle">${ICONS.google}<span>Google</span></button>
               <button type="button" class="btn btn-outline" id="oauthYandex">${ICONS.yandex}<span>Яндекс</span></button>
-            </div>
+            </div>`}
           </section>
 
           <aside class="auth-aside">
@@ -2007,8 +2059,9 @@
               </div>
             ` : ""}
             <div class="composer-tools">
+              ${state.defaultAgentMode === "api" && !state.demoAccount ? '<button type="button" class="btn btn-outline btn-xs" id="btnSiteSuggestions">Идеи Qwen</button>' : ""}
               <button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры T1–T8 ${state.examplesOpen ? "▴" : "▾"}</button>
-              <span style="font-size:11.5px;color:var(--text-muted)">Режим: ${loadApiConfig().mode === "api" ? "API" : "Демо"}</span>
+              <span style="font-size:11.5px;color:var(--text-muted)">${state.demoAccount ? "Демо для просмотра" : state.defaultAgentMode === "api" ? esc(state.defaultModel) : loadApiConfig().mode === "api" ? "API" : "Демо"}</span>
             </div>
             <form class="composer-bar" id="composerForm">
               <span style="color:var(--text-muted)">${ICONS.clip}</span>
@@ -2283,6 +2336,9 @@
     } else {
       app.innerHTML = renderWorkspace();
     }
+    if (state.demoAccount) {
+      app.insertAdjacentHTML("afterbegin", '<div class="demo-session-note" role="status">Демо-аккаунт · учебная копия для просмотра</div>');
+    }
     bindAppEvents();
     const feed = document.getElementById("chatFeed");
     if (feed && state.route === "workspace") {
@@ -2309,7 +2365,33 @@
     });
   }
 
+  async function doSecureLogin(path, details) {
+    try {
+      const session = await api(path, { method: "POST", body: JSON.stringify(details) });
+      state.demoAccount = session.role === "demo";
+      state.onboarded = true;
+      completeDemoLogin(session.profile.name, session.profile.email);
+    } catch (error) {
+      state.authError = error.message;
+      render();
+    }
+  }
+
+  async function endSecureLogin() {
+    if (!state.secureLogin) return true;
+    try {
+      await api("/api/session", { method: "DELETE" });
+      state.demoAccount = false;
+      return true;
+    } catch (error) {
+      toast(error.message, "error");
+      return false;
+    }
+  }
+
   function bindAuthEvents() {
+    const guest = document.getElementById("btnGuestLogin");
+    if (guest) guest.onclick = () => doSecureLogin("/api/session/demo", {});
     const tabLogin = document.getElementById("tabLogin");
     const tabReg = document.getElementById("tabRegister");
     if (tabLogin) tabLogin.onclick = () => { state.authTab = "login"; state.authError = ""; render(); };
@@ -2336,6 +2418,10 @@
         const isReg = state.authTab === "register";
         const email = (document.getElementById("authEmail").value || "").trim();
         const pass = document.getElementById("authPass").value || "";
+        if (state.secureLogin) {
+          doSecureLogin("/api/session", { username: email, password: pass });
+          return;
+        }
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
           state.authError = "Введите корректную электронную почту.";
           render();
@@ -2388,7 +2474,8 @@
 
     const menuSwitch = document.getElementById("menuSwitchProfile");
     if (menuSwitch) {
-      menuSwitch.onclick = () => {
+      menuSwitch.onclick = async () => {
+        if (!(await endSecureLogin())) return;
         state.profileMenuOpen = false;
         state.profile = null;
         localStorage.removeItem(STORAGE_PROFILE);
@@ -2398,7 +2485,8 @@
     }
     const menuLogout = document.getElementById("menuLogout");
     if (menuLogout) {
-      menuLogout.onclick = () => {
+      menuLogout.onclick = async () => {
+        if (!(await endSecureLogin())) return;
         state.profileMenuOpen = false;
         state.profile = null;
         localStorage.removeItem(STORAGE_PROFILE);
@@ -2496,6 +2584,8 @@
     if (btnAudit) btnAudit.onclick = () => openAuditModal(getActiveTask());
 
     // Quick examples T1-T8
+    const suggestions = document.getElementById("btnSiteSuggestions");
+    if (suggestions) suggestions.onclick = handleSiteSuggestions;
     const btnEx = document.getElementById("btnToggleExamples");
     if (btnEx) btnEx.onclick = () => { state.examplesOpen = !state.examplesOpen; render(); };
     const btnExEmpty = document.getElementById("btnQuickExamplesEmpty");
@@ -2712,6 +2802,18 @@
 
   // ===== INIT =====
   async function init() {
+    try {
+      const response = await fetch("/api/session", { cache: "no-store" });
+      if (response.ok) {
+        const session = await response.json();
+        state.secureLogin = true;
+        state.profile = session.profile;
+        state.demoAccount = session.role === "demo";
+        if (state.demoAccount) state.onboarded = true;
+      }
+    } catch (error) {
+      state.profile = null;
+    }
     render();
     if (state.profile) {
       try {

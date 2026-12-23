@@ -11,7 +11,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .sandbox import ALLOWED_FILES, ROOT_DIR
+from . import ollama_agent
+from .sandbox import ALLOWED_FILES, ROOT_DIR, read_workspace_files
 
 # Кэш OAuth-токенов GigaChat: {auth_key: (access_token, expires_at_sec)}
 _GIGACHAT_TOKEN_CACHE: Dict[str, Tuple[str, float]] = {}
@@ -20,9 +21,9 @@ _GIGACHAT_TOKEN_CACHE: Dict[str, Tuple[str, float]] = {}
 def load_env_config() -> Dict[str, str]:
     env_path = ROOT_DIR / ".env"
     cfg = {
-        "LLM_BASE_URL": os.environ.get("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
+        "LLM_BASE_URL": os.environ.get("LLM_BASE_URL", ""),
         "LLM_API_KEY": os.environ.get("LLM_API_KEY", ""),
-        "LLM_MODEL": os.environ.get("LLM_MODEL", "openai/gpt-4o-mini"),
+        "LLM_MODEL": os.environ.get("LLM_MODEL", ""),
     }
     if env_path.exists():
         for line in env_path.read_text(encoding="utf-8").splitlines():
@@ -33,6 +34,27 @@ def load_env_config() -> Dict[str, str]:
             k, v = k.strip(), v.strip().strip('"').strip("'")
             if k in cfg and not cfg[k]:
                 cfg[k] = v
+    cfg["LLM_BASE_URL"] = cfg["LLM_BASE_URL"] or "https://openrouter.ai/api/v1"
+    cfg["LLM_MODEL"] = cfg["LLM_MODEL"] or "openai/gpt-4o-mini"
+    return cfg
+
+
+def default_agent_mode():
+    return "api" if ollama_agent.endpoint(load_env_config()["LLM_BASE_URL"]) else "demo"
+
+
+def model_config(api_override):
+    cfg = load_env_config()
+    # A configured local model is a server-side integration, not a browser-controlled URL.
+    if not ollama_agent.endpoint(cfg["LLM_BASE_URL"]) and isinstance(api_override, dict):
+        for env_name, client_name in (("LLM_BASE_URL", "base_url"), ("LLM_MODEL", "model"), ("LLM_API_KEY", "api_key")):
+            value = api_override.get(env_name) or api_override.get(client_name)
+            if value and isinstance(value, str):
+                cfg[env_name] = value.strip()
+        if cfg["LLM_BASE_URL"] != load_env_config()["LLM_BASE_URL"] and not (
+            api_override.get("LLM_API_KEY") or api_override.get("api_key")
+        ):
+            cfg["LLM_API_KEY"] = ""
     return cfg
 
 
@@ -358,9 +380,10 @@ def clarify_task(
     mid = task.get("source_message_id", "")
 
     if mode == "api":
-        cfg = load_env_config()
-        if api_override:
-            cfg.update({k: v for k, v in api_override.items() if v})
+        cfg = model_config(api_override)
+        if ollama_agent.endpoint(cfg["LLM_BASE_URL"]):
+            files = read_workspace_files(site_slug=task.get("site_slug") or "open-city")
+            return ollama_agent.plan(cfg, task, files)
         if cfg.get("LLM_API_KEY"):
             system = (
                 "Ты агент-аналитик веб-студии. По сообщению заказчика заполни черновик карточки задачи "
@@ -651,9 +674,9 @@ def run_editor_agent(
     api_override: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     if mode == "api":
-        cfg = load_env_config()
-        if api_override:
-            cfg.update({k: v for k, v in api_override.items() if v})
+        cfg = model_config(api_override)
+        if ollama_agent.endpoint(cfg["LLM_BASE_URL"]):
+            return ollama_agent.edit_site(cfg, task, workspace_files, rejection_comment)
         if not cfg.get("LLM_API_KEY"):
             raise RuntimeError("Не указан LLM_API_KEY. Укажите ключ в Настройках API или переключитесь на Демо-агент / Ручной режим.")
         sys_p, usr_p = build_editor_prompt(task, workspace_files, rejection_comment)
@@ -910,10 +933,8 @@ def run_reviewer_agent(
     api_override: Optional[Dict[str, str]] = None,
 ) -> List[Dict[str, str]]:
     if mode == "api":
-        cfg = load_env_config()
-        if api_override:
-            cfg.update({k: v for k, v in api_override.items() if v})
-        if cfg.get("LLM_API_KEY") and diff_text.strip():
+        cfg = model_config(api_override)
+        if not ollama_agent.endpoint(cfg["LLM_BASE_URL"]) and cfg.get("LLM_API_KEY") and diff_text.strip():
             system = (
                 "Ты независимый агент-проверяющий (code reviewer). Сравни diff с карточкой задачи. "
                 "Отметь лишние изменения (то, о чём не просили) или нарушения критериев приёмки. "
