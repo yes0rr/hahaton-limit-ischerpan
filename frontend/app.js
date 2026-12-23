@@ -2385,22 +2385,36 @@
         });
         let latest = startRes;
         const t0 = Date.now();
-        while (latest && latest.status === "in_progress" && state.runningTaskId === task.id) {
-          const sec = Math.max(1, Math.round((Date.now() - t0) / 1000));
+        const MAX_POLL_SECONDS = 600;
+        let hitPollLimit = false;
+        while (
+          latest &&
+          (latest.status === "in_progress" || (latest.agent_job && latest.agent_job.status === "running")) &&
+          state.runningTaskId === task.id
+        ) {
+          const serverSec = latest.agent_job && typeof latest.agent_job.elapsed_sec === "number"
+            ? latest.agent_job.elapsed_sec
+            : 0;
+          const sec = Math.max(1, serverSec, Math.round((Date.now() - t0) / 1000));
           const stage = (latest.agent_job && latest.agent_job.stage) || "Агент готовит правку в песочнице...";
           state.busyText = stage + " (" + sec + " сек)";
           render();
+          if (sec >= MAX_POLL_SECONDS) {
+            hitPollLimit = true;
+            break;
+          }
           await new Promise((r2) => setTimeout(r2, 750));
           if (state.runningTaskId !== task.id) break;
           latest = await refreshSingleTask(task.id);
-          if (sec >= 100) break;
         }
         await loadServerState(state.activeSiteId, task.id);
         const updated = getActiveTask();
         if (updated && updated.agent_job && updated.agent_job.status === "stopped") {
           return;
         }
-        if (updated && updated.status === "review") {
+        if (hitPollLimit && updated && updated.status === "in_progress") {
+          toast("Агент работает дольше 10 минут. Нажмите «Остановить» или дождитесь завершения.", "error");
+        } else if (updated && updated.status === "review") {
           state.previewTab = "after";
           if (updated.files && updated.files.length) {
             const htmlF = updated.files.find((f) => f.endsWith(".html"));
@@ -2409,7 +2423,7 @@
           if (state.settings.notifyAgentReady) {
             toast("Агент подготовил предложение, проверьте предпросмотр", "success");
           }
-        } else if (updated && updated.agent_job && updated.agent_job.status === "error") {
+        } else if (updated && updated.agent_job && (updated.agent_job.status === "error" || updated.agent_job.status === "timeout")) {
           toast(updated.agent_job.error || "Ошибка запуска агента. Нажмите «Повторить».", "error");
         }
       });
@@ -3061,12 +3075,35 @@
     if (state.busy) {
       const stopId = state.runningTaskId || (task && task.status === "in_progress" ? task.id : null);
       bodyBlocks += `
-        <div class="alert-box info" style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap">
+        <div class="alert-box info" id="agentBusyBanner" style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap">
           <div style="display:flex;align-items:center;gap:10px">
             <span class="spinner"></span>
-            <span>${esc(state.busyText || "Работаю...")}</span>
+            <span id="agentBusyText">${esc(state.busyText || "Работаю...")}</span>
           </div>
           ${stopId ? `<button type="button" class="btn btn-outline btn-xs" id="btnStopAgent" data-stop-task="${stopId}">Остановить</button>` : ""}
+        </div>
+      `;
+    } else if (task && task.status === "in_progress") {
+      const elapsed = task.agent_job && typeof task.agent_job.elapsed_sec === "number" ? ` (${task.agent_job.elapsed_sec} сек)` : "";
+      const stageTxt = (task.agent_job && task.agent_job.stage) || "Агент готовит правку в песочнице...";
+      bodyBlocks += `
+        <div class="alert-box info" id="agentBusyBanner" style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:10px">
+            <span class="spinner"></span>
+            <span id="agentBusyText">${esc(stageTxt + elapsed)}</span>
+          </div>
+          <button type="button" class="btn btn-outline btn-xs" id="btnStopAgent" data-stop-task="${task.id}">Остановить</button>
+        </div>
+      `;
+    } else if (task && task.agent_job && (task.agent_job.status === "error" || task.agent_job.status === "timeout")) {
+      const errReason = task.agent_job.error || "Не удалось завершить запуск агента.";
+      const canRetry = task.status === "confirmed" || task.status === "rejected";
+      bodyBlocks += `
+        <div class="alert-box danger" id="agentErrorBanner" style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap">
+          <div>
+            <strong>${esc(task.agent_job.stage || "Ошибка агента")}:</strong> ${esc(errReason)}
+          </div>
+          ${canRetry ? `<button type="button" class="btn btn-outline btn-xs" id="btnRetryAgent" data-retry-task="${task.id}">Повторить</button>` : ""}
         </div>
       `;
     }
@@ -4120,6 +4157,14 @@
       btnStopAgent.onclick = () => {
         const tid = Number(btnStopAgent.getAttribute("data-stop-task") || state.runningTaskId || 0);
         if (tid) handleStopAgent(tid);
+      };
+    }
+    const btnRetryAgent = document.getElementById("btnRetryAgent");
+    if (btnRetryAgent) {
+      btnRetryAgent.onclick = () => {
+        const tid = Number(btnRetryAgent.getAttribute("data-retry-task") || 0);
+        const t = state.tasks.find((x) => x.id === tid) || getActiveTask();
+        if (t) handleConfirmAndRun(t, false);
       };
     }
 

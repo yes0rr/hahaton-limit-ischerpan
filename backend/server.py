@@ -410,11 +410,25 @@ def _execute_agent_job(
         if _is_agent_cancelled(task_id, cancel_ev):
             cleanup_staging_attempt(task_id, next_num)
             return get_task_detail(task_id)
-        err_msg = str(e) or "Не удалось выполнить задачу агентом."
+        raw_err = str(e) or "Не удалось выполнить задачу агентом."
+        low_err = raw_err.lower()
+        is_timeout = ("timeout" in low_err) or ("timed out" in low_err) or ("таймаут" in low_err)
+        err_msg = (
+            "Агент не успел ответить за отведённое время (таймаут модели). Нажмите «Повторить»."
+            if is_timeout
+            else raw_err
+        )
         update_task_fields(task_id, {"status": prev_status})
         add_audit(task_id, "agent_error", "Агент", f"Ошибка агента: {err_msg[:300]}", user_id=uid)
-        _set_agent_job(task_id, status="error", stage="Ошибка агента", error=err_msg, finished_at=time.time())
-        raise _HttpError(err_msg, 502)
+        _set_agent_job(
+            task_id,
+            status="error",
+            stage="Таймаут модели" if is_timeout else "Ошибка агента",
+            error=err_msg,
+            reason="timeout" if is_timeout else "error",
+            finished_at=time.time(),
+        )
+        raise _HttpError(err_msg, 504 if is_timeout else 502)
 
 
 def _file_digest(content):
@@ -551,11 +565,34 @@ class AppHandler(BaseHTTPRequestHandler):
         if not task:
             return task
         job = _get_agent_job(task["id"])
-        # Если задача осталась in_progress в БД после перезапуска сервера, аккуратно возвращаем в confirmed
-        if task.get("status") == "in_progress" and (not job or job.get("status") != "running"):
-            update_task_fields(task["id"], {"status": "confirmed"})
-            task["status"] = "confirmed"
-            task["gate"] = evaluate_handover_gate(task)
+        if task.get("status") == "in_progress":
+            if not job:
+                # Задача осталась in_progress в БД после перезапуска сервера: возвращаем в confirmed и объясняем причину
+                reason_msg = "Сервер перезапустился во время работы агента. Нажмите «Повторить», чтобы запустить задачу снова."
+                update_task_fields(task["id"], {"status": "confirmed"})
+                task["status"] = "confirmed"
+                task["gate"] = evaluate_handover_gate(task)
+                _set_agent_job(
+                    task["id"],
+                    status="error",
+                    stage="Сервер перезапустился",
+                    error=reason_msg,
+                    reason="server_restart",
+                    finished_at=time.time(),
+                )
+                add_audit(task["id"], "agent_interrupted", "Система", reason_msg)
+                job = _get_agent_job(task["id"])
+            elif job.get("status") == "running":
+                started = job.get("started_at")
+                if started:
+                    job["elapsed_sec"] = max(0, int(time.time() - float(started)))
+            elif job.get("status") in ("error", "timeout", "stopped"):
+                # Фоновая задача уже завершилась ошибкой или остановкой, а статус в БД не успел обновиться
+                update_task_fields(task["id"], {"status": "confirmed"})
+                task["status"] = "confirmed"
+                task["gate"] = evaluate_handover_gate(task)
+        elif job and job.get("status") == "running" and job.get("started_at"):
+            job["elapsed_sec"] = max(0, int(time.time() - float(job["started_at"])))
         if job:
             task["agent_job"] = job
         return task
