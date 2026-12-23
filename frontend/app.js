@@ -230,6 +230,12 @@
       if (typeof dbSettings.onboarded === "boolean") {
         state.onboarded = dbSettings.onboarded;
       }
+    }
+    if (user.email === "demo@notamedia.invalid") {
+      state.onboarded = true;
+      try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch {}
+    }
+    if (Object.keys(dbSettings).length) {
       if (dbSettings.theme === "light" || dbSettings.theme === "dark") {
         applyTheme(dbSettings.theme);
       }
@@ -2818,6 +2824,12 @@
         </div>
 
         ${mode === "empty" ? `
+          <nav class="nav-list" style="margin-bottom:10px">
+            <button type="button" class="nav-item ${state.route === "workspace" ? "active" : ""}" data-nav="workspace">${ICONS.home}<span>Обзор</span></button>
+            <button type="button" class="nav-item ${state.route === "sites" ? "active" : ""}" data-nav="sites">${ICONS.layers}<span>Мои сайты</span></button>
+            <button type="button" class="nav-item ${state.route === "profile" ? "active" : ""}" data-nav="profile">${ICONS.user}<span>Профиль</span></button>
+            <button type="button" class="nav-item ${state.route === "settings" ? "active" : ""}" data-nav="settings">${ICONS.settings}<span>Настройки</span></button>
+          </nav>
           <button type="button" class="btn btn-outline btn-sm btn-full" id="btnConnectSiteSide">+ Подключить сайт</button>
           <div class="sidebar-section-title">Мои сайты</div>
           <div class="sidebar-empty">
@@ -2853,6 +2865,7 @@
         <section class="chat-col">
           <div class="col-head">
             <div class="col-head-left">
+              <button type="button" class="btn btn-outline btn-xs mobile-menu-btn" id="btnMobileMenu" aria-label="Открыть меню">☰ Меню</button>
               ${ICONS.monitor}
               <div class="col-head-title">Рабочая зона</div>
             </div>
@@ -3707,6 +3720,7 @@
               <button type="button" class="btn btn-outline btn-sm ${state.route === "profile" ? "is-active-nav" : ""}" data-nav="profile">Профиль</button>
               <button type="button" class="btn btn-outline btn-sm ${state.route === "settings" ? "is-active-nav" : ""}" data-nav="settings">Настройки</button>
             </div>
+            ${site ? '<button type="button" class="btn btn-primary btn-sm" id="mobOpenBuilder" style="width:100%;justify-content:center;margin-top:4px">Конструктор и черновик</button>' : ''}
           </div>
           <div class="mobile-drawer-section">
             <div class="mobile-drawer-label">Сайты</div>
@@ -3853,6 +3867,7 @@
       try {
         const result = await api("/api/demo-login", { method: "POST", body: "{}", skipAuthRedirect: true });
         state.onboarded = true;
+        try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch {}
         await completeServerAuth(result.user);
       } catch (error) {
         state.authError = error.message || "Не удалось открыть демо.";
@@ -4012,6 +4027,25 @@
     if (mobTree) mobTree.onclick = () => { state.mobileMenuOpen = false; render(); openVersionTreeModal(); };
     const mobSet = document.getElementById("mobOpenSettings");
     if (mobSet) mobSet.onclick = () => { state.mobileMenuOpen = false; state.route = "settings"; render(); };
+    const mobOpenBuilder = document.getElementById("mobOpenBuilder");
+    if (mobOpenBuilder) {
+      mobOpenBuilder.onclick = () => {
+        state.mobileMenuOpen = false;
+        state.onboarded = true;
+        try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch {}
+        state.builderActive = true;
+        state.pickerActive = false;
+        if (state.route !== "workspace") {
+          navigateTo("workspace");
+        } else {
+          render();
+        }
+        requestAnimationFrame(() => {
+          const bp = document.getElementById("builderPanelRoot");
+          if (bp) bp.scrollIntoView({ behavior: "smooth", block: "start" });
+        });
+      };
+    }
     const mobApi = document.getElementById("mobOpenApi");
     if (mobApi) mobApi.onclick = () => { state.mobileMenuOpen = false; render(); openApiModal(); };
     const mobOut = document.getElementById("mobLogoutBtn");

@@ -1136,6 +1136,19 @@ class AppHandler(BaseHTTPRequestHandler):
                     user = user or get_user_by_email(email)
                 if not user:
                     return self._send_json({"error": "Не удалось открыть демо-аккаунт."}, 503)
+                # Гарантируем учебный сайт «Центр «Открытый город»» и флаг onboarded для демо-входа (идемпотентно)
+                if not visible_sites(user["id"]):
+                    create_site(name="Центр «Открытый город»", domain="open-city.local")
+                try:
+                    cur_settings = json.loads(user.get("settings_json") or "{}")
+                    if not isinstance(cur_settings, dict):
+                        cur_settings = {}
+                except Exception:
+                    cur_settings = {}
+                if not cur_settings.get("onboarded"):
+                    cur_settings["onboarded"] = True
+                    update_user_profile(user["id"], settings=cur_settings)
+                    user = get_user_by_email(email) or user
                 raw_token, token_hash = generate_session_token()
                 create_session(user["id"], token_hash, ttl_seconds=SESSION_TTL_SECONDS)
                 cookie = build_session_cookie(raw_token, secure=self._is_https_request(), max_age=SESSION_TTL_SECONDS)
