@@ -36,7 +36,7 @@
   // Внутреннее состояние конструктора
   const bState = {
     active: false,
-    tab: "block", // block | ai | ask
+    tab: "block", // block | chat
     siteId: 1,
     pageFile: "index.html",
     sourceUrl: "",
@@ -55,9 +55,14 @@
     blockHintsNote: "",
     blockHintsLoading: false,
     blockHintsAiLoading: false,
-    aiDesc: "",
-    aiLoading: false,
-    aiNote: "",
+    aiStatus: {
+      checked: false,
+      connected: false,
+      model: "",
+      mode: "template",
+      label: "Проверяю ИИ...",
+      reason: "",
+    },
     chatMessages: [],
     chatInput: "",
     chatLoading: false,
@@ -73,7 +78,6 @@
   let blockHintsSeq = 0;
   let hintsAbort = null;
   let blockHintsAbort = null;
-  let genAbort = null;
   let chatAbort = null;
   const builderHtmlCache = new Map();
 
@@ -465,6 +469,70 @@
       "      post('nm-builder:mutated', { element: null, blocks: collectSummary(), undoCount: undoStack.length });",
       "      return;",
       "    }",
+      "    if (d.type === 'nm-builder:apply-ops') {",
+      "      var ops = Array.isArray(d.operations) ? d.operations : [];",
+      "      if (!ops.length) return;",
+      "      pushUndo();",
+      "      var lastNode = null;",
+      "      ops.forEach(function(op) {",
+      "        if (!op || !op.op) return;",
+      "        var t = null;",
+      "        if (op.target_selector === '__SELECTED__') {",
+      "          if (selectedEl && document.contains(selectedEl)) t = selectedEl;",
+      "        } else if (op.target_selector) {",
+      "          try { t = document.querySelector(op.target_selector); } catch (_) {}",
+      "        }",
+      "        if (op.op === 'add' && op.block) {",
+      "          var node = createBlockNode(op.block);",
+      "          var host = document.querySelector('main') || document.body;",
+      "          if (op.position === 'after' && t && t.parentElement && !isUiNode(t)) {",
+      "            t.parentElement.insertBefore(node, t.nextSibling);",
+      "          } else if (op.position === 'before' && t && t.parentElement && !isUiNode(t)) {",
+      "            t.parentElement.insertBefore(node, t);",
+      "          } else if (op.position === 'start') {",
+      "            host.insertBefore(node, host.firstChild);",
+      "          } else {",
+      "            var foot = host.querySelector('footer');",
+      "            if (op.block.type === 'footer') host.appendChild(node);",
+      "            else if (foot && foot.parentNode === host) host.insertBefore(node, foot);",
+      "            else host.appendChild(node);",
+      "          }",
+      "          lastNode = node;",
+      "        } else if (op.op === 'update' && t && !isUiNode(t)) {",
+      "          if (typeof op.text === 'string' && op.text) t.textContent = op.text;",
+      "          if (op.style && typeof op.style === 'object') {",
+      "            Object.keys(op.style).forEach(function(k) { t.style[k] = op.style[k]; });",
+      "          }",
+      "          if (op.attr && typeof op.attr === 'object') {",
+      "            Object.keys(op.attr).forEach(function(k) { t.setAttribute(k, op.attr[k]); });",
+      "          }",
+      "          lastNode = t;",
+      "        } else if (op.op === 'remove' && t && !isUiNode(t)) {",
+      "          if (selectedEl === t) selectedEl = null;",
+      "          if (hoveredEl === t) hoveredEl = null;",
+      "          t.remove();",
+      "        } else if (op.op === 'move' && t && t.parentElement && !isUiNode(t)) {",
+      "          if (op.direction === 'up' && t.previousElementSibling && !isUiNode(t.previousElementSibling)) {",
+      "            t.parentElement.insertBefore(t, t.previousElementSibling);",
+      "          } else if (op.direction === 'down' && t.nextElementSibling && !isUiNode(t.nextElementSibling)) {",
+      "            t.parentElement.insertBefore(t.nextElementSibling, t);",
+      "          }",
+      "          lastNode = t;",
+      "        }",
+      "      });",
+      "      reattachOverlays();",
+      "      if (lastNode && document.contains(lastNode)) {",
+      "        selectedEl = lastNode;",
+      "        try { lastNode.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}",
+      "      }",
+      "      refreshBoxes();",
+      "      post('nm-builder:mutated', {",
+      "        element: selectedEl ? getElementInfo(selectedEl) : null,",
+      "        blocks: collectSummary(),",
+      "        undoCount: undoStack.length",
+      "      });",
+      "      return;",
+      "    }",
       "    if (d.type === 'nm-builder:add-block') {",
       "      pushUndo();",
       "      var node = createBlockNode(d.block || {});",
@@ -601,6 +669,33 @@
     return out.slice(0, 6);
   }
 
+  async function fetchAiStatus(fresh) {
+    if (!hostApi || !hostApi.api) return;
+    try {
+      const res = await hostApi.api("/api/constructor/status" + (fresh ? "?fresh=1" : ""));
+      if (res && res.ok) {
+        bState.aiStatus = {
+          checked: true,
+          connected: !!res.connected,
+          model: res.model || "",
+          mode: res.mode || (res.connected ? "ai" : "template"),
+          label: res.label || (res.connected ? "ИИ подключён" : "ИИ не подключён (режим шаблонов)"),
+          reason: res.reason || "",
+        };
+      }
+    } catch (_) {
+      bState.aiStatus = {
+        checked: true,
+        connected: false,
+        model: "",
+        mode: "template",
+        label: "ИИ не подключён (режим шаблонов)",
+        reason: "",
+      };
+    }
+    renderPanel();
+  }
+
   async function fetchProactiveHints() {
     if (!hostApi || !bState.active) return;
     hintsAbort = abortIf(hintsAbort);
@@ -636,7 +731,12 @@
       }
     }
 
-    // Этап 2: асинхронно подгружаем советы ИИ с возможностью отмены
+    // Этап 2: запрашиваем советы ИИ только если модель реально подключена
+    if (!bState.aiStatus.connected) {
+      bState.hintsNote = "Подсказки по правилам, ИИ не подключён";
+      renderPanel();
+      return;
+    }
     hintsAbort = new AbortController();
     bState.hintsAiLoading = true;
     renderPanel();
@@ -701,7 +801,12 @@
       }
     }
 
-    // Этап 2: советы ИИ с кнопкой отмены
+    // Этап 2: советы ИИ только если модель реально подключена
+    if (!bState.aiStatus.connected) {
+      bState.blockHintsNote = "Подсказки по правилам, ИИ не подключён";
+      renderPanel();
+      return;
+    }
     blockHintsAbort = new AbortController();
     bState.blockHintsAiLoading = true;
     renderPanel();
@@ -759,55 +864,8 @@
     renderPanel();
   }
 
-  async function handleGeneratePage() {
-    const desc = bState.aiDesc.trim();
-    if (!desc) {
-      hostApi.toast("Опишите, какой сайт нужно собрать", "info");
-      return;
-    }
-    genAbort = abortIf(genAbort);
-    genAbort = new AbortController();
-    bState.aiLoading = true;
-    renderPanel();
-    try {
-      const res = await hostApi.api("/api/constructor/generate", {
-        method: "POST",
-        signal: genAbort.signal,
-        body: JSON.stringify({
-          site_id: bState.siteId,
-          description: desc,
-          api_config: hostApi.getApiConfig ? hostApi.getApiConfig() : undefined,
-        }),
-      });
-      bState.generatedPage = res;
-      bState.aiNote = res.note || "";
-      bState.selected = null;
-      bState.dismissedHintIds.clear();
-      bState.changes = [];
-      recordChange("page", "generate", "Собрана страница по описанию: «" + desc + "»", "", (res.blocks || []).length + " блоков");
-      const html = buildGeneratedPageHtml(res.page_title, res.blocks);
-      const iframe = document.getElementById("previewIframe");
-      if (iframe) {
-        iframe.removeAttribute("src");
-        iframe.setAttribute("data-builder-url", "generated://" + Date.now());
-        iframe.srcdoc = buildBuilderInjectedHtml(html, "", TOKEN);
-      }
-      hostApi.toast("Страница собрана, можно редактировать блоки", "success");
-    } catch (e) {
-      if (e && e.name === "AbortError") {
-        bState.aiNote = "Сборка страницы отменена";
-      } else {
-        hostApi.toast((e && e.message) || "Ошибка генерации страницы", "error");
-      }
-    } finally {
-      bState.aiLoading = false;
-      genAbort = null;
-      renderPanel();
-    }
-  }
-
-  async function handleAskAi() {
-    const q = bState.chatInput.trim();
+  async function handleChatSend(overrideText) {
+    const q = (typeof overrideText === "string" ? overrideText : bState.chatInput).trim();
     if (!q || bState.chatLoading) return;
     bState.chatMessages.push({ role: "user", text: q });
     bState.chatInput = "";
@@ -816,36 +874,108 @@
     bState.chatLoading = true;
     renderPanel();
     try {
-      const res = await hostApi.api("/api/constructor/ask", {
+      const hist = bState.chatMessages.slice(-6).map(function (m) {
+        return { role: m.role, text: m.text };
+      });
+      const res = await hostApi.api("/api/constructor/chat", {
         method: "POST",
         signal: chatAbort.signal,
         body: JSON.stringify({
           site_id: bState.siteId,
-          question: q,
-          block: bState.selected,
+          page_file: bState.pageFile,
+          message: q,
+          selected: bState.selected,
           blocks_summary: bState.blocksSummary,
-          page_title: bState.generatedPage ? bState.generatedPage.page_title : bState.pageFile,
+          history: hist,
           api_config: hostApi.getApiConfig ? hostApi.getApiConfig() : undefined,
         }),
       });
-      bState.chatMessages.push({
-        role: "bot",
-        text: res.answer || "Готово.",
-        note: res.note || "",
-        proposed_change: res.proposed_change || null,
-        applied: false,
-      });
+      if (res.ai_status) {
+        bState.aiStatus = Object.assign({ checked: true }, res.ai_status);
+      } else if (res.used_fallback) {
+        bState.aiStatus.connected = false;
+        bState.aiStatus.mode = "template";
+        bState.aiStatus.label = "ИИ не подключён (режим шаблонов)";
+      }
+
+      if (res.intent === "edit" && Array.isArray(res.operations) && res.operations.length) {
+        postToIframe({ type: "nm-builder:apply-ops", operations: res.operations });
+        res.operations.forEach(function (op) {
+          recordChange(
+            op.target_selector || "body",
+            op.op,
+            op.summary || ("Правка ИИ: " + op.op),
+            "",
+            op.text || (op.block && (op.block.text || op.block.title)) || (op.style ? JSON.stringify(op.style) : "")
+          );
+        });
+        bState.chatMessages.push({
+          role: "bot",
+          intent: "edit",
+          text: res.reply || "Правка применена.",
+          operations: res.operations,
+          opsCount: res.operations.length,
+          used_fallback: !!res.used_fallback,
+          fallback_label: res.fallback_label || (res.used_fallback ? "Ответ по шаблону, ИИ не подключён" : ""),
+          canUndo: true,
+          undone: false,
+        });
+        hostApi.toast("Правка применена в превью", "success");
+      } else {
+        bState.chatMessages.push({
+          role: "bot",
+          intent: res.intent || "question",
+          text: res.reply || "Готово.",
+          proposed_change: res.proposed_change || null,
+          used_fallback: !!res.used_fallback,
+          fallback_label: res.fallback_label || (res.used_fallback ? "Ответ по шаблону, ИИ не подключён" : ""),
+        });
+      }
+      saveDraftSilent();
     } catch (e) {
       if (e && e.name === "AbortError") {
-        bState.chatMessages.push({ role: "bot", text: "Запрос отменён." });
+        bState.chatMessages.push({ role: "bot", intent: "question", text: "Запрос отменён." });
       } else {
-        bState.chatMessages.push({ role: "bot", text: "Не удалось получить ответ от сервера." });
+        bState.chatMessages.push({
+          role: "bot",
+          intent: "question",
+          text: (e && e.message) || "Не удалось выполнить запрос.",
+        });
       }
     } finally {
       bState.chatLoading = false;
       chatAbort = null;
       renderPanel();
     }
+  }
+
+  function undoAiChatEdit(msgIdx) {
+    const msg = bState.chatMessages[msgIdx];
+    if (!msg || !msg.canUndo || msg.undone) return;
+    postToIframe({ type: "nm-builder:undo" });
+    const cnt = msg.opsCount || (msg.operations ? msg.operations.length : 1);
+    if (bState.changes.length >= cnt) {
+      bState.changes.splice(bState.changes.length - cnt, cnt);
+    }
+    msg.undone = true;
+    msg.canUndo = false;
+    hostApi.toast("Правка отменена", "info");
+    saveDraftSilent();
+    renderPanel();
+  }
+
+  function saveDraftSilent() {
+    if (!hostApi || !hostApi.api) return;
+    hostApi.api("/api/constructor/draft", {
+      method: "POST",
+      body: JSON.stringify({
+        site_id: bState.siteId,
+        page_file: bState.pageFile,
+        changes: bState.changes,
+        generated_page: bState.generatedPage,
+        chat_history: bState.chatMessages.slice(-40),
+      }),
+    }).catch(function () {});
   }
 
   async function saveDraft() {
@@ -857,6 +987,7 @@
           page_file: bState.pageFile,
           changes: bState.changes,
           generated_page: bState.generatedPage,
+          chat_history: bState.chatMessages.slice(-40),
         }),
       });
       bState.savedDraft = res.draft || null;
@@ -871,6 +1002,9 @@
       const url = "/api/constructor/draft?site_id=" + encodeURIComponent(bState.siteId) + "&page=" + encodeURIComponent(bState.pageFile);
       const res = await hostApi.api(url);
       const d = res && res.draft;
+      if (d && Array.isArray(d.chat_history) && d.chat_history.length && !bState.chatMessages.length) {
+        bState.chatMessages = d.chat_history.slice(-40);
+      }
       if (d && ((Array.isArray(d.changes) && d.changes.length) || d.generated_page)) {
         bState.savedDraft = d;
         bState.draftNoticeDismissed = false;
@@ -892,6 +1026,9 @@
     }
     if (Array.isArray(d.changes)) {
       bState.changes = d.changes.slice();
+    }
+    if (Array.isArray(d.chat_history) && d.chat_history.length) {
+      bState.chatMessages = d.chat_history.slice(-40);
     }
     bState.draftNoticeDismissed = true;
     hostApi.toast("Черновик восстановлен из базы данных", "success");
@@ -1103,51 +1240,65 @@
             '<button type="button" class="btn btn-outline btn-xs" data-bd-add="footer">+ Контакты</button>' +
           '</div>' +
         '</div>';
-    } else if (bState.tab === "ai") {
+    } else {
+      const st = bState.aiStatus;
+      const dotCls = st.connected ? "is-on" : "is-off";
+      const loadingHtml = bState.chatLoading
+        ? (st.connected
+            ? '<div class="builder-ai-status"><span class="spinner sm"></span><span>ИИ думает…</span><button type="button" class="btn btn-outline btn-xs" id="btnCancelChat">Отмена</button></div>'
+            : '<div class="builder-ai-status"><span>Применяю правило…</span></div>')
+        : '';
+
       tabBody =
         '<div class="builder-section">' +
-          '<label class="builder-label" for="bdAiDesc">Опишите нужный сайт своими словами</label>' +
-          '<textarea id="bdAiDesc" class="builder-textarea" rows="4" placeholder="Например: лендинг курса программирования для школьников, запись, цены, контакты">' + esc(bState.aiDesc) + '</textarea>' +
-          '<div class="builder-row-actions" style="margin-top:8px;">' +
-            '<button type="button" class="btn btn-primary btn-sm" id="btnBdGenerate"' + (bState.aiLoading ? ' disabled' : '') + '>' + (bState.aiLoading ? 'ИИ думает…' : 'Собрать страницу') + '</button>' +
-            (bState.aiLoading ? '<button type="button" class="btn btn-outline btn-sm" id="btnCancelGen">Отмена</button>' : '') +
+          '<div class="builder-status-bar">' +
+            '<span class="builder-status-dot ' + dotCls + '"></span>' +
+            '<span class="builder-status-text">' + esc(st.label || "ИИ не подключён") + '</span>' +
+            '<button type="button" class="builder-link-btn" id="btnBdCheckAi">Проверить</button>' +
           '</div>' +
           '<div class="builder-examples-row">' +
-            '<span>Примеры:</span>' +
-            '<button type="button" class="builder-link-btn" data-bd-sample="лендинг курса программирования для школьников, запись, цены, контакты">Курс для школьников</button>' +
-            '<button type="button" class="builder-link-btn" data-bd-sample="уютная кофейня у дома, меню, цены, бронь столика, контакты">Кофейня</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" data-bd-chat-sample="Сделай кнопку Записаться под заголовком">Кнопка «Записаться»</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" data-bd-chat-sample="Поменяй цвет шапки на тёмно-зелёный">Цвет шапки</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" data-bd-chat-sample="Добавь блок с контактами">Контакты</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" data-bd-chat-sample="Сделай текст крупнее">Текст крупнее</button>' +
           '</div>' +
-          (bState.aiNote ? '<div class="builder-note" style="margin-top:8px;">' + esc(bState.aiNote) + '</div>' : '') +
-        '</div>';
-    } else {
-      tabBody =
-        '<div class="builder-section">' +
           '<div class="builder-chat-log" id="bdChatLog">' +
             (bState.chatMessages.length === 0
-              ? '<div class="builder-muted">Задайте вопрос о странице. Например: «как добавить форму записи?» или «как сделать кнопку заметнее?»</div>'
+              ? '<div class="builder-muted">Напишите вопрос о сайте или точечную правку: например, «сделай кнопку Записаться под заголовком», «поменяй цвет шапки на тёмно-зелёный» или «добавь блок с контактами».</div>'
               : bState.chatMessages.map(function (m, idx) {
+                  if (m.role === "user") {
+                    return '<div class="builder-chat-msg user">' + esc(m.text) + '</div>';
+                  }
+                  const fbBadge = m.used_fallback
+                    ? '<div class="builder-chat-fb">' + esc(m.fallback_label || "Ответ по шаблону, ИИ не подключён") + '</div>'
+                    : '';
+                  const opsHtml = (Array.isArray(m.operations) && m.operations.length)
+                    ? '<ul class="builder-chat-ops">' + m.operations.map(function (op) {
+                        return '<li>' + esc(op.summary || op.op) + '</li>';
+                      }).join("") + '</ul>'
+                    : '';
+                  const undoBtn = m.canUndo
+                    ? '<button type="button" class="btn btn-outline btn-xs" data-undo-ai="' + idx + '" style="margin-top:6px;">Отменить правку</button>'
+                    : (m.undone ? '<div class="builder-muted" style="margin-top:4px;">Правка отменена</div>' : '');
+                  const applyBtn = m.proposed_change
+                    ? '<button type="button" class="btn btn-blue btn-xs" data-apply-chat="' + idx + '" style="margin-top:6px;"' + (m.applied ? ' disabled' : '') + '>' + (m.applied ? 'Применено' : 'Применить: ' + esc(m.proposed_change.label)) + '</button>'
+                    : '';
                   return (
-                    '<div class="builder-chat-msg ' + (m.role === "user" ? "user" : "bot") + '">' +
-                      '<div class="builder-chat-text">' + esc(m.text) + '</div>' +
-                      (m.note ? '<div class="builder-note">' + esc(m.note) + '</div>' : '') +
-                      (m.proposed_change
-                        ? '<div class="builder-hint-actions" style="margin-top:6px;">' +
-                            '<button type="button" class="btn btn-primary btn-xs" data-apply-chat="' + idx + '"' + (m.applied ? ' disabled' : '') + '>' +
-                              (m.applied ? 'Применено' : 'Применить: ' + esc(m.proposed_change.label)) +
-                            '</button>' +
-                          '</div>'
-                        : '') +
+                    '<div class="builder-chat-msg bot">' +
+                      fbBadge +
+                      '<div>' + esc(m.text) + '</div>' +
+                      opsHtml +
+                      undoBtn +
+                      applyBtn +
                     '</div>'
                   );
                 }).join("")) +
-            (bState.chatLoading
-              ? '<div class="builder-ai-status"><span class="spinner sm"></span><span>ИИ думает…</span><button type="button" class="btn btn-outline btn-xs" id="btnCancelChat">Отмена</button></div>'
-              : '') +
+            loadingHtml +
           '</div>' +
           '<form class="builder-chat-form" id="bdChatForm">' +
-            '<input type="text" id="bdChatInput" value="' + esc(bState.chatInput) + '" placeholder="Спросите: как добавить форму записи?" />' +
-            (window.NMVoice ? window.NMVoice.renderButtonHtml("btnBdMic", "Голосовой ввод вопроса") : '') +
-            '<button type="submit" class="btn btn-primary btn-xs"' + (bState.chatLoading ? ' disabled' : '') + '>Спросить</button>' +
+            '<input type="text" id="bdChatInput" placeholder="Вопрос или правка: сделай кнопку..." value="' + esc(bState.chatInput) + '"' + (bState.chatLoading ? ' disabled' : '') + ' />' +
+            (window.NMVoice ? window.NMVoice.renderButtonHtml("btnBdMic", "Голосовой ввод") : '') +
+            '<button type="submit" class="btn btn-primary btn-xs"' + (bState.chatLoading ? ' disabled' : '') + '>Отправить</button>' +
           '</form>' +
         '</div>';
     }
@@ -1190,8 +1341,7 @@
         : '') +
       '<div class="builder-tabs" role="tablist">' +
         '<button type="button" class="builder-tab ' + (bState.tab === "block" ? "active" : "") + '" data-bd-tab="block">Блок</button>' +
-        '<button type="button" class="builder-tab ' + (bState.tab === "ai" ? "active" : "") + '" data-bd-tab="ai">Собрать с ИИ</button>' +
-        '<button type="button" class="builder-tab ' + (bState.tab === "ask" ? "active" : "") + '" data-bd-tab="ask">Спросить ИИ</button>' +
+        '<button type="button" class="builder-tab ' + (bState.tab === "chat" ? "active" : "") + '" data-bd-tab="chat">Чат с ИИ</button>' +
       '</div>' +
       '<div class="builder-body">' + tabBody + '</div>' +
       '<div class="builder-foot">' +
@@ -1359,14 +1509,20 @@
       };
     });
 
-    const aiDesc = root.querySelector("#bdAiDesc");
-    if (aiDesc) aiDesc.oninput = function () { bState.aiDesc = aiDesc.value; };
-    const btnGen = root.querySelector("#btnBdGenerate");
-    if (btnGen) btnGen.onclick = function () { handleGeneratePage(); };
-    root.querySelectorAll("[data-bd-sample]").forEach(function (btn) {
+    const btnCheckAi = root.querySelector("#btnBdCheckAi");
+    if (btnCheckAi) btnCheckAi.onclick = function () { fetchAiStatus(true); };
+
+    root.querySelectorAll("[data-bd-chat-sample]").forEach(function (btn) {
       btn.onclick = function () {
-        bState.aiDesc = btn.getAttribute("data-bd-sample") || "";
-        renderPanel();
+        const sample = btn.getAttribute("data-bd-chat-sample") || "";
+        if (sample) handleChatSend(sample);
+      };
+    });
+
+    root.querySelectorAll("[data-undo-ai]").forEach(function (btn) {
+      btn.onclick = function () {
+        const idx = parseInt(btn.getAttribute("data-undo-ai"), 10);
+        undoAiChatEdit(idx);
       };
     });
 
@@ -1376,8 +1532,12 @@
     if (chatForm) {
       chatForm.onsubmit = function (e) {
         e.preventDefault();
-        handleAskAi();
+        handleChatSend();
       };
+    }
+    const chatLog = root.querySelector("#bdChatLog");
+    if (chatLog) {
+      chatLog.scrollTop = chatLog.scrollHeight;
     }
     root.querySelectorAll("[data-apply-chat]").forEach(function (btn) {
       btn.onclick = function () {
@@ -1407,8 +1567,6 @@
     if (btnCancelHints) btnCancelHints.onclick = function () { hintsAbort = abortIf(hintsAbort); };
     const btnCancelBlockHints = root.querySelector("#btnCancelBlockHints");
     if (btnCancelBlockHints) btnCancelBlockHints.onclick = function () { blockHintsAbort = abortIf(blockHintsAbort); };
-    const btnCancelGen = root.querySelector("#btnCancelGen");
-    if (btnCancelGen) btnCancelGen.onclick = function () { genAbort = abortIf(genAbort); };
     const btnCancelChat = root.querySelector("#btnCancelChat");
     if (btnCancelChat) btnCancelChat.onclick = function () { chatAbort = abortIf(chatAbort); };
 
@@ -1476,6 +1634,7 @@
       if (pageChanged) {
         bState.savedDraft = null;
         bState.draftNoticeDismissed = false;
+        fetchAiStatus(false);
         loadSavedDraft();
       }
       if (opts && opts.iframeUrl) {
