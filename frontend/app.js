@@ -524,7 +524,7 @@
     } catch (err) {
       const action = (label || "Запрос").replace(/\.{3}$/, "");
       toast(`${action}. ${err.message || "Не удалось выполнить действие. Повторите попытку."}`, "error");
-      throw err;
+      return null;
     } finally {
       state.busy = false;
       state.busyText = "";
