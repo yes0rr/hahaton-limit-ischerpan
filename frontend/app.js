@@ -1908,7 +1908,6 @@
         ${cmHtml || '<div style="color:var(--text-muted)">Нет коммитов</div>'}
       `,
       footHtml: `
-        <button type="button" class="btn btn-danger-outline btn-sm" id="resetDemoFromTree">Сбросить демо</button>
         <button type="button" class="btn btn-outline btn-sm" id="closeTreeBtn">Закрыть</button>
       `,
       onMount: (root) => {
@@ -1922,10 +1921,6 @@
             await loadServerState(site.id, state.activeTaskId);
             toast("Создана ветка " + (res.branch || name), "success");
           });
-        };
-        document.getElementById("resetDemoFromTree").onclick = () => {
-          closeModal();
-          handleResetDemo();
         };
         root.querySelectorAll("[data-checkout]").forEach((btn) => {
           btn.onclick = async () => {

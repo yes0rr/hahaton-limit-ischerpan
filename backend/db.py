@@ -648,6 +648,12 @@ def init_db() -> None:
                     conn.execute("ALTER TABLE users ADD COLUMN avatar_data TEXT NOT NULL DEFAULT ''")
                 if "settings_json" not in user_cols:
                     conn.execute("ALTER TABLE users ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS site_owners (
+                    site_id INTEGER PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
+                )
+            """)
             _backfill_stage1_tables(conn)
     finally:
         conn.close()
@@ -885,7 +891,7 @@ def get_site(site_id: int) -> Optional[Dict[str, Any]]:
         conn.close()
 
 
-def create_site(name: str, domain: str = "", description: str = "") -> Dict[str, Any]:
+def create_site(name: str, domain: str = "", description: str = "", owner_user_id: Optional[int] = None) -> Dict[str, Any]:
     conn = get_conn()
     try:
         base_slug = sanitize_slug(domain.split(".")[0] if domain else name)
@@ -904,6 +910,8 @@ def create_site(name: str, domain: str = "", description: str = "") -> Dict[str,
                 """,
                 (slug, name.strip(), dom, description.strip() or "Подключённый клиентский сайт", ts),
             )
+            if owner_user_id is not None:
+                conn.execute("INSERT INTO site_owners (site_id, user_id) VALUES (?, ?)", (site_id, owner_user_id))
         return get_site(site_id)
     finally:
         conn.close()

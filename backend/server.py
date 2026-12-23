@@ -473,10 +473,20 @@ def _file_digest(content):
 
 def visible_sites(user_id=None):
     archived = list_archived_site_ids()
+    user = get_user_by_id(user_id) if user_id else None
+    is_demo = bool(user and user.get("email") == "demo@notamedia.invalid")
+    conn = get_conn()
+    try:
+        owners = {int(row[0]): int(row[1]) for row in conn.execute("SELECT site_id, user_id FROM site_owners").fetchall()}
+    finally:
+        conn.close()
     result = []
     for site in list_sites():
         repo = repository_metadata(site["slug"])
-        if site["id"] in archived or (repo and repo.get("owner_user_id") != user_id):
+        owner = owners.get(site["id"])
+        if (site["id"] in archived or (repo and repo.get("owner_user_id") != user_id)
+                or (owner is not None and owner != user_id)
+                or (is_demo and site["slug"] != PRIMARY_SITE_SLUG and owner is None and not repo)):
             continue
         if repo:
             site["repository"] = {key: repo[key] for key in ("url", "branch", "site_path")}
@@ -491,6 +501,15 @@ def require_site_access(user, site_id, allow_archived=False):
             raise _HttpError("Сайт не найден.", 404)
         repo = repository_metadata(site["slug"])
         if repo and repo.get("owner_user_id") != user["id"]:
+            raise _HttpError("Сайт не найден.", 404)
+        conn = get_conn()
+        try:
+            owner = conn.execute("SELECT user_id FROM site_owners WHERE site_id = ?", (site_id,)).fetchone()
+        finally:
+            conn.close()
+        if owner and int(owner[0]) != user["id"]:
+            raise _HttpError("Сайт не найден.", 404)
+        if user.get("email") == "demo@notamedia.invalid" and site["slug"] != PRIMARY_SITE_SLUG and not owner and not repo:
             raise _HttpError("Сайт не найден.", 404)
     return site
 
@@ -720,6 +739,10 @@ class AppHandler(BaseHTTPRequestHandler):
                 if path.startswith("/site/staging/"):
                     parts = path[len("/site/staging/") :].split("/")
                     if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and parts[2] in ALLOWED_FILES:
+                        task = get_task_detail(int(parts[0]))
+                        if not task:
+                            return self.send_error(404, "Task not found")
+                        require_site_access(user, task["site_id"])
                         return self._send_file(SITE_STAGING_DIR / f"task_{parts[0]}" / f"attempt_{parts[1]}" / parts[2])
                     return self.send_error(404, "Staging file not found")
 
@@ -755,7 +778,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 cfg = load_env_config()
                 sites = visible_sites(user["id"])
                 req_site_id = _parse_site_id(query["site_id"][0], default=None) if "site_id" in query else None
-                active_site = next((s for s in sites if s["id"] == req_site_id), None) or (sites[0] if sites else None)
+                default_site = next((s for s in sites if s["slug"] == PRIMARY_SITE_SLUG), None) if user.get("email") == "demo@notamedia.invalid" else None
+                active_site = next((s for s in sites if s["id"] == req_site_id), None) or default_site or (sites[0] if sites else None)
                 sid = active_site["id"] if active_site else 1
                 slug = active_site["slug"] if active_site else PRIMARY_SITE_SLUG
 
@@ -955,6 +979,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 target_site = next((site for site in visible_sites(uid) if site["id"] == site_id), None)
                 if not target_site:
                     return self._send_json({"error": "Сайт не найден."}, 404)
+                if user.get("email") == "demo@notamedia.invalid" and target_site["slug"] == PRIMARY_SITE_SLUG:
+                    return self._send_json({"error": "Учебный сайт нельзя удалить из демо."}, 403)
                 conn = get_conn()
                 try:
                     running = conn.execute(
@@ -1194,8 +1220,10 @@ class AppHandler(BaseHTTPRequestHandler):
                 if not user:
                     return self._send_json({"error": "Не удалось открыть демо-аккаунт."}, 503)
                 # Гарантируем учебный сайт «Центр «Открытый город»» и флаг onboarded для демо-входа (идемпотентно)
-                if not visible_sites(user["id"]):
-                    create_site(name="Центр «Открытый город»", domain="open-city.local")
+                if not any(site["slug"] == PRIMARY_SITE_SLUG for site in list_sites()):
+                    seed_preset_messages()
+                if not any(site["slug"] == PRIMARY_SITE_SLUG for site in visible_sites(user["id"])):
+                    return self._send_json({"error": "Учебный сайт недоступен. Обратитесь к администратору."}, 503)
                 cur_settings = dict(user.get("settings") or {})
                 if not cur_settings.get("onboarded"):
                     cur_settings["onboarded"] = True
@@ -1328,12 +1356,12 @@ class AppHandler(BaseHTTPRequestHandler):
                 repo_url = str(body.get("repository_url", "")).strip()
                 if repo_url:
                     token = str(body.get("repository_token", ""))
-                    if os.environ.get("ENABLE_DEMO_LOGIN") == "1" and token:
+                    if user.get("email") == "demo@notamedia.invalid" and token:
                         return self._send_json({"error": "Для закрытого репозитория войдите в личный аккаунт: демо общее для посетителей."}, 403)
                     temp, repo = prepare_import(repo_url, body.get("branch", ""), body.get("site_path", ""), token)
                     site = None
                     try:
-                        site = create_site(name=name, domain=domain)
+                        site = create_site(name=name, domain=domain, owner_user_id=uid)
                         install_import(site["slug"], temp, repo, uid)
                     except Exception:
                         if site:
@@ -1353,7 +1381,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         "auto_detected_path": bool(repo.get("auto_detected_path")),
                     }
                 else:
-                    site = create_site(name=name, domain=domain)
+                    site = create_site(name=name, domain=domain, owner_user_id=uid)
                     create_starter_site_files(site["slug"], site["name"], site["domain"])
                 site["allowed_files"] = get_site_allowed_files(site["slug"])
                 add_site_audit(
@@ -1576,28 +1604,7 @@ class AppHandler(BaseHTTPRequestHandler):
 
             # Сброс демо (требует текстового подтверждения и пишется в журнал)
             if path == "/api/demo/reset":
-                confirm = str(body.get("confirm", body.get("confirm_text", ""))).strip().upper()
-                if confirm != "СБРОСИТЬ":
-                    return self._send_json(
-                        {"error": "Для сброса демо передайте подтверждение confirm: «СБРОСИТЬ»."},
-                        400,
-                    )
-                if any((repo := repository_metadata(site["slug"])) and repo.get("owner_user_id") != uid
-                       for site in list_sites()):
-                    return self._send_json({"error": "Сброс затронет репозитории других пользователей и недоступен."}, 409)
-                reset_demo_workspace()
-                reset_db()
-                with _AGENT_JOBS_LOCK:
-                    _AGENT_JOBS.clear()
-                _invalidate_git_cache()
-                add_site_audit(
-                    1,
-                    "demo_reset",
-                    actor,
-                    f"Демо-данные сброшены в исходное состояние пользователем {actor}.",
-                    user_id=uid,
-                )
-                return self._send_json({"ok": True, "message": "Демо сброшено в исходное состояние."})
+                return self._send_json({"error": "Общий сброс отключён: он затронул бы сайты других пользователей."}, 403)
 
             # Операции над конкретной задачей /api/tasks/<id>/<action>
             if len(parts) >= 4 and parts[0] == "api" and parts[1] == "tasks" and parts[2].isdigit():

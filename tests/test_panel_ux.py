@@ -162,6 +162,26 @@ class PanelUxBackendTest(unittest.TestCase):
             self.assertNotIn("role", body_on["user"])
             self.assertTrue(bool(sc_on))
 
+    def test_05_demo_cannot_see_other_users_sites_or_reset_database(self):
+        with mock.patch.dict(os.environ, {"ENABLE_DEMO_LOGIN": "1"}):
+            status, demo, cookie = self._req("POST", "/api/demo-login", {})
+            self.assertEqual(status, 200)
+            demo_id = demo["user"]["id"]
+            other = db.create_user("owner-private@example.org", "Owner", "unused")
+            private_site = db.create_site("Private", "private.local", owner_user_id=other["id"])
+            demo_site = db.create_site("Demo repo", "demo-repo.local", owner_user_id=demo_id)
+            status, state, _ = self._req("GET", "/api/state", cookie=cookie)
+            self.assertEqual(status, 200)
+            ids = {site["id"] for site in state["sites"]}
+            self.assertIn(demo_site["id"], ids)
+            self.assertNotIn(private_site["id"], ids)
+            self.assertTrue(any(site["slug"] == "open-city" for site in state["sites"]))
+            status, _, _ = self._req("GET", f"/api/tasks?site_id={private_site['id']}", cookie=cookie)
+            self.assertEqual(status, 404)
+            status, _, _ = self._req("POST", "/api/demo/reset", {"confirm": "СБРОСИТЬ"}, cookie=cookie)
+            self.assertEqual(status, 403)
+            self.assertIsNotNone(db.get_site(private_site["id"]))
+
 
 if __name__ == "__main__":
     unittest.main()

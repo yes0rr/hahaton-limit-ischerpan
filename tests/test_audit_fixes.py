@@ -86,11 +86,11 @@ class AuditFixesTest(unittest.TestCase):
             {"name": "Вадим Тест", "email": cls.email, "password": "Password123!"},
         )
         assert st == 201, f"Register failed: {st} {res}"
-        # Сбрасываем демо с подтверждением, чтобы начать с чистой базы (проверяя В-9 и К-7)
+        # Общий сброс недоступен: общая база содержит сайты разных пользователей.
         st_bad, _ = cls.client.request("POST", "/api/demo/reset", {})
-        assert st_bad == 400, f"Reset without confirm should be 400, got {st_bad}"
+        assert st_bad == 403, f"Reset without confirm should be 403, got {st_bad}"
         st_ok, _ = cls.client.request("POST", "/api/demo/reset", {"confirm": "СБРОСИТЬ"})
-        assert st_ok == 200, f"Reset with confirm failed: {st_ok}"
+        assert st_ok == 403, f"Reset with confirm should be blocked, got {st_ok}"
 
     @classmethod
     def tearDownClass(cls):
@@ -191,7 +191,6 @@ class AuditFixesTest(unittest.TestCase):
         ev_types = {it["event_type"] for it in audit["items"]}
         self.assertIn("version_fork", ev_types)
         self.assertIn("version_checkout", ev_types)
-        self.assertIn("demo_reset", ev_types)
 
     def test_06_k8_task_not_stuck_on_ai_error(self):
         st, t = self.client.request("POST", "/api/tasks", {"source_message": "Внизу на всех страницах стоит 2019 год, поменяйте на 2026.", "site_id": 1})
