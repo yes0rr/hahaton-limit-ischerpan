@@ -700,11 +700,12 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/me":
                 user = self._get_current_user()
                 optional = (query.get("optional", [""])[0] == "1")
+                demo_enabled = os.environ.get("ENABLE_DEMO_LOGIN") == "1"
                 if not user:
                     if optional:
-                        return self._send_json({"user": None}, 200)
+                        return self._send_json({"user": None, "demo_login_enabled": demo_enabled}, 200)
                     return self._send_json({"error": "Требуется вход в аккаунт."}, 401)
-                return self._send_json({"user": self._public_user(user)})
+                return self._send_json({"user": self._public_user(user), "demo_login_enabled": demo_enabled})
 
             if path.startswith("/api/"):
                 user = self._require_auth()
@@ -748,8 +749,8 @@ class AppHandler(BaseHTTPRequestHandler):
                         "has_env_api_key": has_llm,
                         "default_mode": "api" if has_llm else "demo",
                         "default_agent_mode": default_agent_mode(),
-                        "default_model": cfg.get("LLM_MODEL", "openai/gpt-4o-mini"),
-                        "default_base_url": cfg.get("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
+                        "default_model": cfg.get("LLM_MODEL", "qwen3:4b"),
+                        "default_base_url": cfg.get("LLM_BASE_URL", "http://127.0.0.1:11434/v1"),
                     }
                 )
 
@@ -1128,7 +1129,12 @@ class AppHandler(BaseHTTPRequestHandler):
 
         try:
             # Маршруты авторизации (доступны без сессии)
-            if path == "/api/demo-login" and os.environ.get("ENABLE_DEMO_LOGIN") == "1":
+            if path == "/api/demo-login":
+                if os.environ.get("ENABLE_DEMO_LOGIN") != "1":
+                    return self._send_json(
+                        {"error": "Демо-вход отключён на этом сервере. Войдите по почте и паролю или зарегистрируйтесь."},
+                        403,
+                    )
                 email = "demo@notamedia.invalid"
                 user = get_user_by_email(email)
                 if not user:
@@ -1605,7 +1611,7 @@ class AppHandler(BaseHTTPRequestHandler):
                             409,
                         )
                     mode = body.get("mode", default_agent_mode())
-                    if action == "answer" and default_agent_mode() == "demo" and mode == "demo":
+                    if action == "answer" and mode == "demo":
                         answer = "\n".join(item["answer"].strip()[:1600] for item in submitted)
                         draft = {
                             "change": task["change"] + "\nУточнение заказчика: " + answer,

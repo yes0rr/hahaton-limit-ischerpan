@@ -126,9 +126,7 @@ def _contrast_ratio(fg: str, bg: str) -> Optional[float]:
 
 
 def _can_try_llm(cfg: Dict[str, str]) -> bool:
-    """Проверяем, задан ли ключ или локальный Ollama-адрес."""
-    if cfg.get("LLM_API_KEY", "").strip():
-        return True
+    """Проверяем, задан ли локальный адрес Ollama."""
     base = cfg.get("LLM_BASE_URL", "").strip().lower()
     if "localhost" in base or "127.0.0.1" in base:
         return True
@@ -1393,12 +1391,12 @@ def get_constructor_ai_status(
     else:
         res = {
             "ok": True,
-            "connected": True,
-            "mode": "ai",
-            "provider": "openai_compat",
+            "connected": False,
+            "mode": "template",
+            "provider": "none",
             "model": model,
-            "label": f"ИИ подключён ({model})",
-            "reason": "",
+            "label": "ИИ не подключён (режим шаблонов)",
+            "reason": "Поддерживается только локальная Ollama (http://127.0.0.1:11434)",
         }
 
     _AI_STATUS_CACHE[cache_key] = (now, res)
@@ -1414,6 +1412,8 @@ def _call_llm_raw(
     timeout: int = 30,
 ) -> Optional[str]:
     base_url = cfg.get("LLM_BASE_URL", "").strip()
+    if not ("localhost" in base_url.lower() or "127.0.0.1" in base_url.lower()):
+        return None
     model = cfg.get("LLM_MODEL", "").strip() or "qwen3:4b"
     api_key = cfg.get("LLM_API_KEY", "").strip() or "ollama"
 

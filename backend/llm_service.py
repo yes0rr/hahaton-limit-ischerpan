@@ -14,15 +14,23 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import ollama_agent
 from .sandbox import ALLOWED_FILES, ROOT_DIR, read_workspace_files
 
-# Кэш OAuth-токенов GigaChat: {auth_key: (access_token, expires_at_sec)}
-_GIGACHAT_TOKEN_CACHE: Dict[str, Tuple[str, float]] = {}
+DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
+DEFAULT_OLLAMA_MODEL = "qwen3:4b"
+_NON_OLLAMA_MODEL_PREFIXES = ("gigachat", "openai/", "openrouter/", "gemini", "gpt-")
+
+
+def _normalize_ollama_model(model: str) -> str:
+    clean = (model or "").strip()
+    if not clean or clean.lower().startswith(_NON_OLLAMA_MODEL_PREFIXES):
+        return DEFAULT_OLLAMA_MODEL
+    return clean
 
 
 def load_env_config() -> Dict[str, str]:
     env_path = ROOT_DIR / ".env"
     cfg = {
         "LLM_BASE_URL": os.environ.get("LLM_BASE_URL", ""),
-        "LLM_API_KEY": os.environ.get("LLM_API_KEY", ""),
+        "LLM_API_KEY": "",
         "LLM_MODEL": os.environ.get("LLM_MODEL", ""),
     }
     if env_path.exists():
@@ -32,10 +40,14 @@ def load_env_config() -> Dict[str, str]:
                 continue
             k, v = line.split("=", 1)
             k, v = k.strip(), v.strip().strip('"').strip("'")
-            if k in cfg and not cfg[k]:
+            if k in ("LLM_BASE_URL", "LLM_MODEL") and not cfg[k]:
                 cfg[k] = v
-    cfg["LLM_BASE_URL"] = cfg["LLM_BASE_URL"] or "https://openrouter.ai/api/v1"
-    cfg["LLM_MODEL"] = cfg["LLM_MODEL"] or "openai/gpt-4o-mini"
+    # ИИ работает только через локальную Ollama (qwen3:4b): любые внешние адреса
+    # (GigaChat, OpenRouter, Gemini и т.д.) автоматически переводятся на локальную Ollama.
+    if not ollama_agent.endpoint(cfg["LLM_BASE_URL"]):
+        cfg["LLM_BASE_URL"] = DEFAULT_OLLAMA_BASE_URL
+    cfg["LLM_MODEL"] = _normalize_ollama_model(cfg["LLM_MODEL"])
+    cfg["LLM_API_KEY"] = ""
     return cfg
 
 
@@ -44,14 +56,9 @@ def default_agent_mode():
 
 
 def model_config(api_override):
-    cfg = load_env_config()
-    # LLM_BASE_URL задаётся только на сервере (.env / окружение), чтобы исключить SSRF.
-    if not ollama_agent.endpoint(cfg["LLM_BASE_URL"]) and isinstance(api_override, dict):
-        for env_name, client_name in (("LLM_MODEL", "model"), ("LLM_API_KEY", "api_key")):
-            value = api_override.get(env_name) or api_override.get(client_name)
-            if value and isinstance(value, str):
-                cfg[env_name] = value.strip()
-    return cfg
+    # Адрес и модель задаются только на сервере для локальной Ollama;
+    # клиентские настройки (включая старый кэш GigaChat/OpenRouter) игнорируются.
+    return load_env_config()
 
 
 def _extract_json_block(text: str) -> dict:
@@ -156,160 +163,6 @@ def _parse_editor_response(text: str, fallback_filename: str = "index.html") -> 
     raise ValueError(f"Модель вернула ответ в неожиданном формате: {text[:260]}")
 
 
-def _call_gemini_native(
-    system_prompt: str,
-    user_prompt: str,
-    api_key: str,
-    base_url: str,
-    model: str,
-) -> dict:
-    clean_model = model.strip()
-    if clean_model.startswith("models/"):
-        clean_model = clean_model[len("models/") :]
-    if "/" in clean_model:
-        clean_model = clean_model.split("/")[-1]
-
-    endpoints = []
-    if "aiplatform.googleapis.com" in base_url:
-        endpoints.append(
-            f"https://aiplatform.googleapis.com/v1/publishers/google/models/{clean_model}:generateContent"
-        )
-        endpoints.append(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent"
-        )
-    else:
-        endpoints.append(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent"
-        )
-        if api_key.startswith("AQ."):
-            endpoints.append(
-                f"https://aiplatform.googleapis.com/v1/publishers/google/models/{clean_model}:generateContent"
-            )
-
-    body = {
-        "systemInstruction": {"parts": [{"text": system_prompt}]},
-        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-        "generationConfig": {
-            "temperature": 0.1,
-            "responseMimeType": "application/json",
-        },
-    }
-
-    last_err = None
-    for url in endpoints:
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(body).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "x-goog-api-key": api_key,
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                raw = json.loads(resp.read().decode("utf-8"))
-            parts = raw["candidates"][0]["content"]["parts"]
-            text = "".join(p.get("text", "") for p in parts)
-            return _extract_json_block(text)
-        except urllib.error.HTTPError as e:
-            err_text = e.read().decode("utf-8", errors="replace")
-            last_err = f"Ошибка Gemini API ({e.code}): {err_text[:400]}"
-            if e.code in (400, 401, 403, 404) and len(endpoints) > 1:
-                continue
-            raise RuntimeError(last_err)
-        except Exception as e:
-            last_err = f"Не удалось связаться с Gemini API: {e}"
-            raise RuntimeError(last_err)
-
-    raise RuntimeError(last_err or "Ошибка вызова Gemini API.")
-
-
-def _get_gigachat_access_token(auth_key: str, scope: str = "GIGACHAT_API_PERS") -> str:
-    clean_key = auth_key.strip()
-    if clean_key.lower().startswith("basic "):
-        clean_key = clean_key[6:].strip()
-
-    cached = _GIGACHAT_TOKEN_CACHE.get(clean_key)
-    if cached and cached[1] > time.time() + 60:
-        return cached[0]
-
-    ctx = ssl._create_unverified_context()
-    req = urllib.request.Request(
-        "https://ngw.devices.sberbank.ru:9443/api/v2/oauth",
-        data=urllib.parse.urlencode({"scope": scope}).encode("utf-8"),
-        headers={
-            "Content-Type": "application/x-www-form-urlencoded",
-            "Accept": "application/json",
-            "RqUID": str(uuid.uuid4()),
-            "Authorization": f"Basic {clean_key}",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=30, context=ctx) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        err_text = e.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Ошибка авторизации GigaChat OAuth ({e.code}): {err_text[:400]}")
-    except Exception as e:
-        raise RuntimeError(f"Не удалось получить токен GigaChat OAuth: {e}")
-
-    token = data.get("access_token")
-    if not token:
-        raise RuntimeError("GigaChat OAuth не вернул access_token.")
-    expires_raw = float(data.get("expires_at") or 0)
-    # expires_at может прийти в миллисекундах
-    expires_sec = expires_raw / 1000.0 if expires_raw > 1e12 else (expires_raw or time.time() + 1500)
-    _GIGACHAT_TOKEN_CACHE[clean_key] = (token, expires_sec)
-    return token
-
-
-def _call_gigachat_native(
-    system_prompt: str,
-    user_prompt: str,
-    api_key: str,
-    base_url: str,
-    model: str,
-    raw_text: bool = False,
-):
-    access_token = _get_gigachat_access_token(api_key)
-    ctx = ssl._create_unverified_context()
-    chat_url = (base_url.strip() or "https://gigachat.devices.sberbank.ru/api/v1").rstrip("/")
-    if not chat_url.endswith("/chat/completions"):
-        chat_url += "/chat/completions"
-
-    body = {
-        "model": model.strip() or "GigaChat",
-        "temperature": 0.1,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    }
-    req = urllib.request.Request(
-        chat_url,
-        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "Authorization": f"Bearer {access_token}",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=90, context=ctx) as resp:
-            raw = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        err_text = e.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Ошибка GigaChat API ({e.code}): {err_text[:400]}")
-    except Exception as e:
-        raise RuntimeError(f"Не удалось связаться с GigaChat API: {e}")
-
-    content = raw["choices"][0]["message"]["content"]
-    return content if raw_text else _extract_json_block(content)
-
-
 def _call_openai_compat(
     system_prompt: str,
     user_prompt: str,
@@ -318,91 +171,58 @@ def _call_openai_compat(
     model: str,
     raw_text: bool = False,
 ):
-    # Нативный маршрут для Сбер GigaChat API (автоматический OAuth + SSL РФ)
-    if (
-        "gigachat.devices.sberbank.ru" in base_url
-        or "api.giga.chat" in base_url
-        or model.strip().lower().startswith("gigachat")
-    ):
-        return _call_gigachat_native(system_prompt, user_prompt, api_key, base_url, model, raw_text=raw_text)
-
-    # Нативный маршрут для Google Gemini (поддерживает и AIza..., и новые ключи AQ....)
-    if (
-        "generativelanguage.googleapis.com" in base_url
-        or "aiplatform.googleapis.com" in base_url
-        or api_key.startswith(("AIza", "AQ."))
-    ):
-        res = _call_gemini_native(system_prompt, user_prompt, api_key, base_url, model)
-        return json.dumps(res, ensure_ascii=False) if raw_text else res
-
-    # Для локального Ollama используем /api/chat с think=False (чтобы qwen3 не тратил десятки секунд на размышления)
-    if "localhost:11434" in base_url or "127.0.0.1:11434" in base_url:
-        ollama_url = base_url.split("/v1")[0].rstrip("/") + "/api/chat"
-        ollama_body: Dict[str, Any] = {
-            "model": model,
-            "stream": False,
-            "think": False,
-            "options": {"temperature": 0.1, "num_predict": 900},
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        }
-        if not raw_text:
-            ollama_body["format"] = "json"
-        req = urllib.request.Request(
-            ollama_url,
-            data=json.dumps(ollama_body, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
+    if not ollama_agent.endpoint(base_url):
+        raise ollama_agent.AgentError(
+            "ИИ работает только через локальную Ollama (http://127.0.0.1:11434, модель qwen3:4b)."
         )
-        try:
-            with urllib.request.urlopen(req, timeout=85) as resp:
-                raw = json.loads(resp.read().decode("utf-8"))
-        except TimeoutError:
-            raise RuntimeError("ИИ (Ollama) не успел ответить за 85 сек. Нажмите «Повторить» или упростите запрос.")
-        except urllib.error.URLError as e:
-            reason_s = str(getattr(e, "reason", e)).lower()
-            if "timed out" in reason_s or "timeout" in reason_s:
-                raise RuntimeError("ИИ (Ollama) не успел ответить за 85 сек. Нажмите «Повторить» или упростите запрос.")
-            raise RuntimeError(f"Не удалось связаться с локальным Ollama: {e}")
-        except Exception as e:
-            if "timed out" in str(e).lower():
-                raise RuntimeError("ИИ (Ollama) не успел ответить за 85 сек. Нажмите «Повторить» или упростите запрос.")
-            raise RuntimeError(f"Ошибка локального Ollama: {e}")
-        content = (raw.get("message") or {}).get("content") or ""
-        return content if raw_text else _extract_json_block(content)
 
-    url = base_url.rstrip("/") + "/chat/completions"
-    body = {
-        "model": model,
-        "temperature": 0.1,
+    ollama_url = base_url.split("/v1")[0].rstrip("/") + "/api/chat"
+    ollama_body: Dict[str, Any] = {
+        "model": _normalize_ollama_model(model),
+        "stream": False,
+        "think": False,
+        "options": {"temperature": 0.1, "num_predict": 900},
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
     }
-    if ("localhost" in base_url or "127.0.0.1" in base_url) and "qwen3" in model.lower():
-        body["max_tokens"] = 1400
+    if not raw_text:
+        ollama_body["format"] = "json"
     req = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
+        ollama_url,
+        data=json.dumps(ollama_body, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=85) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
+    except TimeoutError as e:
+        raise ollama_agent.AgentError(
+            "Qwen в Ollama не успел ответить за 85 сек. Нажмите «Повторить» или упростите запрос."
+        ) from e
     except urllib.error.HTTPError as e:
-        err_text = e.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Ошибка LLM API ({e.code}): {err_text[:400]}")
+        raise ollama_agent.AgentError(
+            f"Ollama вернула ошибку ({e.code}). Проверьте, что модель {_normalize_ollama_model(model)} установлена (ollama pull qwen3:4b)."
+        ) from e
+    except urllib.error.URLError as e:
+        reason_s = str(getattr(e, "reason", e)).lower()
+        if "timed out" in reason_s or "timeout" in reason_s:
+            raise ollama_agent.AgentError(
+                "Qwen в Ollama не успел ответить за 85 сек. Нажмите «Повторить» или упростите запрос."
+            ) from e
+        raise ollama_agent.AgentError(
+            "Локальная Ollama (http://127.0.0.1:11434) недоступна. Запустите Ollama с моделью qwen3:4b и повторите запрос."
+        ) from e
     except Exception as e:
-        raise RuntimeError(f"Не удалось связаться с LLM API: {e}")
-
-    content = raw["choices"][0]["message"]["content"]
+        if "timed out" in str(e).lower():
+            raise ollama_agent.AgentError(
+                "Qwen в Ollama не успел ответить за 85 сек. Нажмите «Повторить» или упростите запрос."
+            ) from e
+        raise ollama_agent.AgentError(f"Ошибка локальной Ollama: {e}") from e
+    content = (raw.get("message") or {}).get("content") or ""
     return content if raw_text else _extract_json_block(content)
 
 
@@ -423,24 +243,9 @@ def clarify_task(
         if ollama_agent.endpoint(cfg["LLM_BASE_URL"]):
             files = read_workspace_files(site_slug=task.get("site_slug") or "open-city")
             return ollama_agent.plan(cfg, task, files)
-        if cfg.get("LLM_API_KEY"):
-            system = (
-                "Ты агент-аналитик веб-студии. По сообщению заказчика заполни черновик карточки задачи "
-                "для учебного сайта центра «Открытый город» (файлы: index.html, lesson.html, signup.html, "
-                "about.html, styles.css, catalog.js). НЕ выдумывай ответы за заказчика! Если чего-то не хватает, "
-                "добавь вопросы в unresolved_critical_questions. Если просят удалить файлы или почистить БД, "
-                "заполни out_of_scope_warning. Верни ТОЛЬКО валидный JSON в двойных кавычках, например:\n"
-                '{"title": "...", "page": "index.html", "files": ["index.html"], "change": "...", '
-                '"expected_result": "...", "acceptance_checks": ["..."], "questions": [], '
-                '"unresolved_critical_questions": [], "out_of_scope_warning": ""}'
-            )
-            return _call_openai_compat(
-                system,
-                f"Сообщение заказчика: {msg}",
-                cfg["LLM_API_KEY"],
-                cfg["LLM_BASE_URL"],
-                cfg["LLM_MODEL"],
-            )
+        raise ollama_agent.AgentError(
+            "ИИ работает только через локальную Ollama (http://127.0.0.1:11434, модель qwen3:4b)."
+        )
 
     # Умный Демо-агент-уточнитель (работает без ключа и точно покрывает T1–T8 + любые новые запросы)
     low = msg.lower()
@@ -1004,34 +809,9 @@ def run_editor_agent(
         cfg = model_config(api_override)
         if ollama_agent.endpoint(cfg["LLM_BASE_URL"]):
             return ollama_agent.edit_site(cfg, task, workspace_files, rejection_comment)
-        if not cfg.get("LLM_API_KEY"):
-            raise RuntimeError("Не указан LLM_API_KEY. Укажите ключ в Настройках API или переключитесь на Демо-агент / Ручной режим.")
-
-        is_local_ollama = "localhost:11434" in cfg["LLM_BASE_URL"] or "127.0.0.1:11434" in cfg["LLM_BASE_URL"]
-        if is_local_ollama:
-            # Для локального qwen3:4b отправляем только релевантные фрагменты и просим точечные JSON-правки
-            sys_p, usr_p = build_compact_json_editor_prompt(task, workspace_files, rejection_comment)
-            obj = _call_openai_compat(
-                sys_p, usr_p, cfg["LLM_API_KEY"], cfg["LLM_BASE_URL"], cfg["LLM_MODEL"], raw_text=False
-            )
-            res = _apply_json_edits(obj, workspace_files)
-            return {
-                "model_name": cfg["LLM_MODEL"],
-                "summary": res.get("summary", "Правка подготовлена языковой моделью"),
-                "files": res.get("files", {}),
-            }
-
-        sys_p, usr_p = build_editor_prompt(task, workspace_files, rejection_comment)
-        raw_out = _call_openai_compat(
-            sys_p, usr_p, cfg["LLM_API_KEY"], cfg["LLM_BASE_URL"], cfg["LLM_MODEL"], raw_text=True
+        raise ollama_agent.AgentError(
+            "ИИ работает только через локальную Ollama (http://127.0.0.1:11434, модель qwen3:4b)."
         )
-        fallback_file = (task.get("files") or list(workspace_files.keys()) or ["index.html"])[0]
-        res = _parse_editor_response(raw_out, fallback_filename=fallback_file)
-        return {
-            "model_name": cfg["LLM_MODEL"],
-            "summary": res.get("summary", "Правка подготовлена языковой моделью"),
-            "files": res.get("files", {}),
-        }
 
     # ДЕМО-АГЕНТ (полностью рабочий локальный исполнитель по T1-T8 и произвольным задачам)
     mid = task.get("source_message_id", "")

@@ -704,7 +704,7 @@ class AuditFixesTest(unittest.TestCase):
         st_ans, ans = self.client.request(
             "POST",
             f"/api/tasks/{tid}/answer",
-            {"answers": [{"question": first_q, "answer": "Кнопка Записаться на главной, зелёный цвет"}]},
+            {"mode": "demo", "answers": [{"question": first_q, "answer": "Кнопка Записаться на главной, зелёный цвет"}]},
         )
         self.assertEqual(st_ans, 200, f"answer failed: {st_ans} {ans}")
         self.assertNotIn(first_q, ans["unresolved_critical_questions"])

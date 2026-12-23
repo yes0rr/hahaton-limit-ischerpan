@@ -101,6 +101,20 @@ def chat(cfg, schema, system, data, *, predict, context=4096):
         if not isinstance(parsed, dict):
             raise ValueError("JSON root must be an object")
         return parsed
+    except urllib.error.HTTPError as error:
+        model_name = cfg.get("LLM_MODEL") or "qwen3:4b"
+        raise AgentError(
+            f"Ollama вернула ошибку ({error.code}). Проверьте, что модель {model_name} установлена (ollama pull {model_name})."
+        ) from error
+    except urllib.error.URLError as error:
+        reason = str(getattr(error, "reason", error)).lower()
+        if "timed out" in reason or "timeout" in reason:
+            raise AgentError("Qwen в Ollama не успел ответить. Повторите запрос после прогрева модели.") from error
+        raise AgentError(
+            "Локальная Ollama (http://127.0.0.1:11434) недоступна. Запустите Ollama с моделью qwen3:4b и повторите запрос."
+        ) from error
+    except TimeoutError as error:
+        raise AgentError("Qwen в Ollama не успел ответить. Повторите запрос после прогрева модели.") from error
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise AgentError("Qwen не вернул готовый ответ. Повторите запрос после прогрева модели.") from error
 
