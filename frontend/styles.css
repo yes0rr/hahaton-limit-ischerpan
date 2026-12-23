@@ -2835,3 +2835,24 @@ body.is-resizing-preview {
   border-top: 1px solid var(--border);
   background: var(--bg-surface);
 }
+
+@media (max-width: 900px) {
+  .preview-col {
+    overflow-y: auto;
+  }
+  .preview-builder-row.is-open {
+    flex: 0 0 auto;
+    height: auto;
+    min-height: 0;
+  }
+  .preview-builder-row.is-open .preview-stage {
+    flex: 0 0 auto;
+    height: 320px;
+    min-height: 260px;
+  }
+  .preview-builder-row.is-open .builder-panel {
+    flex: 0 0 auto;
+    height: 440px;
+    max-height: none;
+  }
+}
