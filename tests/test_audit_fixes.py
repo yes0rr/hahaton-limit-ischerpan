@@ -436,7 +436,7 @@ class AuditFixesTest(unittest.TestCase):
         _, live_about = self.client.request("GET", "/site/s/open-city/live/about.html")
         _, live_signup = self.client.request("GET", "/site/s/open-city/live/signup.html")
         self.assertNotIn("ROLLBACK_A_MARKER", live_about)
-        self.assertEqual(live_about, orig_about)
+        self.assertEqual(live_about.replace("\r\n", "\n"), orig_about.replace("\r\n", "\n"))
         self.assertIn("KEEP_B_MARKER", live_signup)
 
         # Коммит отката на русском языке

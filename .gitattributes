@@ -12,3 +12,7 @@
 *.ttf binary
 *.otf binary
 *.db binary
+*.sqlite binary
+*.sqlite3 binary
+*.pdf binary
+*.zip binary

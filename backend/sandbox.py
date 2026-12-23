@@ -150,8 +150,8 @@ def read_workspace_files(
 
 
 def build_structured_diff(old_text: str, new_text: str, filename: str) -> Tuple[str, List[dict], int, int]:
-    old_lines = old_text.splitlines(keepends=True)
-    new_lines = new_text.splitlines(keepends=True)
+    old_lines = old_text.replace("\r\n", "\n").splitlines(keepends=True)
+    new_lines = new_text.replace("\r\n", "\n").splitlines(keepends=True)
     unified = list(
         difflib.unified_diff(
             old_lines,
@@ -227,7 +227,7 @@ def materialize_staging(
     for name, content in base_files.items():
         target = staging_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
+        target.write_text(content.replace("\r\n", "\n"), encoding="utf-8", newline="\n")
 
     changed_files: List[str] = []
     out_of_scope_files: List[str] = []
@@ -239,7 +239,7 @@ def materialize_staging(
         old_content = base_files.get(name, "")
         target = staging_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(new_content, encoding="utf-8")
+        target.write_text(new_content.replace("\r\n", "\n"), encoding="utf-8", newline="\n")
         if old_content.replace("\r\n", "\n") != new_content.replace("\r\n", "\n"):
             changed_files.append(name)
             if declared_set and name not in declared_set:

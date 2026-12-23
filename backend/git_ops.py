@@ -180,6 +180,7 @@ def ensure_workspace_initialized(site_slug: str = PRIMARY_SITE_SLUG) -> None:
         _run_git(["init", "-b", "main"], ws)
         _run_git(["config", "user.name", "Notamedia AI Guard"], ws)
         _run_git(["config", "user.email", "agent@open-city.local"], ws)
+        _run_git(["config", "core.autocrlf", "false"], ws)
         _run_git(["add", "--", "."], ws)
         _run_git(["commit", "-m", f"Исходная версия сайта ({site_slug})"], ws)
 
@@ -283,9 +284,20 @@ nav a { margin-left: 16px; color: #334155; text-decoration: none; }
 footer { color: #64748b; font-size: 13px; }
 """
     for folder in (orig, ws):
-        (folder / "index.html").write_text(index_html, encoding="utf-8")
-        (folder / "styles.css").write_text(styles_css, encoding="utf-8")
+        (folder / "index.html").write_text(index_html, encoding="utf-8", newline="\n")
+        (folder / "styles.css").write_text(styles_css, encoding="utf-8", newline="\n")
     ensure_workspace_initialized(site_slug)
+
+
+def _write_text_preserving_eol(fpath: Path, content: str) -> None:
+    use_crlf = False
+    if fpath.exists():
+        try:
+            use_crlf = b"\r\n" in fpath.read_bytes()
+        except OSError:
+            use_crlf = False
+    normalized = content.replace("\r\n", "\n")
+    fpath.write_text(normalized, encoding="utf-8", newline="\r\n" if use_crlf else "\n")
 
 
 def commit_accepted_change(
@@ -303,7 +315,7 @@ def commit_accepted_change(
         fname = validate_filename(raw_name, site_slug)
         fpath = ws / fname
         before_snapshot[fname] = fpath.read_text(encoding="utf-8") if fpath.exists() else ""
-        fpath.write_text(content, encoding="utf-8")
+        _write_text_preserving_eol(fpath, content)
         written.append(fname)
 
     _run_git(["add", "--", *written], ws)
@@ -378,7 +390,7 @@ def rollback_task_change(
     written: List[str] = []
     for raw_name, content in (before_snapshot or {}).items():
         fname = validate_filename(raw_name, site_slug)
-        (ws / fname).write_text(content, encoding="utf-8")
+        _write_text_preserving_eol(ws / fname, content)
         written.append(fname)
     if written:
         _run_git(["add", "--", *written], ws)
