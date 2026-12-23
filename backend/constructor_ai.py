@@ -135,6 +135,99 @@ def _can_try_llm(cfg: Dict[str, str]) -> bool:
     return False
 
 
+CONSTRUCTOR_HINTS_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["suggestions"],
+    "properties": {
+        "suggestions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["title", "reason", "selector", "action", "value"],
+                "properties": {
+                    "title": {"type": "string"},
+                    "reason": {"type": "string"},
+                    "selector": {"type": "string"},
+                    "action": {"type": "string", "enum": ["set_text", "set_style", "add_block"]},
+                    "value": {
+                        "anyOf": [
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "additionalProperties": False,
+                                "properties": {
+                                    "color": {"type": "string"},
+                                    "backgroundColor": {"type": "string"},
+                                    "fontSize": {"type": "string"},
+                                    "type": {"type": "string"},
+                                    "text": {"type": "string"},
+                                    "bg_color": {"type": "string"},
+                                    "title": {"type": "string"},
+                                    "subtitle": {"type": "string"},
+                                    "button_text": {"type": "string"},
+                                },
+                            },
+                        ]
+                    },
+                },
+            },
+        }
+    },
+}
+
+CONSTRUCTOR_ASK_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["answer"],
+    "properties": {
+        "answer": {"type": "string"},
+        "proposed_change": {
+            "anyOf": [
+                {"type": "null"},
+                {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["label", "selector", "action", "value"],
+                    "properties": {
+                        "label": {"type": "string"},
+                        "selector": {"type": "string"},
+                        "action": {"type": "string", "enum": ["set_text", "set_style", "add_block"]},
+                        "value": {
+                            "anyOf": [
+                                {"type": "string"},
+                                {
+                                    "type": "object",
+                                    "additionalProperties": False,
+                                    "properties": {
+                                        "color": {"type": "string"},
+                                        "backgroundColor": {"type": "string"},
+                                        "fontSize": {"type": "string"},
+                                        "type": {"type": "string"},
+                                        "text": {"type": "string"},
+                                        "bg_color": {"type": "string"},
+                                        "title": {"type": "string"},
+                                    },
+                                },
+                            ]
+                        },
+                    },
+                },
+            ]
+        },
+    },
+}
+
+
+def _is_valid_json_reply(parsed: Any, required_keys: Optional[Tuple[str, ...]]) -> bool:
+    if not isinstance(parsed, dict):
+        return False
+    if required_keys and not any(k in parsed for k in required_keys):
+        return False
+    return True
+
+
 def _try_llm_json(
     system_prompt: str,
     user_prompt: str,
@@ -142,6 +235,8 @@ def _try_llm_json(
     num_predict: int = 500,
     temperature: float = 0.15,
     timeout: int = 25,
+    response_format: Any = "json",
+    required_keys: Optional[Tuple[str, ...]] = None,
 ) -> Optional[dict]:
     """Пробуем запросить JSON у настроенной LLM; при любой ошибке возвращаем None."""
     cfg = model_config(api_override)
@@ -150,40 +245,49 @@ def _try_llm_json(
     api_key = cfg.get("LLM_API_KEY", "").strip() or "ollama"
     base_url = cfg.get("LLM_BASE_URL", "").strip()
     model = ollama_agent.normalize_model(cfg.get("LLM_MODEL"))
-    # Для локального Ollama используем /api/chat с think=False и format="json" (быстро на qwen3)
+    # Для локального Ollama используем /api/chat с think=False и строгой JSON-схемой
     ollama_url = ollama_agent.endpoint(base_url)
     if ollama_url and ("localhost:11434" in ollama_url or "127.0.0.1:11434" in ollama_url):
-        payload = {
-            "model": model,
-            "stream": False,
-            "think": False,
-            "format": "json",
-            "options": {"temperature": temperature, "num_predict": num_predict},
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        }
-        try:
-            req = urllib.request.Request(
-                ollama_url,
-                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = json.loads(resp.read().decode("utf-8"))
-            content = (raw.get("message") or {}).get("content") or ""
-            res = _extract_json_block(content)
-            if isinstance(res, dict):
-                return res
-        except Exception:
-            return None
+        attempts = [
+            (system_prompt, user_prompt, temperature),
+            (
+                system_prompt + "\nНе повторяй входные данные. Верни только JSON строго по схеме.",
+                user_prompt,
+                0.05,
+            ),
+        ]
+        for sys_p, usr_p, temp in attempts:
+            payload = {
+                "model": model,
+                "stream": False,
+                "think": False,
+                "format": response_format,
+                "options": {"temperature": temp, "num_predict": num_predict},
+                "messages": [
+                    {"role": "system", "content": sys_p},
+                    {"role": "user", "content": usr_p},
+                ],
+            }
+            try:
+                req = urllib.request.Request(
+                    ollama_url,
+                    data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    raw = json.loads(resp.read().decode("utf-8"))
+                content = (raw.get("message") or {}).get("content") or ""
+                res = _extract_json_block(content)
+                if _is_valid_json_reply(res, required_keys):
+                    return res
+            except Exception:
+                return None
         return None
 
     try:
         res = _call_openai_compat(system_prompt, user_prompt, api_key, base_url, model, raw_text=False)
-        if isinstance(res, dict):
+        if _is_valid_json_reply(res, required_keys):
             return res
     except Exception:
         return None
@@ -955,7 +1059,9 @@ def generate_hints(payload: Dict[str, Any], api_override: Optional[dict] = None)
         api_override=api_override,
         num_predict=360,
         temperature=0.15,
-        timeout=25,
+        timeout=45,
+        response_format=CONSTRUCTOR_HINTS_SCHEMA,
+        required_keys=("suggestions",),
     )
     if llm_res and isinstance(llm_res.get("suggestions"), list):
         llm_tips: List[Dict[str, Any]] = []
@@ -1143,7 +1249,9 @@ def answer_constructor_question(payload: Dict[str, Any], api_override: Optional[
         api_override=api_override,
         num_predict=420,
         temperature=0.15,
-        timeout=25,
+        timeout=45,
+        response_format=CONSTRUCTOR_ASK_SCHEMA,
+        required_keys=("answer",),
     )
     if llm_res and llm_res.get("answer"):
         proposed = None
