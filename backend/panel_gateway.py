@@ -20,14 +20,13 @@ SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 512
 MAX_BODY = 2 * 1024 * 1024
 PUBLIC_ASSETS = {"/", "/index.html", "/app.js", "/styles.css"}
-DEMO_PAGES = re.compile(
-    r"/site/(?:s/open-city/)?live(?:/(?:index\.html|lesson\.html|signup\.html|about\.html|styles\.css|catalog\.js)?)?"
-)
 TEAM_PROFILE = {"name": "Команда", "email": "team@example.invalid", "avatar": ""}
 DEMO_PROFILE = {"name": "Демо-аккаунт", "email": "demo@example.invalid", "avatar": ""}
 SITE_POLICY = (
-    "sandbox allow-scripts; default-src 'self'; script-src 'self' 'unsafe-inline'; "
-    "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; "
+    "sandbox allow-scripts; default-src 'none'; "
+    "script-src https://yes0rr-notamedia-panel.loophole.site 'unsafe-inline'; "
+    "style-src https://yes0rr-notamedia-panel.loophole.site 'unsafe-inline'; "
+    "img-src https://yes0rr-notamedia-panel.loophole.site data:; connect-src 'none'; "
     "form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
 )
 
@@ -214,12 +213,6 @@ class Gateway(BaseHTTPRequestHandler):
         if not role:
             self.json_response(401, {"error": "Сначала войдите в панель"})
             return
-        if role == "demo":
-            allowed = safe and (path in {"/api/state", "/api/report"} or
-                                re.fullmatch(r"/api/tasks/[1-8]", path) or DEMO_PAGES.fullmatch(path))
-            if not allowed:
-                self.json_response(403, {"error": "Демо-аккаунт открывает учебные данные для просмотра"})
-                return
         self.proxy(role, path.startswith("/site/"))
 
     do_GET = dispatch

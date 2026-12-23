@@ -391,12 +391,6 @@
   }
 
   function openApiModal() {
-    if (state.demoAccount) {
-      return openModal({
-        title: "Модель на сервере",
-        bodyHtml: '<div class="alert-box info">В рабочей панели команды подключён Qwen. Демо-аккаунт предназначен для просмотра учебного сайта. Чтобы отправить запрос модели и подготовить правку, войдите в аккаунт команды.</div>',
-      });
-    }
     if (state.defaultAgentMode === "api") {
       return openModal({
         title: "Модель на сервере",
@@ -2059,9 +2053,9 @@
               </div>
             ` : ""}
             <div class="composer-tools">
-              ${state.defaultAgentMode === "api" && !state.demoAccount ? '<button type="button" class="btn btn-outline btn-xs" id="btnSiteSuggestions">Идеи Qwen</button>' : ""}
+              ${state.defaultAgentMode === "api" ? '<button type="button" class="btn btn-outline btn-xs" id="btnSiteSuggestions">Идеи Qwen</button>' : ""}
               <button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры T1–T8 ${state.examplesOpen ? "▴" : "▾"}</button>
-              <span style="font-size:11.5px;color:var(--text-muted)">${state.demoAccount ? "Демо для просмотра" : state.defaultAgentMode === "api" ? esc(state.defaultModel) : loadApiConfig().mode === "api" ? "API" : "Демо"}</span>
+              <span style="font-size:11.5px;color:var(--text-muted)">${state.defaultAgentMode === "api" ? esc(state.defaultModel) : loadApiConfig().mode === "api" ? "API" : "Демо"}</span>
             </div>
             <form class="composer-bar" id="composerForm">
               <span style="color:var(--text-muted)">${ICONS.clip}</span>
@@ -2337,7 +2331,7 @@
       app.innerHTML = renderWorkspace();
     }
     if (state.demoAccount) {
-      app.insertAdjacentHTML("afterbegin", '<div class="demo-session-note" role="status">Демо-аккаунт · учебная копия для просмотра</div>');
+      app.insertAdjacentHTML("afterbegin", '<div class="demo-session-note" role="status">Демо-аккаунт · учебная копия сайта</div>');
     }
     bindAppEvents();
     const feed = document.getElementById("chatFeed");
