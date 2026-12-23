@@ -886,7 +886,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     if not isinstance(raw_s, dict):
                         return self._send_json({"error": "Поле settings должно быть объектом."}, 400)
                     merged = dict(user.get("settings") or {})
-                    if "theme" in raw_s and raw_s["theme"] in ("light", "dark"):
+                    if "theme" in raw_s and raw_s["theme"] in ("light", "dark", "system"):
                         merged["theme"] = raw_s["theme"]
                     if "previewTab" in raw_s and raw_s["previewTab"] in ("before", "after"):
                         merged["previewTab"] = raw_s["previewTab"]
@@ -1175,12 +1175,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 # Гарантируем учебный сайт «Центр «Открытый город»» и флаг onboarded для демо-входа (идемпотентно)
                 if not visible_sites(user["id"]):
                     create_site(name="Центр «Открытый город»", domain="open-city.local")
-                try:
-                    cur_settings = json.loads(user.get("settings_json") or "{}")
-                    if not isinstance(cur_settings, dict):
-                        cur_settings = {}
-                except Exception:
-                    cur_settings = {}
+                cur_settings = dict(user.get("settings") or {})
                 if not cur_settings.get("onboarded"):
                     cur_settings["onboarded"] = True
                     update_user_profile(user["id"], settings=cur_settings)
