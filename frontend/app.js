@@ -178,6 +178,7 @@
     pickedElement: null, // { page, selector, tag, text, outerHtml, autoPrefix }
 
     composerText: "",
+    answerDrafts: {},
     simulateError: false,
     showRejectBox: false,
     rejectComment: "",
@@ -1345,11 +1346,16 @@
       toast("Введите ответ на уточняющий вопрос", "error");
       return;
     }
-    await withBusy("Учитываю ответ в карточке...", async () => {
+    const answers = task.unresolved_critical_questions.map((item, index) => ({
+      question: item,
+      answer: (state.answerDrafts[task.id]?.[index] || "").trim(),
+    })).filter((item) => item.answer);
+    await withBusy("Учитываю ответы в карточке...", async () => {
       await api(`/api/tasks/${task.id}/answer`, {
         method: "POST",
-        body: JSON.stringify({ ...buildApiPayload(), question, answer: answerText.trim() }),
+        body: JSON.stringify({ ...buildApiPayload(), answers }),
       });
+      delete state.answerDrafts[task.id];
       await loadServerState(state.activeSiteId, task.id);
       toast("Карточка обновлена с учётом ответа", "success");
     });
@@ -1794,7 +1800,7 @@
           <div style="flex:1">
             <div style="font-weight:600;margin-bottom:6px">${idx + 1}. ${esc(q)}</div>
             <div style="display:flex;gap:6px">
-              <input class="input" style="height:32px;font-size:12.5px" data-q-input="${idx}" placeholder="Ответ заказчика..." />
+              <input class="input" style="height:32px;font-size:12.5px" data-q-input="${idx}" value="${esc(state.answerDrafts[task.id]?.[idx] || "")}" placeholder="Ответ заказчика..." />
               <button type="button" class="btn btn-blue btn-xs" data-q-resolve="${idx}" ${state.busy ? "disabled" : ""}>Ответить</button>
             </div>
           </div>
@@ -2638,6 +2644,12 @@
         };
       }
 
+      document.querySelectorAll("[data-q-input]").forEach((input) => {
+        input.oninput = () => {
+          state.answerDrafts[task.id] ||= {};
+          state.answerDrafts[task.id][input.getAttribute("data-q-input")] = input.value;
+        };
+      });
       document.querySelectorAll("[data-q-resolve]").forEach((btn) => {
         btn.onclick = () => {
           const idx = Number(btn.getAttribute("data-q-resolve"));

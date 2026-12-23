@@ -326,22 +326,31 @@ class AppHandler(BaseHTTPRequestHandler):
                 slug = task.get("site_slug", PRIMARY_SITE_SLUG)
 
                 if action == "answer":
-                    question = body.get("question")
-                    answer = body.get("answer")
-                    if question not in task["unresolved_critical_questions"] or not isinstance(answer, str) or not answer.strip():
+                    submitted = body.get("answers")
+                    if submitted is None:
+                        submitted = [{"question": body.get("question"), "answer": body.get("answer")}]
+                    if (not isinstance(submitted, list) or not submitted or len(submitted) > 10
+                            or any(not isinstance(item, dict)
+                                   or item.get("question") not in task["unresolved_critical_questions"]
+                                   or not isinstance(item.get("answer"), str)
+                                   or not item["answer"].strip() for item in submitted)
+                            or len({item["question"] for item in submitted}) != len(submitted)):
                         return self._send_json({"error": "Выберите открытый вопрос и введите ответ."}, 400)
-                    add_audit(task_id, "question_answered", "Человек", "Получен ответ на вопрос: " + question,
-                              {"question": question, "answer": answer.strip()[:1600]})
+                    for item in submitted:
+                        add_audit(task_id, "question_answered", "Человек",
+                                  "Получен ответ на вопрос: " + item["question"],
+                                  {"question": item["question"], "answer": item["answer"].strip()[:1600]})
                     task = get_task_detail(task_id)
 
                 if action in ("clarify", "answer"):
                     mode = body.get("mode", default_agent_mode())
                     if action == "answer" and default_agent_mode() == "demo" and mode == "demo":
-                        answer = body["answer"].strip()[:1600]
+                        answer = "\n".join(item["answer"].strip()[:1600] for item in submitted)
                         draft = {
                             "change": task["change"] + "\nУточнение заказчика: " + answer,
                             "unresolved_critical_questions": [
-                                item for item in task["unresolved_critical_questions"] if item != body["question"]
+                                item for item in task["unresolved_critical_questions"]
+                                if item not in {entry["question"] for entry in submitted}
                             ],
                         }
                     else:
