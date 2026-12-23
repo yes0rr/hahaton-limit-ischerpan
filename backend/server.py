@@ -172,6 +172,23 @@ _AGENT_JOBS: dict = {}
 _AGENT_CANCEL_EVENTS: dict = {}
 _AGENT_JOBS_LOCK = threading.Lock()
 
+# Кеш идей Qwen по site_id и хешу файлов/истории правок
+_SUGGESTIONS_CACHE: dict = {}
+_SUGGESTIONS_CACHE_LOCK = threading.Lock()
+
+
+def _suggestions_fingerprint(tasks: list, files: dict) -> str:
+    h = hashlib.sha256()
+    for name in sorted(files.keys()):
+        h.update(name.encode("utf-8"))
+        h.update(b"\0")
+        h.update(str(files[name]).encode("utf-8"))
+        h.update(b"\0")
+    for t in sorted(tasks, key=lambda x: x.get("id", 0)):
+        if t.get("in_chat") and t.get("status") in ("accepted", "rejected", "rolled_back"):
+            h.update(f"{t.get('id')}:{t.get('status')}:{t.get('accepted_commit_hash') or ''};".encode("utf-8"))
+    return h.hexdigest()[:16]
+
 
 def _reset_cancel_event(task_id: int) -> threading.Event:
     ev = threading.Event()
@@ -1305,8 +1322,34 @@ class AppHandler(BaseHTTPRequestHandler):
                 if s_action == "suggestions":
                     if default_agent_mode() != "api":
                         return self._send_json({"error": "Для подсказок нужен локальный Qwen."}, 409)
-                    findings = site_suggestions(load_env_config(), list_tasks(site_id=int(parts[2])), read_workspace_files(site_slug=slug))
-                    return self._send_json({"suggestions": findings})
+                    force_refresh = bool(body.get("force", False))
+                    site_tasks = list_tasks(site_id=site_id_int)
+                    ws_files = read_workspace_files(site_slug=slug)
+                    fp = _suggestions_fingerprint(site_tasks, ws_files)
+                    if not force_refresh:
+                        with _SUGGESTIONS_CACHE_LOCK:
+                            hit = _SUGGESTIONS_CACHE.get(site_id_int)
+                        if hit and hit.get("fingerprint") == fp:
+                            return self._send_json({
+                                "suggestions": hit["suggestions"],
+                                "cached": True,
+                                "fingerprint": fp,
+                                "generated_at": hit["generated_at"],
+                            })
+                    findings = site_suggestions(load_env_config(), site_tasks, ws_files)
+                    gen_ts = int(time.time())
+                    with _SUGGESTIONS_CACHE_LOCK:
+                        _SUGGESTIONS_CACHE[site_id_int] = {
+                            "fingerprint": fp,
+                            "suggestions": findings,
+                            "generated_at": gen_ts,
+                        }
+                    return self._send_json({
+                        "suggestions": findings,
+                        "cached": False,
+                        "fingerprint": fp,
+                        "generated_at": gen_ts,
+                    })
                 if s_action == "fork":
                     fork_name = str(body.get("name", "experiment")).strip()
                     base_ref = str(body.get("base_ref", "HEAD")).strip()

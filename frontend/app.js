@@ -2310,29 +2310,42 @@
     });
   }
 
-  async function handleSiteSuggestions() {
+  async function handleSiteSuggestions(force = false) {
     const site = getActiveSite();
     if (!site) return;
-    await withBusy("Изучаю недавние правки и страницы...", async () => {
+    const label = force ? "Обновляю идеи Qwen..." : "Загружаю идеи Qwen...";
+    await withBusy(label, async () => {
       const result = await api(`/api/sites/${site.id}/suggestions`, {
-        method: "POST", body: "{}",
+        method: "POST",
+        body: JSON.stringify({ force: Boolean(force) }),
       });
       const items = result.suggestions || [];
+      const cacheNote = result.cached
+        ? '<p style="font-size:12px;color:var(--text-muted);margin:0 0 12px">Показан сохранённый результат для текущей версии сайта. После новых правок идеи обновятся сами.</p>'
+        : '<p style="font-size:12px;color:var(--text-muted);margin:0 0 12px">Свежие идеи для текущей версии сайта сохранены в кеш.</p>';
       openModal({
         title: "Предложения Qwen",
-        bodyHtml: items.length ? items.map((item, index) => `
+        bodyHtml: cacheNote + (items.length ? items.map((item, index) => `
           <div class="field">
             <strong>${esc(item.title)}</strong>
             <p>${esc(item.evidence)}</p>
             <p>${esc(item.request)}</p>
             <button type="button" class="btn btn-outline btn-sm" data-use-suggestion="${index}">Вставить в черновик</button>
-          </div>`).join("") : "<p>Пока нет улучшений, которые можно обосновать по страницам и истории.</p>",
+          </div>`).join("") : "<p>Пока нет улучшений, которые можно обосновать по страницам и истории.</p>"),
+        footHtml: `
+          <button type="button" class="btn btn-outline btn-sm" id="btnRefreshSuggestions">Обновить идеи</button>
+          <button type="button" class="btn btn-green btn-sm" id="btnCloseSuggestions">Закрыть</button>
+        `,
         onMount: (root) => {
+          const btnRef = root.querySelector("#btnRefreshSuggestions");
+          if (btnRef) btnRef.onclick = () => { closeModal(); handleSiteSuggestions(true); };
+          const btnCls = root.querySelector("#btnCloseSuggestions");
+          if (btnCls) btnCls.onclick = closeModal;
           root.querySelectorAll("[data-use-suggestion]").forEach((button) => {
             button.onclick = () => {
               state.composerText = items[Number(button.dataset.useSuggestion)].request;
               closeModal();
-              render();
+              render({ preserveScroll: true });
             };
           });
         },
@@ -4088,7 +4101,7 @@
 
     // Quick examples T1-T8
     const suggestions = document.getElementById("btnSiteSuggestions");
-    if (suggestions) suggestions.onclick = handleSiteSuggestions;
+    if (suggestions) suggestions.onclick = () => handleSiteSuggestions(false);
     const btnEx = document.getElementById("btnToggleExamples");
     if (btnEx) btnEx.onclick = () => { state.examplesOpen = !state.examplesOpen; render(); };
     const btnExEmpty = document.getElementById("btnQuickExamplesEmpty");
