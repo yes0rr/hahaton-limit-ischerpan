@@ -2187,6 +2187,7 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   width: 6px;
   flex-shrink: 0;
   cursor: col-resize;
+  touch-action: none;
   background: transparent;
   position: relative;
   z-index: 15;
@@ -2220,6 +2221,7 @@ body.is-resizing-preview .preview-resizer {
   width: 18px;
   height: 18px;
   cursor: ew-resize;
+  touch-action: none;
   z-index: 20;
   border-left: 2.5px solid var(--text-muted);
   border-bottom: 2.5px solid var(--text-muted);

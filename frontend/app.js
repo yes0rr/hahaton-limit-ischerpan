@@ -4785,25 +4785,30 @@
       };
     }
 
-    // Перетаскивание границы и уголка для изменения ширины предпросмотра
+    // Перетаскивание границы и уголка для изменения ширины предпросмотра (мышь и сенсор)
     function bindPreviewResize(handleEl) {
       if (!handleEl) return;
-      handleEl.onmousedown = (ev) => {
+      handleEl.onpointerdown = (ev) => {
         if (state.builderActive) return;
+        if (ev.pointerType === "mouse" && ev.button !== 0) return;
         ev.preventDefault();
         const col = document.getElementById("previewCol");
         if (!col) return;
+        const pointerId = ev.pointerId;
         const startX = ev.clientX;
         const startW = col.getBoundingClientRect().width;
         const minW = 320;
         const maxW = getPreviewMaxWidth();
 
+        try { if (handleEl.setPointerCapture) handleEl.setPointerCapture(pointerId); } catch (_) {}
         const shield = document.createElement("div");
         shield.className = "resize-iframe-shield";
         document.body.appendChild(shield);
         document.body.classList.add("is-resizing-preview");
 
         function onMove(moveEv) {
+          if (moveEv.pointerId !== pointerId) return;
+          moveEv.preventDefault();
           const dx = startX - moveEv.clientX;
           const nextW = Math.max(minW, Math.min(maxW, Math.round(startW + dx)));
           col.style.width = nextW + "px";
@@ -4817,9 +4822,12 @@
           }
         }
 
-        function onUp() {
-          window.removeEventListener("mousemove", onMove);
-          window.removeEventListener("mouseup", onUp);
+        function onUp(upEv) {
+          if (upEv && upEv.pointerId !== pointerId) return;
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          try { if (handleEl.releasePointerCapture) handleEl.releasePointerCapture(pointerId); } catch (_) {}
           shield.remove();
           document.body.classList.remove("is-resizing-preview");
           if (state.previewColWidth) {
@@ -4827,8 +4835,9 @@
           }
         }
 
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
       };
     }
     bindPreviewResize(document.getElementById("previewResizer"));
