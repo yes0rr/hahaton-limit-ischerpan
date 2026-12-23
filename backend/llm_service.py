@@ -852,6 +852,22 @@ def run_editor_agent(
             f"ИИ работает только через локальную Ollama ({DEFAULT_OLLAMA_ORIGIN}, модель {DEFAULT_OLLAMA_MODEL})."
         )
 
+    return _run_demo_editor_agent(
+        task=task,
+        workspace_files=workspace_files,
+        attempt_number=attempt_number,
+        simulate_error=simulate_error,
+        rejection_comment=rejection_comment,
+    )
+
+
+def _run_demo_editor_agent(
+    task: Dict[str, Any],
+    workspace_files: Dict[str, str],
+    attempt_number: int,
+    simulate_error: bool,
+    rejection_comment: str,
+) -> Dict[str, Any]:
     # ДЕМО-АГЕНТ (полностью рабочий локальный исполнитель по T1-T8 на демо-сайте и произвольным задачам на любых репозиториях)
     mid = task.get("source_message_id", "")
     is_primary_site = (task.get("site_slug") or PRIMARY_SITE_SLUG) == PRIMARY_SITE_SLUG

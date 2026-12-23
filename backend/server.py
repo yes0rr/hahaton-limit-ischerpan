@@ -1050,6 +1050,157 @@ class AppHandler(BaseHTTPRequestHandler):
         except Exception:
             return self._send_internal_error()
 
+    def _put_constructor_draft(self, path: str, user: dict | None):
+        if path == "/api/constructor/draft":
+            body = self._read_json_body()
+            site_id = _parse_site_id(body.get("site_id", 1), default=1)
+            require_site_access(user, site_id)
+            page_file = str(body.get("page_file", "index.html") or "index.html").strip()[:120]
+            if body.get("clear"):
+                delete_constructor_draft(site_id, user["id"], page_file)
+                return self._send_json({"ok": True, "draft": None})
+            changes = body.get("changes")
+            if changes is None:
+                changes = []
+            if not isinstance(changes, list):
+                return self._send_json({"error": "Поле changes должно быть списком."}, 400)
+            gen_page = body.get("generated_page")
+            if gen_page is not None and not isinstance(gen_page, dict):
+                return self._send_json({"error": "Поле generated_page должно быть объектом."}, 400)
+            chat_history = body.get("chat_history")
+            if chat_history is not None and not isinstance(chat_history, list):
+                return self._send_json({"error": "Поле chat_history должно быть списком."}, 400)
+            saved = save_constructor_draft(site_id, user["id"], page_file, changes, gen_page, chat_history=chat_history)
+            return self._send_json({"ok": True, "draft": saved})
+
+        return _UNHANDLED
+
+    def _put_task_update(self, path: str, user: dict | None):
+        parts = path.strip("/").split("/")
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "tasks" and parts[2].isdigit():
+            task_id = int(parts[2])
+            task = get_task_detail(task_id)
+            if not task:
+                return self._send_json({"error": "Задача не найдена"}, 404)
+            require_site_access(user, task["site_id"])
+            body = self._read_json_body()
+
+            # Запрещаем прямую запись служебных полей (коммиты, снапшоты, исходное сообщение)
+            forbidden = [k for k in body if k not in _PUT_EDITABLE_FIELDS]
+            if forbidden:
+                return self._send_json(
+                    {"error": f"Поля {', '.join(forbidden)} нельзя изменять напрямую через PUT /api/tasks/:id."},
+                    400,
+                )
+
+            was_confirmed = task["human_confirmed"]
+            was_status = task["status"]
+            slug = task.get("site_slug", PRIMARY_SITE_SLUG)
+
+            # Если меняется что-то кроме in_chat, проверяем, что задача не закрыта и не в работе
+            only_in_chat = set(body.keys()) <= {"in_chat"}
+            if not only_in_chat and was_status in ("accepted", "rolled_back", "declined", "in_progress"):
+                return self._send_json(
+                    {"error": f"Нельзя редактировать задачу в статусе «{was_status}»."},
+                    409,
+                )
+
+            clean_payload = {}
+            if "status" in body:
+                req_status = str(body.get("status") or "").strip()
+                if req_status not in VALID_TASK_STATUSES:
+                    return self._send_json({"error": f"Недопустимый статус задачи: «{req_status}»."}, 400)
+                if req_status != "declined":
+                    return self._send_json(
+                        {"error": f"Через PUT нельзя переводить задачу в статус «{req_status}». Используйте соответствующие действия."},
+                        400,
+                    )
+                _ensure_transition(was_status, "declined")
+                clean_payload["status"] = "declined"
+
+            if "files" in body:
+                raw_files = body["files"]
+                if not isinstance(raw_files, list):
+                    return self._send_json({"error": "Поле files должно быть списком файлов."}, 400)
+                allowed_here = set(get_site_allowed_files(slug))
+                validated_files = []
+                for raw_f in raw_files:
+                    try:
+                        vf = validate_filename(str(raw_f), slug)
+                    except SandboxViolation as sv:
+                        return self._send_json({"error": f"Недопустимый путь к файлу: {sv}"}, 400)
+                    if vf not in allowed_here:
+                        return self._send_json({"error": f"Файл «{vf}» не принадлежит песочнице сайта."}, 400)
+                    if vf not in validated_files:
+                        validated_files.append(vf)
+                clean_payload["files"] = validated_files
+
+            for str_field in ("title", "page", "change", "expected_result", "out_of_scope_warning"):
+                if str_field in body:
+                    clean_payload[str_field] = str(body[str_field] or "")[:4000]
+
+            for list_field in ("acceptance_checks", "questions", "unresolved_critical_questions"):
+                if list_field in body:
+                    val = body[list_field]
+                    if not isinstance(val, list):
+                        return self._send_json({"error": f"Поле {list_field} должно быть списком."}, 400)
+                    cleaned_list = [str(x).strip()[:1000] for x in val if str(x).strip()]
+                    if list_field == "acceptance_checks" and not cleaned_list and clean_payload.get("status") != "declined":
+                        return self._send_json({"error": "Добавьте хотя бы один критерий приёмки."}, 400)
+                    clean_payload[list_field] = cleaned_list
+
+            for bool_field in ("in_chat", "human_confirmed"):
+                if bool_field in body:
+                    clean_payload[bool_field] = bool(body[bool_field])
+
+            update_task_fields(task_id, clean_payload)
+            updated = get_task_detail(task_id)
+            gate = evaluate_handover_gate(updated)
+
+            if updated["status"] in ("draft", "confirmed") and clean_payload.get("status") != "declined":
+                new_status = "confirmed" if gate["can_handover"] else "draft"
+                if new_status != updated["status"]:
+                    update_task_fields(task_id, {"status": new_status})
+                    updated = get_task_detail(task_id)
+
+            actor = self._actor_label(user) if user else "Человек"
+            uid = user["id"] if user else None
+            snap = _card_snapshot(updated)
+            if clean_payload.get("status") == "declined" and was_status != "declined":
+                add_audit(
+                    task_id,
+                    "task_declined",
+                    actor,
+                    "Задача отклонена как выходящая за рамки / небезопасная.",
+                    details={"card_snapshot": snap},
+                    user_id=uid,
+                )
+            elif clean_payload.get("human_confirmed") and not was_confirmed:
+                add_audit(
+                    task_id,
+                    "task_confirmed",
+                    actor,
+                    "Человек проверил и подтвердил карточку задачи.",
+                    details={"card_snapshot": snap},
+                    user_id=uid,
+                )
+            elif not only_in_chat:
+                add_audit(
+                    task_id,
+                    "card_updated",
+                    actor,
+                    "Карточка задачи сохранена.",
+                    details={"card_snapshot": snap},
+                    user_id=uid,
+                )
+
+            updated = get_task_detail(task_id)
+            updated["gate"] = evaluate_handover_gate(updated)
+            self._attach_agent_job(updated)
+            return self._send_json(updated)
+
+        return _UNHANDLED
+
     def do_PUT(self):
         parsed = urlparse(self.path)
         path = parsed.path
@@ -1061,150 +1212,10 @@ class AppHandler(BaseHTTPRequestHandler):
                 if not user:
                     return
 
-            if path == "/api/constructor/draft":
-                body = self._read_json_body()
-                site_id = _parse_site_id(body.get("site_id", 1), default=1)
-                require_site_access(user, site_id)
-                page_file = str(body.get("page_file", "index.html") or "index.html").strip()[:120]
-                if body.get("clear"):
-                    delete_constructor_draft(site_id, user["id"], page_file)
-                    return self._send_json({"ok": True, "draft": None})
-                changes = body.get("changes")
-                if changes is None:
-                    changes = []
-                if not isinstance(changes, list):
-                    return self._send_json({"error": "Поле changes должно быть списком."}, 400)
-                gen_page = body.get("generated_page")
-                if gen_page is not None and not isinstance(gen_page, dict):
-                    return self._send_json({"error": "Поле generated_page должно быть объектом."}, 400)
-                chat_history = body.get("chat_history")
-                if chat_history is not None and not isinstance(chat_history, list):
-                    return self._send_json({"error": "Поле chat_history должно быть списком."}, 400)
-                saved = save_constructor_draft(site_id, user["id"], page_file, changes, gen_page, chat_history=chat_history)
-                return self._send_json({"ok": True, "draft": saved})
-
-            parts = path.strip("/").split("/")
-            if len(parts) == 3 and parts[0] == "api" and parts[1] == "tasks" and parts[2].isdigit():
-                task_id = int(parts[2])
-                task = get_task_detail(task_id)
-                if not task:
-                    return self._send_json({"error": "Задача не найдена"}, 404)
-                require_site_access(user, task["site_id"])
-                body = self._read_json_body()
-
-                # Запрещаем прямую запись служебных полей (коммиты, снапшоты, исходное сообщение)
-                forbidden = [k for k in body if k not in _PUT_EDITABLE_FIELDS]
-                if forbidden:
-                    return self._send_json(
-                        {"error": f"Поля {', '.join(forbidden)} нельзя изменять напрямую через PUT /api/tasks/:id."},
-                        400,
-                    )
-
-                was_confirmed = task["human_confirmed"]
-                was_status = task["status"]
-                slug = task.get("site_slug", PRIMARY_SITE_SLUG)
-
-                # Если меняется что-то кроме in_chat, проверяем, что задача не закрыта и не в работе
-                only_in_chat = set(body.keys()) <= {"in_chat"}
-                if not only_in_chat and was_status in ("accepted", "rolled_back", "declined", "in_progress"):
-                    return self._send_json(
-                        {"error": f"Нельзя редактировать задачу в статусе «{was_status}»."},
-                        409,
-                    )
-
-                clean_payload = {}
-                if "status" in body:
-                    req_status = str(body.get("status") or "").strip()
-                    if req_status not in VALID_TASK_STATUSES:
-                        return self._send_json({"error": f"Недопустимый статус задачи: «{req_status}»."}, 400)
-                    if req_status != "declined":
-                        return self._send_json(
-                            {"error": f"Через PUT нельзя переводить задачу в статус «{req_status}». Используйте соответствующие действия."},
-                            400,
-                        )
-                    _ensure_transition(was_status, "declined")
-                    clean_payload["status"] = "declined"
-
-                if "files" in body:
-                    raw_files = body["files"]
-                    if not isinstance(raw_files, list):
-                        return self._send_json({"error": "Поле files должно быть списком файлов."}, 400)
-                    allowed_here = set(get_site_allowed_files(slug))
-                    validated_files = []
-                    for raw_f in raw_files:
-                        try:
-                            vf = validate_filename(str(raw_f), slug)
-                        except SandboxViolation as sv:
-                            return self._send_json({"error": f"Недопустимый путь к файлу: {sv}"}, 400)
-                        if vf not in allowed_here:
-                            return self._send_json({"error": f"Файл «{vf}» не принадлежит песочнице сайта."}, 400)
-                        if vf not in validated_files:
-                            validated_files.append(vf)
-                    clean_payload["files"] = validated_files
-
-                for str_field in ("title", "page", "change", "expected_result", "out_of_scope_warning"):
-                    if str_field in body:
-                        clean_payload[str_field] = str(body[str_field] or "")[:4000]
-
-                for list_field in ("acceptance_checks", "questions", "unresolved_critical_questions"):
-                    if list_field in body:
-                        val = body[list_field]
-                        if not isinstance(val, list):
-                            return self._send_json({"error": f"Поле {list_field} должно быть списком."}, 400)
-                        cleaned_list = [str(x).strip()[:1000] for x in val if str(x).strip()]
-                        if list_field == "acceptance_checks" and not cleaned_list and clean_payload.get("status") != "declined":
-                            return self._send_json({"error": "Добавьте хотя бы один критерий приёмки."}, 400)
-                        clean_payload[list_field] = cleaned_list
-
-                for bool_field in ("in_chat", "human_confirmed"):
-                    if bool_field in body:
-                        clean_payload[bool_field] = bool(body[bool_field])
-
-                update_task_fields(task_id, clean_payload)
-                updated = get_task_detail(task_id)
-                gate = evaluate_handover_gate(updated)
-
-                if updated["status"] in ("draft", "confirmed") and clean_payload.get("status") != "declined":
-                    new_status = "confirmed" if gate["can_handover"] else "draft"
-                    if new_status != updated["status"]:
-                        update_task_fields(task_id, {"status": new_status})
-                        updated = get_task_detail(task_id)
-
-                actor = self._actor_label(user) if user else "Человек"
-                uid = user["id"] if user else None
-                snap = _card_snapshot(updated)
-                if clean_payload.get("status") == "declined" and was_status != "declined":
-                    add_audit(
-                        task_id,
-                        "task_declined",
-                        actor,
-                        "Задача отклонена как выходящая за рамки / небезопасная.",
-                        details={"card_snapshot": snap},
-                        user_id=uid,
-                    )
-                elif clean_payload.get("human_confirmed") and not was_confirmed:
-                    add_audit(
-                        task_id,
-                        "task_confirmed",
-                        actor,
-                        "Человек проверил и подтвердил карточку задачи.",
-                        details={"card_snapshot": snap},
-                        user_id=uid,
-                    )
-                elif not only_in_chat:
-                    add_audit(
-                        task_id,
-                        "card_updated",
-                        actor,
-                        "Карточка задачи сохранена.",
-                        details={"card_snapshot": snap},
-                        user_id=uid,
-                    )
-
-                updated = get_task_detail(task_id)
-                updated["gate"] = evaluate_handover_gate(updated)
-                self._attach_agent_job(updated)
-                return self._send_json(updated)
+            if self._put_constructor_draft(path, user) is not _UNHANDLED:
+                return
+            if self._put_task_update(path, user) is not _UNHANDLED:
+                return
 
             self.send_error(404, "Not found")
         except _HttpError as e:
