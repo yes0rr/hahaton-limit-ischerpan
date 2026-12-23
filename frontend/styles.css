@@ -4436,5 +4436,57 @@ body.mobile-drawer-open {
   }
   .shell.shell-mobile-ready .attach-chip-name {
     max-width: 120px;
+
+
+/* Keep workspace shell and chat column strictly bounded to viewport (no empty scroll below last message) */
+.app-root {
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+}
+.auth-page {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+.shell {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.site-rail,
+.tasks-col,
+.chat-col,
+.preview-col {
+  min-height: 0;
+  overflow: hidden;
+}
+.preview-stage {
+  min-height: 0;
+}
+.chat-feed {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+.composer-wrap {
+  flex-shrink: 0;
+}
+@media (min-width: 1101px) {
+  html,
+  body {
+    overflow: hidden;
+  }
+}
+@media (max-width: 1100px) {
+  .shell:not(.shell-mobile-ready) {
+    height: auto;
+    min-height: 0;
+    flex: 1 1 0;
+    overflow-y: auto;
+  }
+  .shell:not(.shell-mobile-ready) .chat-col {
+    min-height: 0;
+    overflow: visible;
   }
 }
