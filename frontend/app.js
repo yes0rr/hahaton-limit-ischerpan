@@ -5341,6 +5341,11 @@
     const btnNewTask = document.getElementById("btnNewTask");
     if (btnNewTask) {
       btnNewTask.onclick = () => {
+        state.activeTaskId = null;
+        state.showRejectBox = false;
+        state.examplesOpen = false;
+        state.chatError = "";
+        render();
         const inp = document.getElementById("composerInput");
         if (inp) inp.focus();
       };
