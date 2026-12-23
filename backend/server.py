@@ -43,6 +43,9 @@ from backend.db import (
     add_site_audit,
     archive_site,
     list_archived_site_ids,
+    mark_attempt_files_applied,
+    mark_task_attempt_files_rolled_back,
+    record_task_question_answers,
     compute_stats,
     create_custom_task,
     create_session,
@@ -257,6 +260,7 @@ def _save_attempt_to_db(task: dict, mode: str, model_name: str, summary: str, pr
         diff_files=staged["diff_files"],
         auto_checks=auto_checks,
         reviewer_notes=reviewer_notes,
+        base_files=ws_files,
     )
     update_task_fields(task_id, {"status": "review", "in_chat": True})
     add_audit(
@@ -748,6 +752,10 @@ class AppHandler(BaseHTTPRequestHandler):
                     (task_id,),
                 ).fetchone()
                 if deleted:
+                    att_ids = [r[0] for r in conn.execute("SELECT id FROM attempts WHERE task_id = ?", (task_id,)).fetchall()]
+                    for aid in att_ids:
+                        conn.execute("DELETE FROM attempt_files WHERE attempt_id = ?", (aid,))
+                    conn.execute("DELETE FROM task_questions WHERE task_id = ?", (task_id,))
                     conn.execute("DELETE FROM attempts WHERE task_id = ?", (task_id,))
                     conn.execute("DELETE FROM audit_log WHERE task_id = ?", (task_id,))
         finally:
@@ -1244,6 +1252,7 @@ class AppHandler(BaseHTTPRequestHandler):
                                    or not item["answer"].strip() for item in submitted)
                             or len({item["question"] for item in submitted}) != len(submitted)):
                         return self._send_json({"error": "Выберите открытый вопрос и введите ответ."}, 400)
+                    record_task_question_answers(task_id, submitted, user_id=uid)
                     for item in submitted:
                         add_audit(task_id, "question_answered", actor,
                                   "Получен ответ на вопрос: " + item["question"],
@@ -1428,6 +1437,7 @@ class AppHandler(BaseHTTPRequestHandler):
                             task_id, task["title"], proposed, site_slug=slug
                         )
                         update_attempt_decision(task_id, att_num, "accepted", body.get("comment", ""))
+                        mark_attempt_files_applied(task_id, att_num, before_snapshot=before_snap)
                         update_task_fields(
                             task_id,
                             {
@@ -1500,6 +1510,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         task_id, task["title"], commit_hash, before_snap, site_slug=slug
                     )
                     update_task_fields(task_id, {"status": "rolled_back"})
+                    mark_task_attempt_files_rolled_back(task_id)
                     _invalidate_git_cache(slug)
                     add_audit(
                         task_id,

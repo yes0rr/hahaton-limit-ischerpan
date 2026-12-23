@@ -420,6 +420,32 @@ _PG_SCHEMA_STATEMENTS = (
         archived_at TEXT NOT NULL DEFAULT ''
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS task_questions (
+        id SERIAL PRIMARY KEY,
+        task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        idx INTEGER NOT NULL DEFAULT 0,
+        question TEXT NOT NULL,
+        is_critical INTEGER NOT NULL DEFAULT 1,
+        answer TEXT NOT NULL DEFAULT '',
+        answered_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        answered_at TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_task_questions_task_id ON task_questions(task_id)",
+    """
+    CREATE TABLE IF NOT EXISTS attempt_files (
+        id SERIAL PRIMARY KEY,
+        attempt_id INTEGER NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+        path TEXT NOT NULL,
+        content_before TEXT NOT NULL DEFAULT '',
+        content_after TEXT NOT NULL DEFAULT '',
+        applied_at TEXT NOT NULL DEFAULT '',
+        rolled_back_at TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_attempt_files_attempt_id ON attempt_files(attempt_id)",
 )
 
 _SQLITE_SCHEMA_SCRIPT = f"""
@@ -549,6 +575,30 @@ CREATE TABLE IF NOT EXISTS archived_sites (
     archived_by INTEGER,
     archived_at TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS task_questions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    idx INTEGER NOT NULL DEFAULT 0,
+    question TEXT NOT NULL,
+    is_critical INTEGER NOT NULL DEFAULT 1,
+    answer TEXT NOT NULL DEFAULT '',
+    answered_by INTEGER,
+    created_at TEXT NOT NULL,
+    answered_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_task_questions_task_id ON task_questions(task_id);
+
+CREATE TABLE IF NOT EXISTS attempt_files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    attempt_id INTEGER NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    content_before TEXT NOT NULL DEFAULT '',
+    content_after TEXT NOT NULL DEFAULT '',
+    applied_at TEXT NOT NULL DEFAULT '',
+    rolled_back_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_attempt_files_attempt_id ON attempt_files(attempt_id);
 """
 
 
@@ -588,9 +638,68 @@ def init_db() -> None:
                     conn.execute("ALTER TABLE users ADD COLUMN avatar_data TEXT NOT NULL DEFAULT ''")
                 if "settings_json" not in user_cols:
                     conn.execute("ALTER TABLE users ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'")
+            _backfill_stage1_tables(conn)
     finally:
         conn.close()
 
+
+def _backfill_stage1_tables(conn: _DBConn) -> None:
+    """Переносит вопросы и файлы попыток из JSON-полей в отдельные таблицы, если они ещё пустые."""
+    ts = now_str()
+    task_rows = conn.execute(
+        "SELECT id, questions_json, unresolved_critical_questions_json, created_at FROM tasks"
+    ).fetchall()
+    for tr in task_rows:
+        tid = int(tr["id"])
+        has_q = conn.execute("SELECT 1 FROM task_questions WHERE task_id = ? LIMIT 1", (tid,)).fetchone()
+        if has_q:
+            continue
+        try:
+            qs = json.loads(tr["questions_json"] or "[]")
+        except Exception:
+            qs = []
+        try:
+            unres = json.loads(tr["unresolved_critical_questions_json"] or "[]")
+        except Exception:
+            unres = []
+        unres_set = {str(x).strip() for x in unres if isinstance(x, str) and x.strip()}
+        ordered = []
+        for q in list(qs) + list(unres):
+            if isinstance(q, str) and q.strip() and q.strip() not in ordered:
+                ordered.append(q.strip())
+        created = tr["created_at"] or ts
+        for idx, qtext in enumerate(ordered):
+            conn.execute(
+                """
+                INSERT INTO task_questions (task_id, idx, question, is_critical, answer, answered_by, created_at, answered_at)
+                VALUES (?, ?, ?, ?, '', NULL, ?, '')
+                """,
+                (tid, idx, qtext, 1 if qtext in unres_set else 0, created),
+            )
+
+    att_rows = conn.execute(
+        "SELECT id, proposed_files_json, decision, decided_at FROM attempts"
+    ).fetchall()
+    for ar in att_rows:
+        aid = int(ar["id"])
+        has_f = conn.execute("SELECT 1 FROM attempt_files WHERE attempt_id = ? LIMIT 1", (aid,)).fetchone()
+        if has_f:
+            continue
+        try:
+            proposed = json.loads(ar["proposed_files_json"] or "{}")
+        except Exception:
+            proposed = {}
+        if not isinstance(proposed, dict):
+            continue
+        applied_at = (ar["decided_at"] or ts) if ar["decision"] == "accepted" else ""
+        for path, content in proposed.items():
+            conn.execute(
+                """
+                INSERT INTO attempt_files (attempt_id, path, content_before, content_after, applied_at, rolled_back_at)
+                VALUES (?, ?, '', ?, ?, '')
+                """,
+                (aid, str(path), str(content or ""), applied_at),
+            )
 
 def seed_preset_messages() -> None:
     init_db()
@@ -665,8 +774,10 @@ def reset_db() -> None:
     try:
         with conn:
             if conn.backend == "postgresql":
-                conn.execute("TRUNCATE TABLE archived_sites, constructor_drafts, site_audit_log, audit_log, attempts, tasks, sites RESTART IDENTITY CASCADE")
+                conn.execute("TRUNCATE TABLE attempt_files, task_questions, archived_sites, constructor_drafts, site_audit_log, audit_log, attempts, tasks, sites RESTART IDENTITY CASCADE")
             else:
+                conn.execute("DELETE FROM attempt_files")
+                conn.execute("DELETE FROM task_questions")
                 conn.execute("DELETE FROM archived_sites")
                 conn.execute("DELETE FROM constructor_drafts")
                 conn.execute("DELETE FROM site_audit_log")
@@ -679,7 +790,7 @@ def reset_db() -> None:
                 ).fetchone()
                 if has_seq:
                     conn.execute(
-                        "DELETE FROM sqlite_sequence WHERE name IN ('sites', 'tasks', 'attempts', 'audit_log')"
+                        "DELETE FROM sqlite_sequence WHERE name IN ('sites', 'tasks', 'attempts', 'audit_log', 'task_questions', 'attempt_files')"
                     )
     finally:
         conn.close()
@@ -1044,12 +1155,183 @@ def get_attempt_proposed_files(task_id: int, attempt_num: int) -> Optional[Dict[
     conn = get_conn()
     try:
         row = conn.execute(
-            "SELECT proposed_files_json FROM attempts WHERE task_id = ? AND number = ?",
+            "SELECT id, proposed_files_json FROM attempts WHERE task_id = ? AND number = ?",
             (task_id, attempt_num),
         ).fetchone()
         if not row:
             return None
+        file_rows = conn.execute(
+            "SELECT path, content_after FROM attempt_files WHERE attempt_id = ? ORDER BY id ASC",
+            (row["id"],),
+        ).fetchall()
+        if file_rows:
+            return {r["path"]: r["content_after"] for r in file_rows}
         return json.loads(row["proposed_files_json"] or "{}")
+    finally:
+        conn.close()
+
+
+def list_task_questions(task_id: int) -> List[Dict[str, Any]]:
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT id, task_id, idx, question, is_critical, answer, answered_by, created_at, answered_at "
+            "FROM task_questions WHERE task_id = ? ORDER BY idx ASC, id ASC",
+            (task_id,),
+        ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "task_id": r["task_id"],
+                "idx": r["idx"],
+                "question": r["question"],
+                "is_critical": bool(r["is_critical"]),
+                "answer": r["answer"] or "",
+                "answered_by": r["answered_by"],
+                "created_at": r["created_at"],
+                "answered_at": r["answered_at"] or "",
+            }
+            for r in rows
+        ]
+    finally:
+        conn.close()
+
+
+def _sync_task_questions_conn(conn: _DBConn, task_id: int, questions: List[str], unresolved: List[str]) -> None:
+    existing = conn.execute(
+        "SELECT question, answer, answered_by, created_at, answered_at FROM task_questions WHERE task_id = ?",
+        (task_id,),
+    ).fetchall()
+    prev_map = {r["question"]: r for r in existing}
+    unres_set = {str(x).strip() for x in (unresolved or []) if isinstance(x, str) and x.strip()}
+    ordered = []
+    for q in list(questions or []) + list(unresolved or []):
+        if isinstance(q, str) and q.strip() and q.strip() not in ordered:
+            ordered.append(q.strip())
+    # Сохраняем также уже отвеченные вопросы, если их нет в новом списке
+    for q_text, prev in prev_map.items():
+        if (prev["answer"] or "").strip() and q_text not in ordered:
+            ordered.append(q_text)
+    conn.execute("DELETE FROM task_questions WHERE task_id = ?", (task_id,))
+    ts = now_str()
+    for idx, qtext in enumerate(ordered):
+        prev = prev_map.get(qtext)
+        conn.execute(
+            """
+            INSERT INTO task_questions (task_id, idx, question, is_critical, answer, answered_by, created_at, answered_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                task_id,
+                idx,
+                qtext,
+                1 if qtext in unres_set else 0,
+                prev["answer"] if prev else "",
+                prev["answered_by"] if prev else None,
+                prev["created_at"] if prev else ts,
+                prev["answered_at"] if prev else "",
+            ),
+        )
+
+
+def record_task_question_answers(task_id: int, answers: List[Dict[str, Any]], user_id: Optional[int] = None) -> None:
+    if not answers:
+        return
+    ts = now_str()
+    conn = get_conn()
+    try:
+        with conn:
+            for item in answers:
+                qtext = str(item.get("question") or "").strip()
+                ans = str(item.get("answer") or "").strip()[:1600]
+                if not qtext or not ans:
+                    continue
+                row = conn.execute(
+                    "SELECT id FROM task_questions WHERE task_id = ? AND question = ? LIMIT 1",
+                    (task_id, qtext),
+                ).fetchone()
+                if row:
+                    conn.execute(
+                        "UPDATE task_questions SET answer = ?, answered_by = ?, answered_at = ?, is_critical = 0 WHERE id = ?",
+                        (ans, user_id, ts, row["id"]),
+                    )
+                else:
+                    max_idx = conn.execute(
+                        "SELECT COALESCE(MAX(idx), -1) FROM task_questions WHERE task_id = ?",
+                        (task_id,),
+                    ).fetchone()[0]
+                    conn.execute(
+                        """
+                        INSERT INTO task_questions (task_id, idx, question, is_critical, answer, answered_by, created_at, answered_at)
+                        VALUES (?, ?, ?, 0, ?, ?, ?, ?)
+                        """,
+                        (task_id, int(max_idx) + 1, qtext, ans, user_id, ts, ts),
+                    )
+    finally:
+        conn.close()
+
+
+def list_attempt_files(attempt_id: int) -> List[Dict[str, Any]]:
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT id, attempt_id, path, content_before, content_after, applied_at, rolled_back_at "
+            "FROM attempt_files WHERE attempt_id = ? ORDER BY id ASC",
+            (attempt_id,),
+        ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "attempt_id": r["attempt_id"],
+                "path": r["path"],
+                "content_before": r["content_before"] or "",
+                "content_after": r["content_after"] or "",
+                "applied_at": r["applied_at"] or "",
+                "rolled_back_at": r["rolled_back_at"] or "",
+            }
+            for r in rows
+        ]
+    finally:
+        conn.close()
+
+
+def mark_attempt_files_applied(task_id: int, attempt_num: int, before_snapshot: Optional[Dict[str, str]] = None) -> None:
+    ts = now_str()
+    conn = get_conn()
+    try:
+        with conn:
+            row = conn.execute(
+                "SELECT id FROM attempts WHERE task_id = ? AND number = ?",
+                (task_id, attempt_num),
+            ).fetchone()
+            if not row:
+                return
+            att_id = row["id"]
+            conn.execute("UPDATE attempt_files SET applied_at = ? WHERE attempt_id = ?", (ts, att_id))
+            if isinstance(before_snapshot, dict):
+                for path, before_txt in before_snapshot.items():
+                    conn.execute(
+                        "UPDATE attempt_files SET content_before = ? WHERE attempt_id = ? AND path = ?",
+                        (str(before_txt or ""), att_id, str(path)),
+                    )
+    finally:
+        conn.close()
+
+
+def mark_task_attempt_files_rolled_back(task_id: int) -> None:
+    ts = now_str()
+    conn = get_conn()
+    try:
+        with conn:
+            att_rows = conn.execute(
+                "SELECT id FROM attempts WHERE task_id = ? AND decision = 'accepted'",
+                (task_id,),
+            ).fetchall()
+            for r in att_rows:
+                conn.execute(
+                    "UPDATE attempt_files SET rolled_back_at = ? WHERE attempt_id = ? AND rolled_back_at = ''",
+                    (ts, r["id"]),
+                )
     finally:
         conn.close()
 
@@ -1139,6 +1421,18 @@ def update_task_fields(task_id: int, payload: Dict[str, Any]) -> None:
     try:
         with conn:
             conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id = ?", vals)
+            if "questions" in payload or "unresolved_critical_questions" in payload:
+                cur = conn.execute(
+                    "SELECT questions_json, unresolved_critical_questions_json FROM tasks WHERE id = ?",
+                    (task_id,),
+                ).fetchone()
+                if cur:
+                    _sync_task_questions_conn(
+                        conn,
+                        task_id,
+                        json.loads(cur["questions_json"] or "[]"),
+                        json.loads(cur["unresolved_critical_questions_json"] or "[]"),
+                    )
     finally:
         conn.close()
 
@@ -1155,6 +1449,7 @@ def insert_attempt(
     diff_files: List[dict],
     auto_checks: List[dict],
     reviewer_notes: List[dict],
+    base_files: Optional[Dict[str, str]] = None,
 ) -> int:
     conn = get_conn()
     try:
@@ -1163,7 +1458,7 @@ def insert_attempt(
                 "SELECT COALESCE(MAX(number), 0) AS max_num FROM attempts WHERE task_id = ?", (task_id,)
             ).fetchone()[0]
             num = last_num + 1
-            conn.execute(
+            att_id = conn.insert_returning_id(
                 """
                 INSERT INTO attempts (
                     task_id, number, mode, model_name, summary,
@@ -1188,6 +1483,15 @@ def insert_attempt(
                     now_str(),
                 ),
             )
+            bf = base_files if isinstance(base_files, dict) else {}
+            for path, content in (proposed_files or {}).items():
+                conn.execute(
+                    """
+                    INSERT INTO attempt_files (attempt_id, path, content_before, content_after, applied_at, rolled_back_at)
+                    VALUES (?, ?, ?, ?, '', '')
+                    """,
+                    (att_id, str(path), str(bf.get(path, "")), str(content or "")),
+                )
             return num
     finally:
         conn.close()
