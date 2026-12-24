@@ -4478,3 +4478,100 @@ body.is-resizing-tasks {
     display: none;
   }
 }
+
+/* ===== Голосовой ввод: блокировка поля на время записи ===== */
+.composer-bar textarea.is-voice-locked,
+.input.is-voice-locked,
+input.is-voice-locked {
+  cursor: not-allowed;
+  opacity: 0.85;
+  caret-color: transparent;
+}
+.composer-bar.is-voice-locked {
+  border-color: #dc2626;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.12);
+}
+body.voice-composer-locked [data-preset-template],
+body.voice-composer-locked #btnToggleExamples,
+body.voice-composer-locked #btnSiteSuggestions,
+body.voice-composer-locked #btnComposerAttach {
+  opacity: 0.45;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+/* ===== Поле чата: перенос строк и авто-рост ===== */
+.composer-bar textarea {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-height: 160px;
+  overflow-y: auto;
+}
+.shell.shell-mobile-ready .composer-bar textarea {
+  max-height: 160px;
+}
+
+/* ===== Яркая кнопка добавления сайта по репозиторию ===== */
+.btn-repo-cta {
+  background: linear-gradient(135deg, #1d7bff 0%, #0b5cf0 55%, #0a4fd6 100%);
+  border-color: #0a4fd6;
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: 0 4px 14px rgba(11, 103, 245, 0.38);
+}
+.btn-repo-cta:hover:not(:disabled) {
+  background: linear-gradient(135deg, #3b8dff 0%, #1d6bf7 55%, #0b5cf0 100%);
+  border-color: #1d6bf7;
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(11, 103, 245, 0.5);
+}
+[data-theme="dark"] .btn-repo-cta {
+  background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
+  border-color: #60a5fa;
+  box-shadow: 0 4px 16px rgba(59, 130, 246, 0.45);
+}
+.repo-btn {
+  background: linear-gradient(135deg, #1f2937 0%, #111827 100%);
+  border-color: #111827;
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(17, 24, 39, 0.28);
+}
+.repo-btn svg { color: #ffffff; }
+.repo-btn:hover {
+  background: linear-gradient(135deg, #374151 0%, #1f2937 100%);
+  border-color: #374151;
+  color: #ffffff;
+}
+.repo-btn.gitverse,
+.shell.shell-mobile-ready .repo-btn.gitverse {
+  background: linear-gradient(110deg, #00b3d6 0%, #0b67f5 100%);
+  border-color: #0b67f5;
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(11, 103, 245, 0.35);
+}
+.repo-btn.gitverse:hover,
+.shell.shell-mobile-ready .repo-btn.gitverse:hover {
+  background: linear-gradient(110deg, #12c6e8 0%, #2b7bff 100%);
+  color: #ffffff;
+}
+[data-theme="dark"] .repo-btn.gitverse { color: #ffffff; }
+.repo-btn.gitverse svg { stroke: #ffffff; }
+.site-rail .rail-add {
+  border: 1.5px solid #0b67f5;
+  background: #0b67f5;
+  color: #ffffff;
+  opacity: 1;
+  font-weight: 700;
+  box-shadow: 0 2px 8px rgba(11, 103, 245, 0.35);
+}
+.site-rail .rail-add:hover {
+  background: #0956cf;
+  border-color: #0956cf;
+  color: #ffffff;
+}
+[data-theme="dark"] .site-rail .rail-add {
+  background: #3b82f6;
+  border-color: #60a5fa;
+  color: #ffffff;
+}

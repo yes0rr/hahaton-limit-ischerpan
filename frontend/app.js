@@ -879,6 +879,8 @@
     const isLocalHost = location.hostname === "localhost" || location.hostname === "127.0.0.1" || location.hostname === "[::1]";
     const isSecure = Boolean(window.isSecureContext || isLocalHost);
     const isSupported = Boolean(SR || hasMediaRecorder);
+    const uaString = navigator.userAgent || "";
+    const isYandexBrowser = /YaBrowser/i.test(uaString);
 
     const MODE_STORAGE_KEY = "nm_voice_mode";
     const MAX_REC_SEC = 60;
@@ -962,12 +964,218 @@
       return m + ":" + (s < 10 ? "0" + s : String(s));
     }
 
+    // --- Блокировка поля ввода на время голосового ввода ---
+    let voiceLock = null; // { key, inputEl, onTextChange, composer, savedPlaceholder }
+    let voiceGuardInstalled = false;
+
+    function inputKeyOf(el) {
+      if (!el) return "";
+      if (el.id) return "id:" + el.id;
+      if (el.getAttribute && el.hasAttribute("data-q-input")) return "q:" + el.getAttribute("data-q-input");
+      return "";
+    }
+
+    function findLiveInput(key, fallback) {
+      if (fallback && fallback.isConnected) return fallback;
+      if (!key) return fallback || null;
+      if (key.indexOf("id:") === 0) return document.getElementById(key.slice(3)) || fallback || null;
+      if (key.indexOf("q:") === 0) return document.querySelector('[data-q-input="' + key.slice(2) + '"]') || fallback || null;
+      return fallback || null;
+    }
+
+    function autosizeVoiceInput(el) {
+      if (!el) return;
+      if (el.tagName === "TEXTAREA") {
+        if (el.id === "composerInput" && typeof window.NMAutosizeComposer === "function") {
+          window.NMAutosizeComposer(el);
+          return;
+        }
+        el.style.height = "auto";
+        el.style.height = Math.min(el.scrollHeight, 160) + "px";
+      }
+      try {
+        if (el.tagName === "TEXTAREA") el.scrollTop = el.scrollHeight;
+        else el.scrollLeft = el.scrollWidth;
+      } catch (_) {}
+    }
+
+    function isVoiceLockedTarget(target) {
+      if (!voiceLock || !target) return false;
+      if (target === voiceLock.inputEl) return true;
+      return Boolean(inputKeyOf(target)) && inputKeyOf(target) === voiceLock.key;
+    }
+
+    function installVoiceGuard() {
+      if (voiceGuardInstalled) return;
+      voiceGuardInstalled = true;
+      const blockIfLocked = function (ev) {
+        if (isVoiceLockedTarget(ev.target)) {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+      };
+      ["beforeinput", "paste", "drop", "cut"].forEach(function (type) {
+        document.addEventListener(type, blockIfLocked, true);
+      });
+      document.addEventListener("keydown", function (ev) {
+        if (!isVoiceLockedTarget(ev.target)) return;
+        // Разрешаем навигацию/копирование/Tab, блокируем любой ввод и отправку по Enter
+        const nav = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown", "Tab", "Shift", "Control", "Alt", "Meta", "Escape"];
+        if (nav.indexOf(ev.key) !== -1) return;
+        if ((ev.ctrlKey || ev.metaKey) && /^[cCaA]$/.test(ev.key)) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+      }, true);
+      // Клик по шаблонам T1-T8 и скрепке во время записи
+      document.addEventListener("click", function (ev) {
+        if (!voiceLock || !voiceLock.composer) return;
+        const t = ev.target && ev.target.closest ? ev.target.closest("[data-preset-template], #btnComposerAttach, #composerForm .send-btn, #btnToggleExamples, #btnSiteSuggestions") : null;
+        if (t) {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+      }, true);
+      document.addEventListener("submit", function (ev) {
+        if (voiceLock && voiceLock.composer && ev.target && ev.target.id === "composerForm") {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+      }, true);
+    }
+
+    function applyVoiceLockVisual() {
+      if (!voiceLock) return;
+      const el = findLiveInput(voiceLock.key, voiceLock.inputEl);
+      if (!el) return;
+      voiceLock.inputEl = el;
+      el.readOnly = true;
+      el.setAttribute("aria-readonly", "true");
+      el.classList.add("is-voice-locked");
+      if (voiceLock.savedPlaceholder !== null) el.setAttribute("placeholder", "Идёт голосовой ввод… поле заблокировано");
+      if (voiceLock.composer) {
+        document.body.classList.add("voice-composer-locked");
+        const form = document.getElementById("composerForm");
+        if (form) form.classList.add("is-voice-locked");
+        ["btnComposerAttach", "btnToggleExamples", "btnSiteSuggestions"].forEach(function (id) {
+          const b = document.getElementById(id);
+          if (b) { b.disabled = true; b.setAttribute("data-voice-locked", "1"); }
+        });
+        document.querySelectorAll("[data-preset-template]").forEach(function (b) {
+          b.setAttribute("aria-disabled", "true");
+          b.classList.add("is-voice-locked-btn");
+        });
+        const send = document.querySelector("#composerForm .send-btn");
+        if (send) send.disabled = true;
+      }
+      autosizeVoiceInput(el);
+    }
+
+    function lockVoiceInput(inputEl, onTextChange) {
+      if (!inputEl) return;
+      installVoiceGuard();
+      if (voiceLock) unlockVoiceInput();
+      voiceLock = {
+        key: inputKeyOf(inputEl),
+        inputEl: inputEl,
+        onTextChange: onTextChange,
+        composer: inputEl.id === "composerInput",
+        savedPlaceholder: inputEl.hasAttribute("placeholder") ? inputEl.getAttribute("placeholder") : null,
+        wasReadOnly: Boolean(inputEl.readOnly),
+      };
+      applyVoiceLockVisual();
+    }
+
+    function unlockVoiceInput() {
+      if (!voiceLock) return;
+      const lock = voiceLock;
+      voiceLock = null;
+      const els = [];
+      const live = findLiveInput(lock.key, lock.inputEl);
+      if (live) els.push(live);
+      if (lock.inputEl && lock.inputEl !== live) els.push(lock.inputEl);
+      els.forEach(function (el) {
+        if (!lock.wasReadOnly) el.readOnly = false;
+        el.removeAttribute("aria-readonly");
+        el.classList.remove("is-voice-locked");
+        if (lock.savedPlaceholder !== null) el.setAttribute("placeholder", lock.savedPlaceholder);
+        autosizeVoiceInput(el);
+      });
+      document.body.classList.remove("voice-composer-locked");
+      const form = document.getElementById("composerForm");
+      if (form) form.classList.remove("is-voice-locked");
+      // После разблокировки перерисовываем, чтобы вернуть штатные disabled-состояния кнопок
+      if (lock.composer && typeof window.NMRerenderApp === "function") {
+        try { window.NMRerenderApp(); } catch (_) {}
+      }
+    }
+
+    function findLiveMicBtn(sess) {
+      if (!sess || !sess.btn) return null;
+      if (sess.btn.isConnected) return sess.btn;
+      const old = sess.btn;
+      if (old.id) return document.getElementById(old.id);
+      if (old.hasAttribute && old.hasAttribute("data-q-mic")) {
+        return document.querySelector('[data-q-mic="' + old.getAttribute("data-q-mic") + '"]');
+      }
+      return null;
+    }
+
+    function syncVoiceLockAfterRender() {
+      if (!voiceLock) return;
+      const live = findLiveInput(voiceLock.key, voiceLock.inputEl);
+      if (!live || !live.isConnected) {
+        // Поле ввода пропало из DOM (переключили сайт/задачу/страницу) — завершаем запись
+        stopActive();
+        unlockVoiceInput();
+        return;
+      }
+      // Перерисовка пересоздала кнопку микрофона — переносим на неё состояние записи
+      const sess = activeSession;
+      if (sess && sess.btn && !sess.btn.isConnected) {
+        const newBtn = findLiveMicBtn(sess);
+        if (newBtn) {
+          const oldBtn = sess.btn;
+          ["is-listening", "is-transcribing"].forEach(function (c) {
+            if (oldBtn.classList.contains(c)) newBtn.classList.add(c);
+          });
+          newBtn.setAttribute("aria-pressed", oldBtn.getAttribute("aria-pressed") || "true");
+          const oldLbl = oldBtn.querySelector(".mic-status-lbl");
+          const newLbl = newBtn.querySelector(".mic-status-lbl");
+          if (oldLbl && newLbl) newLbl.textContent = oldLbl.textContent;
+          sess.btn = newBtn;
+        }
+      }
+      applyVoiceLockVisual();
+    }
+
+    function writeVoiceText(inputEl, value, onTextChange) {
+      const el = voiceLock ? findLiveInput(voiceLock.key, inputEl) : inputEl;
+      if (!el) return;
+      el.value = value;
+      if (typeof onTextChange === "function") onTextChange(value);
+      autosizeVoiceInput(el);
+      try {
+        if (!voiceLock) el.focus();
+        el.setSelectionRange(value.length, value.length);
+      } catch (_) {}
+      autosizeVoiceInput(el);
+    }
+
     function resetBtnVisual(btn) {
-      if (!btn) return;
-      btn.classList.remove("is-listening", "is-transcribing");
-      btn.setAttribute("aria-pressed", "false");
-      const lbl = btn.querySelector(".mic-status-lbl");
-      if (lbl) lbl.textContent = "";
+      if (btn) {
+        const targets = [btn];
+        if (!btn.isConnected) {
+          const live = findLiveMicBtn({ btn: btn });
+          if (live && live !== btn) targets.push(live);
+        }
+        targets.forEach(function (b) {
+          b.classList.remove("is-listening", "is-transcribing");
+          b.setAttribute("aria-pressed", "false");
+          const lbl = b.querySelector(".mic-status-lbl");
+          if (lbl) lbl.textContent = "";
+        });
+      }
+      unlockVoiceInput();
     }
 
     function flashBtnError(btn, msg) {
@@ -979,7 +1187,7 @@
     }
 
     function stopActive() {
-      if (!activeSession) return;
+      if (!activeSession) { unlockVoiceInput(); return; }
       const sess = activeSession;
       activeSession = null;
       try { sess.cancel(); } catch (_) {}
@@ -991,9 +1199,9 @@
     }
 
     function renderButtonHtml(idOrAttr, titleText, extraClass) {
-      const disabledAttr = !isSupported ? " disabled" : "";
+      const disabledAttr = "";
       const tip = !isSupported
-        ? "Голосовой ввод не поддерживается в этом браузере"
+        ? (isYandexBrowser ? "Голосовой ввод недоступен в Яндекс Браузере" : "Голосовой ввод не поддерживается в этом браузере")
         : (!isSecure ? "Голосовой ввод работает только по HTTPS или на localhost" : (titleText || "Голосовой ввод"));
       const attrStr = idOrAttr.includes("=") ? idOrAttr : ('id="' + esc(idOrAttr) + '"');
       return (
@@ -1006,47 +1214,59 @@
       );
     }
 
+    const VOICE_ALT_HINT = "Можно ввести текст вручную или открыть панель в Google Chrome или Microsoft Edge.";
+
+    function yandexNote() {
+      return isYandexBrowser
+        ? " Яндекс Браузер часто ограничивает доступ к распознаванию речи и микрофону."
+        : "";
+    }
+
     function mapVoiceError(code) {
-      if (code === "not-allowed" || code === "service-not-allowed") {
-        return "Разрешите доступ к микрофону в браузере";
+      if (code === "not-allowed") {
+        return "Доступ к микрофону запрещён: разрешите его в настройках сайта в браузере (значок замка или микрофона слева от адреса)." + yandexNote() + " " + VOICE_ALT_HINT;
+      }
+      if (code === "service-not-allowed") {
+        return "Браузер запретил службу распознавания речи." + yandexNote() + " " + VOICE_ALT_HINT;
       }
       if (code === "no-speech") {
         return "Речь не распознана, попробуйте ещё раз";
       }
       if (code === "network") {
-        return "Распознавание браузера недоступно";
+        return "Браузер не смог связаться со службой распознавания речи (нет сети или служба недоступна в этом браузере)." + yandexNote() + " " + VOICE_ALT_HINT;
       }
       if (code === "audio-capture") {
-        return "Микрофон не найден";
+        return "Микрофон не найден или недоступен. Проверьте, что микрофон подключён и разрешён в системе. " + VOICE_ALT_HINT;
+      }
+      if (code === "language-not-supported") {
+        return "Браузер не поддерживает распознавание русской речи. " + VOICE_ALT_HINT;
       }
       if (code === "aborted") {
         return "";
       }
-      return "Ошибка голосового ввода: " + (code || "неизвестная");
+      return "Ошибка голосового ввода" + (code ? " (" + code + ")" : "") + ". " + VOICE_ALT_HINT;
     }
 
     function mapMediaError(err) {
       const name = (err && err.name) || "";
       if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
-        return "Разрешите доступ к микрофону в браузере";
+        return "Доступ к микрофону запрещён или не был разрешён. Разрешите микрофон для этого сайта в настройках браузера." + yandexNote() + " " + VOICE_ALT_HINT;
       }
       if (name === "NotFoundError" || name === "DevicesNotFoundError") {
-        return "Микрофон не найден";
+        return "Микрофон не найден. Подключите микрофон или проверьте настройки звука. Текст можно ввести вручную.";
       }
       if (name === "NotReadableError" || name === "TrackStartError") {
-        return "Микрофон занят другим приложением";
+        return "Микрофон занят другим приложением или недоступен системе. Закройте программы, которые его используют, и попробуйте снова.";
       }
-      return "Не удалось включить микрофон" + (err && err.message ? ": " + err.message : "");
+      if (name === "OverconstrainedError" || name === "AbortError") {
+        return "Не удалось получить звук с микрофона на этом устройстве. " + VOICE_ALT_HINT;
+      }
+      return "Не удалось включить микрофон" + (err && err.message ? ": " + err.message : "") + ". " + VOICE_ALT_HINT;
     }
 
     function applyRecognizedText(inputEl, baseVal, recognized, onTextChange) {
       const combined = [baseVal, (recognized || "").trim()].filter(Boolean).join(" ");
-      inputEl.value = combined;
-      if (typeof onTextChange === "function") onTextChange(combined);
-      try {
-        inputEl.focus();
-        inputEl.setSelectionRange(combined.length, combined.length);
-      } catch (_) {}
+      writeVoiceText(inputEl, combined, onTextChange);
     }
 
     async function sendAudioToServer(blob, mimeType, signal, isInterim) {
@@ -1076,7 +1296,8 @@
 
     function startServerRecording(btn, inputEl, onTextChange) {
       if (!hasMediaRecorder) {
-        toast("Запись с микрофона не поддерживается в этом браузере", "error");
+        resetBtnVisual(btn);
+        flashBtnError(btn, "Запись с микрофона не поддерживается в этом браузере." + yandexNote() + " " + VOICE_ALT_HINT);
         return;
       }
 
@@ -1142,6 +1363,7 @@
       btn.classList.add("is-listening");
       btn.setAttribute("aria-pressed", "true");
       if (lbl) lbl.textContent = "0:00";
+      lockVoiceInput(inputEl, onTextChange);
 
       navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
@@ -1275,7 +1497,8 @@
           startServerRecording(btn, inputEl, onTextChange);
           return;
         }
-        toast("Не удалось запустить голосовой ввод", "error");
+        resetBtnVisual(btn);
+        flashBtnError(btn, "Не удалось запустить голосовой ввод в этом браузере." + yandexNote() + " " + VOICE_ALT_HINT);
         return;
       }
       rec.lang = "ru-RU";
@@ -1303,6 +1526,7 @@
       btn.setAttribute("aria-pressed", "true");
       const lbl = btn.querySelector(".mic-status-lbl");
       if (lbl) lbl.textContent = "Слушаю…";
+      lockVoiceInput(inputEl, onTextChange);
 
       rec.onresult = function (ev) {
         let interim = "";
@@ -1315,12 +1539,7 @@
           }
         }
         const combined = [baseVal, finalText, interim.trim()].filter(Boolean).join(" ");
-        inputEl.value = combined;
-        if (typeof onTextChange === "function") onTextChange(combined);
-        try {
-          inputEl.focus();
-          inputEl.setSelectionRange(combined.length, combined.length);
-        } catch (_) {}
+        writeVoiceText(inputEl, combined, onTextChange);
       };
 
       rec.onerror = function (ev) {
@@ -1361,14 +1580,16 @@
         e.preventDefault();
         e.stopPropagation();
         if (!isSupported) {
-          toast("Голосовой ввод не поддерживается в этом браузере", "info");
+          flashBtnError(btn, (isYandexBrowser
+            ? "Яндекс Браузер не даёт доступ к распознаванию речи и микрофону на этой странице."
+            : "Этот браузер или устройство не поддерживает голосовой ввод (нет ни распознавания речи, ни записи с микрофона).") + " " + VOICE_ALT_HINT);
           return;
         }
         if (!isSecure) {
-          toast("Голосовой ввод работает только по HTTPS или на localhost", "error");
+          flashBtnError(btn, "Голосовой ввод работает только по HTTPS или на localhost. " + VOICE_ALT_HINT);
           return;
         }
-        if (activeSession && activeSession.btn === btn) {
+        if (activeSession && (activeSession.btn === btn || findLiveMicBtn(activeSession) === btn)) {
           if (btn.classList.contains("is-transcribing")) {
             stopActive();
           } else {
@@ -1393,12 +1614,14 @@
         } else if (SR) {
           startNativeRecognition(btn, inputEl, onTextChange);
         } else {
-          flashBtnError(btn, "Голосовой ввод недоступен: серверный модуль речи не подключён");
+          flashBtnError(btn, "Голосовой ввод недоступен: встроенное распознавание браузера не работает, а серверный модуль речи не подключён." + yandexNote() + " " + VOICE_ALT_HINT);
         }
       };
     }
 
     window.NMVoice = {
+      syncLockAfterRender: syncVoiceLockAfterRender,
+      isLocked: function () { return Boolean(voiceLock); },
       renderButtonHtml,
       attach,
       stopActive,
@@ -3020,6 +3243,7 @@
   // ===== TASK ACTIONS =====
   // Шаблон T1-T8 только подставляет текст в поле ввода: пользователь может его изменить и отправить сам.
   function applyPresetTemplate(presetId) {
+    if (window.NMVoice && typeof window.NMVoice.isLocked === "function" && window.NMVoice.isLocked()) return;
     const preset = CASE_PRESET_MESSAGES.find((x) => x.id === presetId);
     state.examplesOpen = false;
     if (!preset) { render(); return; }
@@ -3065,6 +3289,7 @@
   }
 
   async function handleSendComposer() {
+    if (window.NMVoice && typeof window.NMVoice.isLocked === "function" && window.NMVoice.isLocked()) return;
     let text = state.composerText.trim();
     const picked = state.pickedElement;
     const site = getActiveSite();
@@ -3756,7 +3981,7 @@
             <button type="button" class="nav-item ${state.route === "profile" ? "active" : ""}" data-nav="profile">${ICONS.user}<span>Профиль</span></button>
             <button type="button" class="nav-item ${state.route === "settings" ? "active" : ""}" data-nav="settings">${ICONS.settings}<span>Настройки</span></button>
           </nav>
-          <button type="button" class="btn btn-outline btn-sm btn-full" id="btnConnectSiteSide">+ Подключить сайт</button>
+          <button type="button" class="btn btn-repo-cta btn-sm btn-full" id="btnConnectSiteSide">+ Подключить сайт</button>
           <div class="sidebar-section-title">Мои сайты</div>
           <div class="sidebar-empty">
             ${ICONS.monitor}
@@ -4581,7 +4806,7 @@
               <div style="display:flex;align-items:center;gap:8px"><button type="button" class="btn btn-outline btn-xs mobile-menu-btn" id="btnMobileMenu" aria-label="Открыть меню">☰ Меню</button><h1>Мои сайты</h1></div>
               <p>Управляйте подключёнными сайтами и их версиями</p>
             </div>
-            <button type="button" class="btn btn-green" id="btnConnectSitePage">+ Подключить сайт</button>
+            <button type="button" class="btn btn-repo-cta" id="btnConnectSitePage">+ Подключить сайт</button>
           </div>
 
           <div class="sites-list">
@@ -4884,7 +5109,7 @@
             ` : `
               <div class="mobile-drawer-label">Подключённые сайты</div>
               ${sitesHtml}
-              <button type="button" class="new-task-btn" id="mobAddSiteBtn">+ Подключить сайт</button>
+              <button type="button" class="new-task-btn btn-repo-cta" id="mobAddSiteBtn">+ Подключить сайт</button>
             `}
           </div>
 
@@ -5132,7 +5357,12 @@
     lastRenderedViewKey = nextViewKey;
     bindAppEvents();
     restoreScrollState(savedScroll, opts, nextViewKey);
+    if (window.NMVoice && typeof window.NMVoice.syncLockAfterRender === "function") {
+      window.NMVoice.syncLockAfterRender();
+    }
   }
+
+  window.NMRerenderApp = function () { render({ preserveScroll: true }); };
 
   async function completeServerAuth(user, isNewRegistration = false) {
     previewHtmlCache.clear();
@@ -5324,46 +5554,55 @@
         const email = (document.getElementById("authEmail").value || "").trim();
         const pass = document.getElementById("authPass").value || "";
         state.authFormEmail = email;
+        state.authFormPass = pass;
         state.authFieldErrors = {};
 
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-          state.authError = "Введите корректную электронную почту.";
-          state.authFieldErrors = { email: true };
-          render();
-          return;
+        // Проверяем все поля сразу, чтобы подсветить каждую ошибку, а не только первую.
+        const fieldErrors = {};
+        const issues = [];
+        if (!email) {
+          fieldErrors.email = true;
+          issues.push("Введите электронную почту.");
+        } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          fieldErrors.email = true;
+          issues.push("Введите корректную электронную почту.");
         }
         if (isReg) {
           const name = (document.getElementById("authName").value || "").trim();
           const pass2 = document.getElementById("authPass2").value || "";
           const agree = document.getElementById("authAgree").checked;
           state.authFormName = name;
+          state.authFormPass2 = pass2;
+          state.authFormAgree = Boolean(agree);
           if (!name) {
-            state.authError = "Укажите ваше имя.";
-            state.authFieldErrors = { name: true };
-            render();
-            return;
+            fieldErrors.name = true;
+            issues.push("Укажите ваше имя.");
+          } else if (name.length > 80) {
+            fieldErrors.name = true;
+            issues.push("Имя не должно превышать 80 символов.");
           }
-          if (name.length > 80) {
-            state.authError = "Имя не должно превышать 80 символов.";
-            state.authFieldErrors = { name: true };
-            render();
-            return;
+          if (!pass) {
+            fieldErrors.pass = true;
+            issues.push("Введите пароль.");
+          } else if (pass.length < 8) {
+            fieldErrors.pass = true;
+            issues.push("Пароль должен содержать не менее 8 символов.");
           }
-          if (pass.length < 8) {
-            state.authError = "Пароль должен содержать не менее 8 символов.";
-            state.authFieldErrors = { pass: true };
-            render();
-            return;
-          }
-          if (pass !== pass2) {
-            state.authError = "Пароли не совпадают.";
-            state.authFieldErrors = { pass2: true, pass: true };
-            render();
-            return;
+          if (!pass2) {
+            fieldErrors.pass2 = true;
+            issues.push("Повторите пароль.");
+          } else if (pass !== pass2) {
+            fieldErrors.pass2 = true;
+            fieldErrors.pass = true;
+            issues.push("Пароли не совпадают.");
           }
           if (!agree) {
-            state.authError = "Нужно принять условия использования и политику конфиденциальности.";
-            state.authFieldErrors = { agree: true };
+            fieldErrors.agree = true;
+            issues.push("Нужно принять условия использования и политику конфиденциальности.");
+          }
+          if (issues.length) {
+            state.authFieldErrors = fieldErrors;
+            state.authError = issues.length === 1 ? issues[0] : "Исправьте отмеченные поля: " + issues.join(" ");
             render();
             return;
           }
@@ -5385,8 +5624,12 @@
           }
         } else {
           if (!pass) {
-            state.authError = "Введите пароль.";
-            state.authFieldErrors = { pass: true };
+            fieldErrors.pass = true;
+            issues.push("Введите пароль.");
+          }
+          if (issues.length) {
+            state.authFieldErrors = fieldErrors;
+            state.authError = issues.length === 1 ? issues[0] : "Исправьте отмеченные поля: " + issues.join(" ");
             render();
             return;
           }
@@ -5936,13 +6179,20 @@
     if (compInput) {
       const autoResizeComposer = () => {
         compInput.style.height = "auto";
-        compInput.style.height = Math.min(compInput.scrollHeight, 96) + "px";
+        const maxH = 160;
+        const next = Math.min(compInput.scrollHeight, maxH);
+        compInput.style.height = (compInput.value ? next : Math.min(compInput.scrollHeight, maxH)) + "px";
+        compInput.style.overflowY = compInput.scrollHeight > maxH ? "auto" : "hidden";
+        if (compInput.value) compInput.scrollTop = compInput.scrollHeight;
       };
+      window.NMAutosizeComposer = autoResizeComposer;
       autoResizeComposer();
       compInput.oninput = (e) => {
         state.composerText = e.target.value;
         autoResizeComposer();
       };
+      compInput.addEventListener("paste", () => { setTimeout(autoResizeComposer, 0); });
+      compInput.addEventListener("cut", () => { setTimeout(autoResizeComposer, 0); });
       compInput.onkeydown = (e) => {
         if (e.key === "Enter" && !e.shiftKey) {
           e.preventDefault();
