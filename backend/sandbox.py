@@ -76,6 +76,7 @@ def get_site_original_dir(site_slug: str = PRIMARY_SITE_SLUG) -> Path:
 NEW_FILE_EXTS = {".html", ".htm", ".css", ".js"}
 _NEW_FILE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9А-Яа-яЁё][A-Za-z0-9А-Яа-яЁё._\- ]*$")
 _RESERVED_NAMES = {"server.py", "db.py"}
+_WINDOWS_DEVICE = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)", re.I)
 
 
 def is_safe_new_site_file(filename: str) -> bool:
@@ -92,7 +93,8 @@ def is_safe_new_site_file(filename: str) -> bool:
     if len(parts) > 3:
         return False
     for part in parts:
-        if part in ("", ".", "..") or part.startswith(".") or ":" in part or not _NEW_FILE_SEGMENT_RE.match(part):
+        if (part.endswith((".", " ")) or not _NEW_FILE_SEGMENT_RE.fullmatch(part)
+                or _WINDOWS_DEVICE.match(part)):
             return False
     if parts[-1].lower() in _RESERVED_NAMES:
         return False
@@ -148,13 +150,26 @@ def validate_filename(filename: str, site_slug: str = PRIMARY_SITE_SLUG) -> str:
             f"Доступ запрещён: путь «{filename}» выходит за пределы папки сайта."
         )
     allowed = set(get_site_allowed_files(site_slug))
-    if clean not in allowed and is_safe_new_site_file(clean):
-        # Создание новой статической страницы/стиля/скрипта внутри папки сайта разрешено.
-        return clean
-    if clean not in allowed:
+    if clean not in allowed and not is_safe_new_site_file(clean):
         raise SandboxViolation(
             f"Файл «{clean}» не входит в разрешённый список файлов сайта ({', '.join(sorted(allowed))})."
         )
+    root = get_site_workspace_dir(site_slug)
+    if not (root / clean).resolve().is_relative_to(root.resolve()):
+        raise SandboxViolation(f"Путь «{clean}» выходит за пределы папки сайта.")
+    current = root
+    for part in parts:
+        if current.is_dir() and any(
+            item.name != part and item.name.casefold() == part.casefold() for item in current.iterdir()
+        ):
+            raise SandboxViolation(f"Путь «{clean}» отличается от существующего только регистром.")
+        current = current / part
+        if current.is_symlink():
+            raise SandboxViolation(f"Ссылка в пути «{clean}» недоступна для изменения.")
+        if current.exists() and current != root / clean and not current.is_dir():
+            raise SandboxViolation(f"Родительская папка для «{clean}» занята файлом.")
+    if current.exists() and (clean not in allowed or not current.is_file()):
+        raise SandboxViolation(f"Путь «{clean}» уже занят недоступным для правки файлом или папкой.")
     return clean
 
 
@@ -243,9 +258,17 @@ def materialize_staging(
     if not proposed_files:
         raise SandboxViolation("Агент не предложил ни одного файла для изменения.")
 
+    base_files = read_workspace_files(site_slug=site_slug)
+    declared_set = set(declared_task_files or [])
     validated: Dict[str, str] = {}
+    seen = set()
     for raw_name, content in proposed_files.items():
         clean_name = validate_filename(raw_name, site_slug)
+        if clean_name.casefold() in seen:
+            raise SandboxViolation(f"Файл «{clean_name}» предложен несколько раз.")
+        seen.add(clean_name.casefold())
+        if clean_name not in base_files and clean_name not in declared_set:
+            raise SandboxViolation(f"Новый файл «{clean_name}» не указан в подтверждённой карточке.")
         if not isinstance(content, str) or not content.strip():
             raise SandboxViolation(
                 f"Удаление или очистка файла «{clean_name}» запрещена правилами песочницы."
@@ -257,7 +280,6 @@ def materialize_staging(
         shutil.rmtree(staging_path)
     staging_path.mkdir(parents=True, exist_ok=True)
 
-    base_files = read_workspace_files(site_slug=site_slug)
     workspace = get_site_workspace_dir(site_slug)
     for path in workspace.rglob("*"):
         if not path.is_file() or path.suffix.lower() not in STAGING_COPY_EXTS:
@@ -279,8 +301,6 @@ def materialize_staging(
     out_of_scope_files: List[str] = []
     diff_parts: List[str] = []
     diff_files: List[dict] = []
-    declared_set = set(declared_task_files or [])
-
     for name, new_content in validated.items():
         old_content = base_files.get(name, "")
         target = staging_path / name
@@ -295,6 +315,7 @@ def materialize_staging(
             diff_files.append(
                 {
                     "filename": name,
+                    "created": name not in base_files,
                     "added": added,
                     "removed": removed,
                     "out_of_scope": bool(declared_set and name not in declared_set),

@@ -867,12 +867,6 @@
     if (data.default_model) state.defaultModel = data.default_model;
     if (data.default_base_url) state.defaultBaseUrl = data.default_base_url;
 
-    const htmlFiles = state.allowedFiles.filter((f) => /\.(?:html|htm)$/i.test(f));
-    if (!state.allowedFiles.includes(state.previewFile)) {
-      const indexFile = htmlFiles.find((f) => /^index\.html?$/i.test(f));
-      state.previewFile = indexFile || htmlFiles[0] || state.allowedFiles[0] || "index.html";
-    }
-
     const chatTasks = state.tasks.filter((t) => t.in_chat);
     if (selectTaskId && state.tasks.some((t) => Number(t.id) === Number(selectTaskId) && Number(t.site_id) === Number(state.activeSiteId))) {
       state.activeTaskId = Number(selectTaskId);
@@ -3223,7 +3217,8 @@
     const lastAtt = task && task.attempts && task.attempts.length
       ? task.attempts[task.attempts.length - 1]
       : null;
-    const encodedFile = encodeSitePath(state.previewFile);
+    const encodedFile = encodeSitePath(previewPageFor("after", task));
+    const beforeFile = encodeSitePath(previewPageFor("before", task));
     const sitePrefix = "/site/s/" + encodeURIComponent(site.slug) + "/";
     const liveUrl = sitePrefix + "live/" + encodedFile + "?v=" + state.previewNonce;
     const stagingUrl = lastAtt && lastAtt.staging_url_prefix
@@ -3231,13 +3226,32 @@
       : liveUrl;
     const hasBeforeVersion = previewTaskHasBeforeVersion(task);
     const beforeUrl = hasBeforeVersion && task.status === "accepted"
-      ? sitePrefix + "before/" + encodeURIComponent(task.id) + "/" + encodedFile + "?v=" + state.previewNonce
-      : liveUrl;
+      ? sitePrefix + "before/" + encodeURIComponent(task.id) + "/" + beforeFile + "?v=" + state.previewNonce
+      : sitePrefix + "live/" + beforeFile + "?v=" + state.previewNonce;
     let afterUrl = stagingUrl;
     if (task && task.status === "accepted") afterUrl = liveUrl;
     else if (task && task.status === "rolled_back") afterUrl = stagingUrl;
     const activeUrl = state.previewTab === "before" ? beforeUrl : afterUrl;
     return { liveUrl, stagingUrl, beforeUrl, afterUrl, activeUrl };
+  }
+
+  function previewFilesFor(tab, task) {
+    const attempt = task?.attempts?.at(-1);
+    const created = new Set((attempt?.diff_files || []).filter((file) => file.created).map((file) => file.filename));
+    let files = state.allowedFiles;
+    if (tab === "before" && task?.status === "accepted") {
+      files = files.filter((file) => !created.has(file));
+    } else if (tab === "after" && task?.status !== "accepted") {
+      files = [...new Set([...files, ...(attempt?.changed_files || [])])];
+    }
+    const pages = files.filter((file) => /\.html?$/i.test(file));
+    return pages.length ? pages : files;
+  }
+
+  function previewPageFor(tab, task) {
+    const files = previewFilesFor(tab, task);
+    return files.includes(state.previewFile) ? state.previewFile
+      : files.find((file) => /^index\.html?$/i.test(file)) || files[0] || "index.html";
   }
 
   function previewFootTextFor(task, lastAtt, verSuffix) {
@@ -3400,6 +3414,14 @@
   function switchPreviewTab(tab) {
     closePickerMenu();
     state.previewTab = tab === "before" ? "before" : "after";
+    const task = getActiveTask();
+    const selected = previewPageFor(state.previewTab, task);
+    const select = document.getElementById("previewFileSel");
+    if (select) {
+      select.replaceChildren(...previewFilesFor(state.previewTab, task).map((file) =>
+        new Option(file, file, false, file === selected)));
+    }
+    state.previewFile = selected;
     syncPreviewTabIndicators();
     const urls = getPreviewUrls();
     const iframe = document.getElementById("previewIframe");
@@ -3586,7 +3608,7 @@
 
     if (data.type === "nm-preview:navigate") {
       const rawHref = String(data.href || "");
-      const m = rawHref.match(/^\/site\/(?:s\/[^/]+\/)?(?:live|staging\/\d+\/\d+)\/?([^?#]*)/);
+      const m = rawHref.match(/^\/site\/(?:s\/[^/]+\/)?(?:live|before\/\d+|staging\/\d+\/\d+)\/?([^?#]*)/);
       if (!m) return;
       let targetFile = "";
       try {
@@ -3595,7 +3617,7 @@
         targetFile = (m[1] || "").replace(/^\/+/, "");
       }
       if (!targetFile || targetFile.endsWith("/")) targetFile = targetFile + "index.html";
-      if (!/\.(html?|htm)$/i.test(targetFile)) return;
+      if (!/\.html?$/i.test(targetFile) || !previewFilesFor(state.previewTab, getActiveTask()).includes(targetFile)) return;
       closePickerMenu();
       state.previewFile = targetFile;
       const fSel = document.getElementById("previewFileSel");
@@ -5064,8 +5086,8 @@
 
     const task = getActiveTask();
     const chatTasks = applyTaskListView(state.tasks.filter((t) => t.in_chat || t.id === state.activeTaskId));
-    const htmlFiles = state.allowedFiles.filter((f) => /\.(?:html|htm)$/i.test(f));
-    const previewFileList = htmlFiles.length ? htmlFiles : state.allowedFiles;
+    const previewFileList = previewFilesFor(state.previewTab, task);
+    state.previewFile = previewPageFor(state.previewTab, task);
 
     // Preview URL logic
     const lastAtt = task && task.attempts && task.attempts.length

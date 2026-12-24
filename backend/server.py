@@ -366,7 +366,7 @@ def _save_attempt_to_db(task: dict, mode: str, model_name: str, summary: str, pr
             "changed_files": staged["changed_files"],
             "out_of_scope_files": staged["out_of_scope_files"],
             "attempt": att_num,
-            "base_hashes": {name: _file_digest(ws_files.get(name, "")) for name in staged["changed_files"]},
+            "base_hashes": {name: _file_digest(ws_files.get(name)) for name in staged["changed_files"]},
         },
     )
     updated = get_task_detail(task_id)
@@ -480,7 +480,7 @@ def _execute_agent_job(
 
 
 def _file_digest(content):
-    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+    return None if content is None else hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
 def visible_sites(user_id=None):
@@ -1424,15 +1424,12 @@ class AppHandler(BaseHTTPRequestHandler):
                     raw_files = body["files"]
                     if not isinstance(raw_files, list):
                         return self._send_json({"error": "Поле files должно быть списком файлов."}, 400)
-                    allowed_here = set(get_site_allowed_files(slug))
                     validated_files = []
                     for raw_f in raw_files:
                         try:
                             vf = validate_filename(str(raw_f), slug)
                         except SandboxViolation as sv:
                             return self._send_json({"error": f"Недопустимый путь к файлу: {sv}"}, 400)
-                        if vf not in allowed_here:
-                            return self._send_json({"error": f"Файл «{vf}» не принадлежит песочнице сайта."}, 400)
                         if vf not in validated_files:
                             validated_files.append(vf)
                     clean_payload["files"] = validated_files
@@ -2233,7 +2230,7 @@ class AppHandler(BaseHTTPRequestHandler):
                             if item["event_type"] == "attempt_ready" and item["details"].get("attempt") == att_num
                         ), {})
                         working = read_workspace_files(site_slug=slug) if baseline else {}
-                        if any(_file_digest(working.get(name, "")) != digest for name, digest in baseline.items()):
+                        if any(_file_digest(working.get(name)) != digest for name, digest in baseline.items()):
                             return self._send_json({"error": "После предпросмотра рабочий сайт уже изменился. Подготовьте новую попытку."}, 409)
                         proposed = get_attempt_proposed_files(task_id, att_num)
                         if not proposed:

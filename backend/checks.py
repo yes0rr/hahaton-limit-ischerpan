@@ -1,7 +1,7 @@
 import re
 from typing import Any, Dict, List
 
-from .sandbox import PRIMARY_SITE_SLUG, get_site_allowed_files
+from .sandbox import PRIMARY_SITE_SLUG, get_site_allowed_files, is_safe_new_site_file
 from .ollama_agent import _new_page_has_unsafe_script
 
 
@@ -91,7 +91,8 @@ def run_auto_checks(
 
     # 1. Песочница
     allowed_set = set(get_site_allowed_files(task.get("site_slug", PRIMARY_SITE_SLUG)))
-    all_allowed = all(f in allowed_set for f in proposed_files.keys())
+    declared = set(task.get("files") or [])
+    all_allowed = all(f in allowed_set or (f in declared and is_safe_new_site_file(f)) for f in proposed_files)
     results.append(
         {
             "id": "sandbox_only",
@@ -126,7 +127,7 @@ def run_auto_checks(
         )
 
     # 3. Сохранность ключевых ссылок
-    if "index.html" in changed_files:
+    if "index.html" in changed_files and "lesson.html?id=" in base_files.get("index.html", ""):
         idx_html = proposed_files.get("index.html", "")
         has_lesson_link = "lesson.html?id=" in idx_html
         results.append(
@@ -142,7 +143,7 @@ def run_auto_checks(
             }
         )
 
-    if "lesson.html" in changed_files:
+    if "lesson.html" in changed_files and "signup.html?lesson=" in base_files.get("lesson.html", ""):
         les_html = proposed_files.get("lesson.html", "")
         has_signup_link = "signup.html?lesson=" in les_html
         results.append(
@@ -182,11 +183,11 @@ def run_auto_checks(
     # 5. Базовая целостность HTML
     broken_html = []
     for f in changed_files:
-        if f.endswith(".html"):
+        if f.lower().endswith((".html", ".htm")):
             txt = proposed_files.get(f, "")
             if "<html" not in txt.lower() or "</html>" not in txt.lower() or "<body" not in txt.lower():
                 broken_html.append(f)
-    if any(f.endswith(".html") for f in changed_files):
+    if any(f.lower().endswith((".html", ".htm")) for f in changed_files):
         results.append(
             {
                 "id": "html_integrity",
