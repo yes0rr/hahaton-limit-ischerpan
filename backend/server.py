@@ -110,6 +110,7 @@ from backend.git_ops import (
     merge_fork_to_main,
     reset_demo_workspace,
     restore_commit_version,
+    read_site_file_before_commit,
     rollback_task_change,
     switch_branch,
 )
@@ -749,6 +750,20 @@ class AppHandler(BaseHTTPRequestHandler):
             return email.split("@", 1)[0]
         return email or "Пользователь"
 
+    def _send_bytes(self, data: bytes, name: str):
+        mime, _ = mimetypes.guess_type(str(name))
+        if not mime:
+            mime = "application/octet-stream"
+        if mime.startswith("text/") or mime in ("application/javascript", "application/json"):
+            mime += "; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
     def _send_file(self, path: Path):
         if not path.exists() or not path.is_file():
             self.send_error(404, "File not found")
@@ -887,6 +902,24 @@ class AppHandler(BaseHTTPRequestHandler):
                 if len(parts) >= 2 and parts[1] == "live":
                     rel_asset = "/".join(parts[2:]) if len(parts) >= 3 else "index.html"
                     return self._send_file(safe_asset(get_site_workspace_dir(parts[0]), rel_asset))
+                if len(parts) >= 3 and parts[1] == "before" and parts[2].isdigit():
+                    # Версия сайта ДО правки задачи: родительский коммит коммита принятия.
+                    task = get_task_detail(int(parts[2]), user_id=user['id'])
+                    if not task or task["site_id"] != match["id"]:
+                        return self.send_error(404, "Task not found")
+                    commit = str(task.get("accepted_commit_hash") or "").strip()
+                    if not commit:
+                        commit = str(get_task_rollback_data(int(parts[2]))[0] or "").strip()
+                    rel_asset = "/".join(parts[3:]) if len(parts) >= 4 else "index.html"
+                    if not commit:
+                        return self._send_file(safe_asset(get_site_workspace_dir(parts[0]), rel_asset))
+                    try:
+                        data = read_site_file_before_commit(parts[0], commit, rel_asset)
+                    except GitOpError:
+                        data = None
+                    if data is None:
+                        return self.send_error(404, "Before version not found")
+                    return self._send_bytes(data, rel_asset)
                 if len(parts) >= 4 and parts[1] == "staging" and parts[2].isdigit() and parts[3].isdigit():
                     task = get_task_detail(int(parts[2]), user_id=user['id'])
                     if not task or task["site_id"] != match["id"]:

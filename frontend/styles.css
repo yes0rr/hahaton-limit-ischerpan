@@ -5185,3 +5185,21 @@ summary,
 @media (max-width: 1100px) {
   .auth-card { border-color: var(--border); }
 }
+
+/* ===== GB27: кнопки «Статистика» / «Отчёт» внизу колонки задач, плюс в кнопке «Подключить сайт», сортировка журнала ===== */
+.footer-btns { gap: 6px; }
+.footer-btns .btn { padding: 0 4px; gap: 4px; font-size: 11.5px; }
+.footer-btns .btn svg { width: 13px; height: 13px; flex-shrink: 0; }
+.rail-add,
+.site-rail .rail-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  line-height: 1;
+}
+.rail-add .rail-add-ico { display: block; width: 18px; height: 18px; flex-shrink: 0; pointer-events: none; }
+.audit-sort-btn { flex: 0 0 auto; white-space: nowrap; min-width: 128px; justify-content: center; }
+@media (max-width: 560px) {
+  .audit-sort-btn { min-width: 0; }
+}

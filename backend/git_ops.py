@@ -15,6 +15,7 @@ from .sandbox import (
     SITE_PROJECTS_DIR,
     SITE_STAGING_DIR,
     SITE_WORKSPACE_DIR,
+    PREVIEW_ASSET_EXTS,
     get_site_original_dir,
     get_site_workspace_dir,
     validate_filename,
@@ -663,3 +664,41 @@ def restore_commit_version(site_slug: str, commit_hash: str) -> Tuple[dict, dict
         "new_head": new_head,
         "target_message": target_subj,
     }
+
+
+def read_site_file_before_commit(
+    site_slug: str,
+    commit_hash: str,
+    rel_path: str,
+) -> Optional[bytes]:
+    """
+    Содержимое файла сайта в состоянии ДО принятия правки (родительский коммит
+    коммита принятия). Возвращает None, если версии или файла нет.
+    Используется предпросмотром «До» для уже принятых и откаченных правок.
+    """
+    commit = validate_commit_hash(commit_hash)
+    clean = str(rel_path or "").replace("\\", "/").strip("/") or "index.html"
+    parts = clean.split("/")
+    if any(part in ("", ".", "..") or part.startswith(".") or ":" in part for part in parts):
+        return None
+    if Path(clean).suffix.lower() not in PREVIEW_ASSET_EXTS:
+        return None
+    ws = get_site_workspace_dir(site_slug)
+    if not ws.is_dir() or not _commit_exists(ws, commit):
+        return None
+    parent_res = _run_git(["rev-parse", "--verify", "--quiet", f"{commit}^"], ws)
+    parent = (parent_res.stdout or "").strip()
+    if parent_res.returncode != 0 or not parent:
+        return None
+    try:
+        res = subprocess.run(
+            ["git", "show", f"{parent}:./{clean}"],
+            cwd=str(ws),
+            capture_output=True,
+            timeout=20,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    if res.returncode != 0:
+        return None
+    return res.stdout

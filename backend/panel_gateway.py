@@ -145,7 +145,7 @@ class Gateway(BaseHTTPRequestHandler):
             return content
         asset_headers = {"Cookie": cookie_header} if cookie_header else {}
         path = urlsplit(self.path).path
-        match = re.match(r"^(/site/(?:s/[^/]+/)?(?:live/|staging/\d+/\d+/))", path)
+        match = re.match(r"^(/site/(?:s/[^/]+/)?(?:live/|before/\d+/|staging/\d+/\d+/))", path)
         if not match:
             return content
         prefix = match[1]

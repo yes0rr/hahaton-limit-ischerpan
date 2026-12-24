@@ -2355,9 +2355,35 @@
                  placeholder="Поиск по номеру (#12, C5) или названию…" aria-label="Поиск по журналу">
           <button type="button" class="audit-search-clear" id="auditSearchClear" aria-label="Очистить поиск" title="Очистить" hidden>×</button>
         </div>
+        <button type="button" class="btn btn-outline btn-xs audit-sort-btn" id="auditSortBtn"
+                data-audit-sort="desc" aria-label="Порядок записей журнала" title="Переключить порядок: сначала новые / сначала старые">Сначала новые ↓</button>
         <span class="audit-search-count" id="auditSearchCount">Показано ${total} из ${total}</span>
       </div>
     `;
+  }
+
+  function bindAuditSort() {
+    const btn = document.getElementById("auditSortBtn");
+    const list = document.getElementById("auditList");
+    if (!btn || !list) return;
+    const applySort = (dir) => {
+      const items = Array.from(list.querySelectorAll(".audit-item[data-audit-seq]"));
+      // Сквозная нумерация не меняется: #1 — самое старое событие, #N — самое новое.
+      items.sort((a, b) => {
+        const sa = Number(a.getAttribute("data-audit-seq")) || 0;
+        const sb = Number(b.getAttribute("data-audit-seq")) || 0;
+        return dir === "asc" ? sa - sb : sb - sa;
+      });
+      items.forEach((el) => list.appendChild(el));
+      const emptyEl = document.getElementById("auditSearchEmpty");
+      if (emptyEl) list.appendChild(emptyEl);
+      btn.setAttribute("data-audit-sort", dir);
+      btn.textContent = dir === "asc" ? "Сначала старые ↑" : "Сначала новые ↓";
+    };
+    btn.onclick = () => {
+      applySort(btn.getAttribute("data-audit-sort") === "asc" ? "desc" : "asc");
+    };
+    applySort("desc");
   }
 
   function normalizeAuditQuery(q) {
@@ -2441,6 +2467,7 @@
         if (body) {
           body.innerHTML = (items.length ? renderAuditSearchBar(items.length) : "") + renderAuditRows(items, true);
           bindAuditSearch();
+          bindAuditSort();
         }
       } catch (e) {
         const body = document.querySelector("#modalRoot .modal-body");
@@ -2476,6 +2503,7 @@
         const allBtn = document.getElementById("btnAllSiteAudit");
         if (allBtn) allBtn.onclick = () => openAuditModal(null, true);
         bindAuditSearch();
+        bindAuditSort();
       },
     });
   }
@@ -3079,25 +3107,97 @@
     }
   });
 
+  // «До» / «После» для выбранной правки:
+  //  - правка на проверке: До = текущий живой сайт, После = черновик (staging);
+  //  - правка принята: До = сайт до принятия (родительский коммит), После = живой сайт;
+  //  - правка откачена: До = живой сайт (правка снята), После = черновик этой правки;
+  //  - отказ: До = живой сайт, После = предложенный черновик (если он есть).
+  function previewTaskHasBeforeVersion(task) {
+    return Boolean(
+      task && (task.status === "accepted" || task.status === "rolled_back")
+      && String(task.accepted_commit_hash || "").trim()
+    );
+  }
+
   function getPreviewUrls() {
     const site = getActiveSite();
-    if (!site) return { liveUrl: "", stagingUrl: "", activeUrl: "" };
+    if (!site) return { liveUrl: "", stagingUrl: "", beforeUrl: "", afterUrl: "", activeUrl: "" };
     const task = getActiveTask();
     const lastAtt = task && task.attempts && task.attempts.length
       ? task.attempts[task.attempts.length - 1]
       : null;
     const encodedFile = encodeSitePath(state.previewFile);
-    const liveUrl = "/site/s/" + encodeURIComponent(site.slug) + "/live/" + encodedFile + "?v=" + state.previewNonce;
-    const stagingUrl = lastAtt
+    const sitePrefix = "/site/s/" + encodeURIComponent(site.slug) + "/";
+    const liveUrl = sitePrefix + "live/" + encodedFile + "?v=" + state.previewNonce;
+    const stagingUrl = lastAtt && lastAtt.staging_url_prefix
       ? lastAtt.staging_url_prefix + "/" + encodedFile + "?v=" + state.previewNonce
       : liveUrl;
-    const showLiveOnAfter = Boolean(
-      task && (task.status === "accepted" || task.status === "rolled_back" || task.status === "declined")
-    );
-    const activeUrl = state.previewTab === "before"
-      ? liveUrl
-      : (showLiveOnAfter ? liveUrl : stagingUrl);
-    return { liveUrl, stagingUrl, activeUrl };
+    const hasBeforeVersion = previewTaskHasBeforeVersion(task);
+    const beforeUrl = hasBeforeVersion && task.status === "accepted"
+      ? sitePrefix + "before/" + encodeURIComponent(task.id) + "/" + encodedFile + "?v=" + state.previewNonce
+      : liveUrl;
+    let afterUrl = stagingUrl;
+    if (task && task.status === "accepted") afterUrl = liveUrl;
+    else if (task && task.status === "rolled_back") afterUrl = stagingUrl;
+    const activeUrl = state.previewTab === "before" ? beforeUrl : afterUrl;
+    return { liveUrl, stagingUrl, beforeUrl, afterUrl, activeUrl };
+  }
+
+  function previewFootTextFor(task, lastAtt, verSuffix) {
+    const before = state.previewTab === "before";
+    if (!task) return "Живая версия сайта" + verSuffix;
+    if (task.status === "accepted") {
+      if (before && previewTaskHasBeforeVersion(task)) return "Версия ДО правки (до принятия)";
+      return "Принято · версия ПОСЛЕ правки" + verSuffix;
+    }
+    if (task.status === "rolled_back") {
+      return before
+        ? "Откачено · версия ДО правки" + verSuffix
+        : (lastAtt ? "Откачено · версия правки (ПОСЛЕ), на сайт не применена" : "Откачено · живая версия" + verSuffix);
+    }
+    if (task.status === "declined") {
+      return before || !lastAtt ? "Отказ · сайт не изменялся" + verSuffix : "Предложенный черновик · отклонён";
+    }
+    if (lastAtt) return before ? "Версия ДО правки (текущий сайт)" : "Черновик · не применён к сайту";
+    return "Живая версия сайта" + verSuffix;
+  }
+
+  function syncPreviewTabIndicators() {
+    const tBefore = document.getElementById("tabPreviewBefore");
+    const tAfter = document.getElementById("tabPreviewAfter");
+    if (tBefore) tBefore.classList.toggle("active", state.previewTab === "before");
+    if (tAfter) tAfter.classList.toggle("active", state.previewTab === "after");
+    const task = getActiveTask();
+    const lastAtt = task && task.attempts && task.attempts.length
+      ? task.attempts[task.attempts.length - 1]
+      : null;
+    const row = document.querySelector(".preview-builder-row");
+    let banner = document.getElementById("previewBeforeBanner");
+    const wantBanner = Boolean(state.previewTab === "before" && lastAtt);
+    if (wantBanner && !banner && row && row.parentNode) {
+      banner = document.createElement("div");
+      banner.className = "preview-before-banner";
+      banner.id = "previewBeforeBanner";
+      row.parentNode.insertBefore(banner, row);
+    }
+    if (banner) {
+      if (wantBanner) {
+        banner.textContent = task && task.status === "accepted"
+          ? "Версия ДО правки (до принятия правки)"
+          : "Версия ДО правки (текущий сайт)";
+        banner.hidden = false;
+      } else {
+        banner.remove();
+      }
+    }
+    const foot = document.querySelector(".preview-foot span");
+    if (foot) {
+      const vtInfo = state.versionTree || {};
+      const verSuffix = vtInfo.current_head
+        ? ` (${vtInfo.current_branch || "main"} · ${vtInfo.current_head})`
+        : "";
+      foot.textContent = previewFootTextFor(task, lastAtt, verSuffix);
+    }
   }
 
   function isJsonContentType(resp) {
@@ -3203,10 +3303,7 @@
   function switchPreviewTab(tab) {
     closePickerMenu();
     state.previewTab = tab === "before" ? "before" : "after";
-    const tBefore = document.getElementById("tabPreviewBefore");
-    const tAfter = document.getElementById("tabPreviewAfter");
-    if (tBefore) tBefore.classList.toggle("active", state.previewTab === "before");
-    if (tAfter) tAfter.classList.toggle("active", state.previewTab === "after");
+    syncPreviewTabIndicators();
     const urls = getPreviewUrls();
     const iframe = document.getElementById("previewIframe");
     if (iframe) iframe.setAttribute("data-preview-url", urls.activeUrl);
@@ -3220,7 +3317,7 @@
     } else {
       loadPreviewIntoIframe(urls.activeUrl, { forPicker: needsPickerSrcdoc() });
     }
-    const opposite = state.previewTab === "before" ? urls.stagingUrl : urls.liveUrl;
+    const opposite = state.previewTab === "before" ? urls.afterUrl : urls.beforeUrl;
     if (opposite && opposite !== urls.activeUrl) preloadPreviewUrl(opposite);
   }
 
@@ -3419,7 +3516,7 @@
         });
       } else {
         loadPreviewIntoIframe(urls.activeUrl, { forPicker: needsPickerSrcdoc() });
-        const opposite = state.previewTab === "before" ? urls.stagingUrl : urls.liveUrl;
+        const opposite = state.previewTab === "before" ? urls.afterUrl : urls.beforeUrl;
         if (opposite && opposite !== urls.activeUrl) preloadPreviewUrl(opposite);
       }
       return;
@@ -4293,7 +4390,7 @@
             <div class="sandbox-pill">${ICONS.lock}<span>Изолированная песочница</span></div>
             <div class="footer-btns">
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenReport" title="Панель статистики">${ICONS.chart}<span>Статистика</span></button>
-              <button type="button" class="btn btn-outline btn-xs" id="btnOpenClientReport" title="Отчёт для заказчика">${ICONS.file || ICONS.list}<span>Заказчику</span></button>
+              <button type="button" class="btn btn-outline btn-xs" id="btnOpenClientReport" title="Отчёт для заказчика">${ICONS.file || ICONS.list}<span>Отчёт</span></button>
               <button type="button" class="btn btn-outline btn-xs footer-btn-wide" id="btnOpenApi">${ICONS.code}<span>API</span></button>
             </div>
           </div>
@@ -4876,27 +4973,13 @@
     const lastAtt = task && task.attempts && task.attempts.length
       ? task.attempts[task.attempts.length - 1]
       : null;
-    const encodedPreviewFile = encodeSitePath(state.previewFile);
-    const liveUrl = `/site/s/${encodeURIComponent(site.slug)}/live/${encodedPreviewFile}?v=${state.previewNonce}`;
-    const stagingUrl = lastAtt
-      ? `${lastAtt.staging_url_prefix}/${encodedPreviewFile}?v=${state.previewNonce}`
-      : liveUrl;
-    const showLiveOnAfterWs = Boolean(
-      task && (task.status === "accepted" || task.status === "rolled_back" || task.status === "declined")
-    );
-    const iframeSrc = state.previewTab === "before" ? liveUrl : (showLiveOnAfterWs ? liveUrl : stagingUrl);
+    const iframeSrc = getPreviewUrls().activeUrl;
     const vtInfo = state.versionTree || {};
     const verSuffix = vtInfo.current_head
       ? ` (${vtInfo.current_branch || "main"} · ${vtInfo.current_head})`
       : "";
 
-    let previewFootText = "Живая версия сайта" + verSuffix;
-    if (task) {
-      if (task.status === "accepted") previewFootText = "Принято · живая версия" + verSuffix;
-      else if (task.status === "rolled_back") previewFootText = "Откачено · живая версия" + verSuffix;
-      else if (task.status === "declined") previewFootText = "Отказ · сайт не изменялся" + verSuffix;
-      else if (lastAtt && state.previewTab === "after") previewFootText = "Черновик · не применён к сайту";
-    }
+    const previewFootText = previewFootTextFor(task, lastAtt, verSuffix);
 
     const railSitesHtml = state.sites.map((s) => `
       <button type="button" class="rail-site ${s.id === site.id ? "active" : ""}" data-select-site="${s.id}" title="${esc(s.name)}">
@@ -4950,7 +5033,7 @@
           </div>
           <div class="rail-divider" aria-hidden="true"></div>
           <div class="rail-sites" data-scroll-key="rail-sites">${railSitesHtml}</div>
-          <button type="button" class="rail-add" id="btnRailAddSite" title="Подключить сайт" aria-label="Подключить сайт">+</button>
+          <button type="button" class="rail-add" id="btnRailAddSite" title="Подключить сайт" aria-label="Подключить сайт"><svg class="rail-add-ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
           <div class="rail-bottom">
             <button type="button" class="rail-ico-btn" data-nav="sites" title="Мои сайты">${ICONS.layers}</button>
             <button type="button" class="rail-ico-btn" data-nav="profile" title="Профиль">${ICONS.user}</button>
@@ -4990,7 +5073,7 @@
             <div class="sandbox-pill">${ICONS.lock}<span>Изолированная песочница</span></div>
             <div class="footer-btns">
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenReport" title="Панель статистики">${ICONS.chart}<span>Статистика</span></button>
-              <button type="button" class="btn btn-outline btn-xs" id="btnOpenClientReport" title="Отчёт для заказчика">${ICONS.file || ICONS.list}<span>Заказчику</span></button>
+              <button type="button" class="btn btn-outline btn-xs" id="btnOpenClientReport" title="Отчёт для заказчика">${ICONS.file || ICONS.list}<span>Отчёт</span></button>
               <button type="button" class="btn btn-outline btn-xs footer-btn-wide" id="btnOpenApi">${ICONS.code}<span>API</span></button>
             </div>
           </div>
@@ -5014,7 +5097,7 @@
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenAudit">${ICONS.list}<span>Журнал</span></button>
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenTree">${ICONS.branch}<span>Версии</span></button>
               <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobQuickReport" title="Панель статистики">${ICONS.chart}<span>Статистика</span></button>
-              <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobQuickClientReport" title="Отчёт для заказчика">${ICONS.file || ICONS.list}<span>Заказчику</span></button>
+              <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobQuickClientReport" title="Отчёт для заказчика">${ICONS.file || ICONS.list}<span>Отчёт</span></button>
               <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobQuickApi">${ICONS.code}<span>API</span></button>
             </div>
           </div>
@@ -5089,7 +5172,7 @@
             </div>
           </div>
 
-          ${state.previewTab === "before" && lastAtt ? '<div class="preview-before-banner">Версия ДО правки (текущий сайт)</div>' : ""}
+          ${state.previewTab === "before" && lastAtt ? `<div class="preview-before-banner" id="previewBeforeBanner">${task && task.status === "accepted" ? "Версия ДО правки (до принятия правки)" : "Версия ДО правки (текущий сайт)"}</div>` : ""}
           <div class="preview-builder-row ${state.builderActive ? "is-open" : ""}">
             <div class="preview-stage ${state.pickerActive || state.builderActive ? "picker-on" : ""}" data-scroll-key="preview-stage">
               <iframe
@@ -5469,7 +5552,7 @@
               <button type="button" class="btn btn-outline btn-xs" id="mobOpenAudit">${ICONS.list}<span>Журнал</span></button>
               <button type="button" class="btn btn-outline btn-xs" id="mobOpenTree">${ICONS.branch}<span>Версии</span></button>
               <button type="button" class="btn btn-outline btn-xs" id="mobOpenReport" title="Панель статистики">${ICONS.chart}<span>Статистика</span></button>
-              <button type="button" class="btn btn-outline btn-xs" id="mobOpenClientReport" title="Отчёт для заказчика">${ICONS.file || ICONS.list}<span>Заказчику</span></button>
+              <button type="button" class="btn btn-outline btn-xs" id="mobOpenClientReport" title="Отчёт для заказчика">${ICONS.file || ICONS.list}<span>Отчёт</span></button>
               <button type="button" class="btn btn-outline btn-xs" id="mobOpenApi">${ICONS.code}<span>API</span></button>
             </div>
 
@@ -6978,7 +7061,7 @@
     if (previewIframe && !state.builderActive && targetPreviewUrl) {
       loadPreviewIntoIframe(targetPreviewUrl, { forPicker: needsPickerSrcdoc() });
       const urls = getPreviewUrls();
-      const opposite = state.previewTab === "before" ? urls.stagingUrl : urls.liveUrl;
+      const opposite = state.previewTab === "before" ? urls.afterUrl : urls.beforeUrl;
       if (opposite && opposite !== targetPreviewUrl) preloadPreviewUrl(opposite);
     }
 
