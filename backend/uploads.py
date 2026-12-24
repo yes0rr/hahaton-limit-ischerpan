@@ -10,11 +10,11 @@ from .sandbox import PRIMARY_SITE_SLUG, get_site_workspace_dir
 
 UPLOAD_SUBDIR = "assets/uploads"
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
-ALLOWED_IMAGE_EXTS = {".png": "png", ".jpg": "jpg", ".jpeg": "jpg", ".webp": "webp", ".gif": "gif"}
-IMAGE_MIME = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}
+ALLOWED_IMAGE_EXTS = {".png": "png", ".jpg": "jpg", ".jpeg": "jpg", ".webp": "webp", ".gif": "gif", ".avif": "avif", ".bmp": "bmp"}
+IMAGE_MIME = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "gif": "image/gif", "avif": "image/avif", "bmp": "image/bmp"}
 
-UPLOAD_PATH_RE = re.compile(r"assets/uploads/[A-Za-z0-9_\-]+\.(?:png|jpg|jpeg|webp|gif)", re.I)
-_MARKER_RE = re.compile(r"\[Изображение:\s*(assets/uploads/[A-Za-z0-9_\-]+\.(?:png|jpg|jpeg|webp|gif))\s*\|[^\]]*\]", re.I)
+UPLOAD_PATH_RE = re.compile(r"assets/uploads/[A-Za-z0-9_\-]+\.(?:png|jpg|jpeg|webp|gif|avif|bmp)", re.I)
+_MARKER_RE = re.compile(r"\[Изображение:\s*(assets/uploads/[A-Za-z0-9_\-]+\.(?:png|jpg|jpeg|webp|gif|avif|bmp))\s*\|[^\]]*\]", re.I)
 _LOCK = threading.Lock()
 
 _CYR = {
@@ -41,6 +41,10 @@ def detect_image_kind(data: bytes) -> str:
         return "gif"
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "webp"
+    if len(data) >= 12 and data[4:8] == b"ftyp" and data[8:12] in (b"avif", b"avis", b"mif1"):
+        return "avif"
+    if data.startswith(b"BM") and len(data) >= 26:
+        return "bmp"
     return ""
 
 
@@ -70,9 +74,10 @@ def validate_image_upload(original_name: str, data: bytes) -> tuple[str, str]:
     if len(data) > MAX_IMAGE_BYTES:
         raise UploadError("Изображение слишком большое (максимум 5 МБ).", 413)
     kind = detect_image_kind(data)
-    if not kind or kind != ALLOWED_IMAGE_EXTS[ext]:
+    if not kind:
         raise UploadError("Содержимое файла не соответствует формату изображения или файл повреждён.", 400)
-    return sanitize_stem(base), ext[1:]
+    real_ext = ext[1:] if ALLOWED_IMAGE_EXTS.get(ext) == kind else kind
+    return sanitize_stem(base), real_ext
 
 
 def _uploads_dir(site_slug: str) -> Path:
