@@ -5373,3 +5373,27 @@ textarea.q-answer-input {
 .task-row.active .task-row-num { border-color: var(--blue); }
 .task-row { gap: 8px; }
 #agentBusyText { font-variant-numeric: tabular-nums; }
+/* ===== «Отчёт»: прокрутка до самого низа, верх сводки не обрезается, кнопка PDF ===== */
+.modal-box:has(.report-tabs) .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.modal-box:has(.report-tabs) .modal-head,
+.modal-box:has(.report-tabs) .modal-foot { flex: 0 0 auto; }
+.report-tab-pane[data-report-pane="client"] { flex: 0 0 auto; min-height: 0; }
+/* Карточки — элементы flex-колонки: без этого они сжимались по высоте и обрезали низ (overflow: hidden у details) */
+.client-report-list {
+  max-height: none;
+  overflow: visible;
+  flex: 0 0 auto;
+}
+.client-report-list > .client-report-card,
+.client-report-list > details.client-report-details {
+  flex: 0 0 auto;
+  height: auto;
+}
+.client-report-intro,
+.client-report-toolbar { flex: 0 0 auto; }
+#downloadClientReportPdfBtn { border-color: var(--blue, #2563eb); color: var(--blue-text, var(--blue, #2563eb)); font-weight: 600; }

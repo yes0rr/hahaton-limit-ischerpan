@@ -2179,6 +2179,7 @@
         <div class="report-tab-pane" data-report-pane="client">${clientHtml}</div>
       `,
       footHtml: `
+        <button type="button" class="btn btn-outline btn-sm" id="downloadClientReportPdfBtn">Скачать PDF</button>
         <button type="button" class="btn btn-outline btn-sm" id="copyClientReportBtn">Скопировать сводку</button>
         <button type="button" class="btn btn-blue btn-sm" id="closeReportBtn">Закрыть</button>
       `,
@@ -2187,6 +2188,7 @@
         const modalRoot = closeBtn.closest(".modal-box") || document;
         const titleEl = modalRoot.querySelector(".modal-head h3");
         const copyBtn = document.getElementById("copyClientReportBtn");
+        const pdfBtn = document.getElementById("downloadClientReportPdfBtn");
         const applyTab = (tab) => {
           modalRoot.querySelectorAll("[data-report-tab]").forEach((b) => {
             const on = b.getAttribute("data-report-tab") === tab;
@@ -2198,6 +2200,7 @@
           });
           if (titleEl) titleEl.textContent = tab === "client" ? "Отчёт" : "Панель статистики";
           copyBtn.style.display = tab === "client" ? "" : "none";
+          if (pdfBtn) pdfBtn.style.display = tab === "client" ? "" : "none";
         };
         modalRoot.querySelectorAll("[data-report-tab]").forEach((b) => {
           b.onclick = () => applyTab(b.getAttribute("data-report-tab"));
@@ -2213,6 +2216,29 @@
           };
         }
         closeBtn.onclick = closeModal;
+        if (pdfBtn) {
+          pdfBtn.onclick = async () => {
+            if (!window.Site4SiteReportPdf) {
+              toast("Модуль PDF не загрузился. Обновите страницу и попробуйте ещё раз.", "error");
+              return;
+            }
+            const label = pdfBtn.textContent;
+            pdfBtn.disabled = true;
+            pdfBtn.textContent = "Готовим PDF...";
+            try {
+              const res = await window.Site4SiteReportPdf.downloadReportPdf({
+                siteName: rep.site_name || (site && site.name) || "",
+                items: clientItems,
+              });
+              toast(`PDF-отчёт скачан: ${res.filename}`, "success");
+            } catch (e) {
+              toast("Не удалось сформировать PDF-отчёт", "error");
+            } finally {
+              pdfBtn.disabled = false;
+              pdfBtn.textContent = label;
+            }
+          };
+        }
         copyBtn.onclick = async () => {
           const txt = document.getElementById("clientReportText").value;
           const ok = await copyTextReliable(txt);
