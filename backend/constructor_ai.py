@@ -1992,6 +1992,12 @@ def handle_constructor_chat(
     Поддерживает два намерения: question (вопрос) и edit (точечная правка существующего сайта).
     Создание нового сайта с нуля не входит в функции конструктора.
     """
+    raw_message = str(payload.get("message") or payload.get("question") or "")
+    if re.search(r"<\s*/?\s*script\b|\bon[a-z]+\s*=|javascript\s*:", raw_message, re.I):
+        return {
+            "ok": True, "intent": "question", "operations": [],
+            "reply": "Вставка скриптов и обработчиков событий запрещена в конструкторе.",
+        }
     message = _clean_text(payload.get("message") or payload.get("question") or "", 600)
     if not message:
         return {"ok": False, "error": "Введите сообщение для конструктора."}
@@ -2169,7 +2175,7 @@ def handle_constructor_chat(
         return {
             "ok": True,
             "intent": "edit",
-            "reply": reply or "Правка применена.",
+            "reply": f"Подготовлено операций для предпросмотра: {len(ops)}.",
             "operations": ops,
             "rejected_ops": rejected,
             "proposed_change": None,

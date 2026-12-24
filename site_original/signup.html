@@ -73,7 +73,7 @@
   <script src="catalog.js"></script>
   <script>
     const select = document.getElementById("lessonSelect");
-    const preselected = Number(new URLSearchParams(location.search).get("lesson"));
+    const preselected = Number(new URLSearchParams(location.search || new URL(document.baseURI).search).get("lesson"));
     LESSONS.forEach(function (l) {
       const option = document.createElement("option");
       option.value = l.id;

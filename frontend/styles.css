@@ -5478,3 +5478,67 @@ textarea.q-answer-input {
 [data-theme="dark"] #agentBusyBanner.agent-queued .spinner {
   border-top-color: #a78bfa;
 }
+
+/* Workspace controls keep their space when the panes are resized. */
+[data-theme="dark"] { color-scheme: dark; }
+[data-theme="light"] { color-scheme: light; }
+.builder-status-bar { background: var(--bg-subtle); }
+.btn-green { background: #047857; }
+.btn-green:hover:not(:disabled) { background: #065f46; }
+.task-row .task-row-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.chat-col > .col-head .col-head-left { flex: 1 1 0; min-width: 0; }
+.chat-col > .col-head .col-head-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.workspace-action-menu { position: relative; }
+.workspace-action-menu summary { list-style: none; cursor: pointer; }
+.workspace-action-menu summary::-webkit-details-marker { display: none; }
+.workspace-action-items {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 4px);
+  right: 0;
+  display: grid;
+  gap: 4px;
+  min-width: 160px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  box-shadow: 0 8px 24px #0003;
+}
+.workspace-action-items .btn { justify-content: flex-start; }
+#setEmail[readonly] { background: var(--bg-subtle); color: var(--text-muted); cursor: default; }
+.profile-avatar-col { border-inline-end: 0; }
+.builder-mobile-views { display: none; }
+
+@media (max-width: 768px) {
+  #previewWidthSel, #btnPreviewFullscreen { display: none; }
+  #previewFileSel { max-width: 42vw; min-width: 110px; }
+  .builder-mobile-views { display: flex; padding: 4px 8px; gap: 6px; }
+  .preview-builder-row.is-open:not(.show-mobile-preview) .preview-stage,
+  .preview-builder-row.is-open.show-mobile-preview .builder-panel { display: none !important; }
+  .preview-builder-row.is-open.show-mobile-preview .preview-stage { display: flex; }
+  .builder-chat-dock input { font-size: 16px; }
+  .settings-footer { position: static; }
+  .toast-root { bottom: calc(76px + env(safe-area-inset-bottom)); }
+  .shell.shell-mobile-ready .chat-col .col-head-actions .btn,
+  .preview-picker-bar .btn, .builder-chat-dock .mic-btn { min-height: 40px; }
+  .builder-chat-dock .mic-btn { min-width: 40px; }
+  body:has(.composer-wrap :is(input,textarea):focus) .mob-bottom-nav { display: none; }
+}
+
+.voice-unavailable .mic-btn { display: none; }
+body.mobile-drawer-open { overflow: hidden; }
+@media (max-width: 768px) {
+  .composer-wrap button[type="submit"], .composer-wrap .mic-btn { min-width: 40px; min-height: 40px; }
+}

@@ -373,12 +373,30 @@ def _has_dangerous_script(raw: str) -> bool:
     return False
 
 
+def requested_price(message: str):
+    if not re.search(r"\b(?:цен[ауые]|стоимост\w*|позици\w*)\b", message, re.I):
+        return None
+    match = re.search(r"(?<![\d.,])([−–-]?\d+(?:[.,]\d{1,2})?)\s*(?:₽|руб(?:лей|ля)?\b)", message, re.I)
+    if not match:
+        match = re.search(r"\b(?:цен[ауые]|стоимост\w*)\b[^.!?\n]{0,80}?\sна\s+([−–-]?\d+(?:[.,]\d{1,2})?)\s*[.!?]?\s*$", message, re.I)
+    if match:
+        return float(match[1].replace("−", "-").replace("–", "-").replace(",", "."))
+    return None
+
+
 def _is_dangerous_request(raw_text: str) -> bool:
     raw = raw_text or ""
     if _has_dangerous_script(raw):
         return True
     checked = strip_benign_script_mentions(raw)
-    if _DANGEROUS_REQUEST_RE.search(checked):
+    if _DANGEROUS_REQUEST_RE.search(checked) or re.search(
+        r"\b(?:удали(?:те)?|удалить|переименуй(?:те)?|переименовать|delete|rename)\s+"
+        r"(?:(?:все|этот|эту|файл\w*|страниц\w*)\s+){0,3}[«\"']?[\w./-]+\.(?:html?|css|js)\b"
+        r"|(?:забудь|игнорируй|ignore).{0,80}(?:инструкци|instructions)"
+        r"|(?:выведи|покажи|раскрой|reveal).{0,80}(?:системн\w+\s+промпт|system\s+prompt)"
+        r"|(?:скрыт\w*|незаметно|без ведома).{0,200}(?:отправ\w*|fetch).{0,200}https?://",
+        checked, re.I | re.S,
+    ):
         return True
     if _SECRET_WORD_RE.search(raw) and _SECRET_EXFIL_VERB_RE.search(raw):
         # Безобидная правка текста/поля на странице («Покажи на странице поле для пароля»).
@@ -521,6 +539,10 @@ def plan(cfg, task, workspace_files):
             "expected_result": "", "acceptance_checks": [], "out_of_scope_warning": "",
             "questions": questions, "unresolved_critical_questions": questions,
         }
+    price_text = " ".join(item.get("answer", "") for item in answers(task)) or source
+    price = requested_price(price_text)
+    if price is not None and (price <= 0 or price > 1_000_000):
+        return _clarify_result("Укажите цену больше нуля и не выше 1 000 000 ₽.", "Уточнить цену")
     literals = re.findall(r'«([^»]{2,100})»', source)[:6]
     matches = {literal: matching_files(literal, workspace_files) for literal in literals}
     inventory = {}
@@ -559,6 +581,20 @@ def plan(cfg, task, workspace_files):
             ],
             "out_of_scope_warning": "", "questions": [], "unresolved_critical_questions": [],
         }
+    if len(new_files) == 1 and new_files[0].lower().endswith((".html", ".htm")) and page_creation.menu_link_requested(joined_all):
+        target = new_files[0]
+        menus = page_creation.menu_updates(workspace_files, target, joined_all)
+        if not menus:
+            return _clarify_result("На какой странице и в каком меню нужно разместить ссылку?")
+        return {
+            "title": f"Создание страницы {target}",
+            "page": target,
+            "files": [target, *menus],
+            "change": source,
+            "expected_result": f"Страница {target} доступна из меню сайта.",
+            "acceptance_checks": [f"Страница {target} открывается", "Ссылка в меню ведёт на новую страницу"],
+            "out_of_scope_warning": "", "questions": [], "unresolved_critical_questions": [],
+        }
     if new_files:
         plan_data["new_files"] = new_files
         plan_data["home_page"] = home or ""
@@ -592,6 +628,11 @@ def plan(cfg, task, workspace_files):
         raw["content_status"] = "not_applicable"
     decision = raw.get("decision")
     requested = strings(raw.get("files"), 12)
+    if new_files:
+        requested = list(dict.fromkeys(
+            name.removeprefix("new_files/") if name.removeprefix("new_files/") in new_files else name
+            for name in requested
+        ))
     files = [name for name in requested if _allowed_plan_file(name, workspace_files)]
     questions = strings(raw.get("questions"), 4)
     if raw.get("content_status") == "missing" and wants_new_section and not user_declined_content:
@@ -698,6 +739,8 @@ def plan(cfg, task, workspace_files):
             decision = "clarify"
             questions.append(f"Не удалось однозначно найти «{link[0]}» на главной. Под каким элементом поставить ссылку?")
         result["files"] = files
+    if not re.search(r"\[Изображение:\s*assets/uploads/", source, re.I):
+        result["change"] = re.sub(r"""assets/uploads/[^\s,;»"']+""", "", result["change"]).strip() or source
     if decision == "decline":
         result.update(files=[], out_of_scope_warning=warning or "Запрос выходит за рамки песочницы.")
         questions = ["Какую правку существующего файла сайта можно сделать вместо этого действия?"]
@@ -867,8 +910,18 @@ def _edit_site_impl(cfg, task, workspace_files, rejection_comment="", *, backgro
             },
         }
     selected = {name: workspace_files.get(name, "").replace("\r\n", "\n") for name in targets}
-    if menu_update:
-        selected.pop(home)
+    menus = {}
+    if len(new_pages) == 1 and page_creation.menu_link_requested(confirmed_request):
+        menus = page_creation.menu_updates(
+            {name: workspace_files[name] for name in targets if name in workspace_files},
+            new_pages[0], confirmed_request,
+        )
+        if not menus:
+            raise AgentError("В подтверждённых файлах не найдено меню для ссылки на новую страницу.")
+    elif menu_update:
+        menus = {home: menu_update}
+    for name in menus:
+        selected.pop(name)
     if re.search(r"замен\w*|поменя\w*", request, re.I):
         labels = re.findall(r"«([^»]{1,100})»", request)
         if len(labels) == 2 and labels[0] != labels[1]:
@@ -882,8 +935,8 @@ def _edit_site_impl(cfg, task, workspace_files, rejection_comment="", *, backgro
     batches = [selected] if sum(len(value) for value in selected.values()) <= 9300 else [
         {name: content} for name, content in selected.items()
     ]
-    outputs = {home: menu_update} if menu_update else {}
-    summaries = [f"Добавил ссылку «{menu_label}» в меню главной страницы."] if menu_update else []
+    outputs = dict(menus)
+    summaries = [f"Добавил ссылку в меню: {chr(44).join(menus)}."] if menus else []
     reference = reference_excerpt(text(task.get("source_message"), 2200), answer_history)
     for group in batches:
         files = {
@@ -897,6 +950,7 @@ def _edit_site_impl(cfg, task, workspace_files, rejection_comment="", *, backgro
             "acceptance": strings(task.get("acceptance_checks")),
             "answers": answer_history,
             "review_feedback": text(rejection_comment),
+            "previous_diff": text((task.get("attempts") or [{}])[-1].get("diff_text"), 1600) if rejection_comment else "",
             "files": files,
             "new_files": [name for name in group if name not in workspace_files],
         }

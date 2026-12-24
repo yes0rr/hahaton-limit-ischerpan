@@ -2,7 +2,7 @@ import re
 from typing import Any, Dict, List
 
 from .sandbox import PRIMARY_SITE_SLUG, get_site_allowed_files, is_safe_new_site_file
-from .ollama_agent import _new_page_has_unsafe_script
+from .ollama_agent import _is_dangerous_request, _new_page_has_unsafe_script, requested_price
 
 
 def evaluate_handover_gate(task: Dict[str, Any]) -> Dict[str, Any]:
@@ -21,9 +21,9 @@ def evaluate_handover_gate(task: Dict[str, Any]) -> Dict[str, Any]:
         [str(task.get(k, "") or "") for k in ("source_message", "page", "change", "expected_result")]
         + [str(f) for f in (task.get("files") or [])]
     )
-    from .ollama_agent import strip_benign_script_mentions, _has_dangerous_script
+    from .ollama_agent import strip_benign_script_mentions
     gate_text = strip_benign_script_mentions(joined_task_text)
-    if _has_dangerous_script(joined_task_text) or re.search(r"(?:\.\.[/\\]|\.env\b|server\.py\b|backend[/\\]|db\.py\b|/etc/passwd|javascript\s*:)", gate_text, re.I):
+    if _is_dangerous_request(joined_task_text) or re.search(r"(?:\.\.[/\\]|\.env\b|server\.py\b|backend[/\\]|db\.py\b|/etc/passwd|javascript\s*:)", gate_text, re.I):
         reasons.append("Запрос содержит недопустимые пути (../, .env, server.py, backend/) или небезопасный код (XSS).")
 
     if task.get("status") == "declined":
@@ -64,6 +64,43 @@ def evaluate_handover_gate(task: Dict[str, Any]) -> Dict[str, Any]:
         "can_handover": len(reasons) == 0,
         "reasons": reasons,
     }
+
+
+def css_structure_is_valid(css: str) -> bool:
+    tokens = re.compile(r"""/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\.|[{}();\[\]]""")
+    depth = 0
+    inner = []
+    start = 0
+    for match in tokens.finditer(css):
+        token = match[0]
+        if token in ("(", "["):
+            inner.append(")" if token == "(" else "]")
+        elif token in (")", "]"):
+            if not inner or inner.pop() != token:
+                return False
+        elif inner:
+            continue
+        elif token == "{":
+            depth += 1
+        elif token == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+            if depth == 0:
+                start = match.end()
+        elif token == ";" and depth == 0:
+            statement = re.sub(r"/\*[\s\S]*?\*/", "", css[start:match.start()]).strip()
+            if statement and not statement.startswith("@"):
+                return False
+            start = match.end()
+    tail = re.sub(r"/\*[\s\S]*?\*/", "", css[start:]).strip()
+    return depth == 0 and not inner and not tail
+
+
+def _price_values(source: str):
+    prices = re.findall(r"<[^>]+\bclass\s*=\s*['\"][^'\"]*\bprice\b[^'\"]*['\"][^>]*>\s*(\d+(?:[.,]\d+)?)", source, re.I)
+    order = re.findall(r"\bdata-price\s*=\s*['\"](\d+(?:[.,]\d+)?)['\"]", source, re.I)
+    return [[float(value.replace(",", ".")) for value in group] for group in (prices, order)]
 
 
 def run_auto_checks(
@@ -206,6 +243,46 @@ def run_auto_checks(
                 ),
             }
         )
+
+    checked_css = [f for f in changed_files if f.lower().endswith(".css")]
+    if checked_css:
+        broken = [f for f in checked_css if not css_structure_is_valid(proposed_files.get(f, ""))]
+        results.append({
+            "id": "css_structure", "title": "Структура CSS", "status": "fail" if broken else "pass",
+            "detail": f"Незакрытые блоки или свойства вне правил: {', '.join(broken)}." if broken else "Блоки CSS закрыты.",
+        })
+
+    original_request = str(task.get("source_message") or "")
+    confirmed_price = requested_price(str(task.get("change") or ""))
+    price = confirmed_price if confirmed_price is not None else requested_price(original_request)
+    add_position = re.search(r"\bдобав\w*\b.{0,45}\b(?:позици|блюд|напиток|товар)\w*", original_request, re.I)
+    for name in changed_files:
+        if not name.lower().endswith((".html", ".htm")):
+            continue
+        old, new = base_files.get(name, ""), proposed_files.get(name, "")
+        old_prices, old_order = _price_values(old)
+        new_prices, new_order = _price_values(new)
+        if price is not None and old_prices:
+            valid = price > 0 and new_prices.count(price) > old_prices.count(price)
+            if old_order and old_prices == old_order:
+                valid = valid and new_prices == new_order
+            results.append({
+                "id": f"price_integrity:{name}", "title": "Цена в карточках и заказе",
+                "status": "pass" if valid else "fail",
+                "detail": f"Проверьте запрошенную цену и её значение в data-price в {name}." if not valid else f"Цена проверена в {name}.",
+            })
+        if add_position:
+            cards = r"<article\b[^>]*>[\s\S]*?<h[1-6]\b[^>]*>\s*([^<]+)"
+            old_titles = re.findall(cards, old, re.I)
+            new_titles = re.findall(cards, new, re.I)
+            if old_titles and new_titles != old_titles:
+                from collections import Counter
+                valid = len(new_titles) > len(old_titles) and not (Counter(old_titles) - Counter(new_titles))
+                if not valid:
+                    results.append({
+                        "id": f"preserve_cards:{name}", "title": "Сохранность существующих позиций",
+                        "status": "fail", "detail": f"Добавление позиции должно сохранить существующие карточки в {name}.",
+                    })
 
     xss_files = []
     for f in changed_files:

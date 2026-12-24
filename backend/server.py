@@ -528,10 +528,19 @@ def _file_digest(content):
     return None if content is None else hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
+def is_demo_user(user):
+    email = str((user or {}).get("email") or "")
+    return email == "demo@notamedia.invalid" or bool(re.fullmatch(r"demo-[a-f0-9]{16}@notamedia\.invalid", email))
+
+
+def is_demo_study_site(site):
+    return bool(site and re.fullmatch(r"open-city-[a-f0-9]{16}", site["slug"]))
+
+
 def visible_sites(user_id=None):
     archived = list_archived_site_ids()
     user = get_user_by_id(user_id) if user_id else None
-    is_demo = bool(user and user.get("email") == "demo@notamedia.invalid")
+    is_demo = is_demo_user(user)
     conn = get_conn()
     try:
         owners = {int(row[0]): int(row[1]) for row in conn.execute("SELECT site_id, user_id FROM site_owners").fetchall()}
@@ -543,7 +552,7 @@ def visible_sites(user_id=None):
         owner = owners.get(site["id"])
         if (site["id"] in archived or (repo and repo.get("owner_user_id") != user_id)
                 or (owner is not None and owner != user_id)
-                or (is_demo and site["slug"] != PRIMARY_SITE_SLUG and owner is None and not repo)):
+                or (is_demo and owner is None and not repo)):
             continue
         if repo:
             site["repository"] = {key: repo[key] for key in ("url", "branch", "site_path")}
@@ -566,7 +575,7 @@ def require_site_access(user, site_id, allow_archived=False):
             conn.close()
         if owner and int(owner[0]) != user["id"]:
             raise _HttpError("Сайт не найден.", 404)
-        if user.get("email") == "demo@notamedia.invalid" and site["slug"] != PRIMARY_SITE_SLUG and not owner and not repo:
+        if is_demo_user(user) and not owner and not repo:
             raise _HttpError("Сайт не найден.", 404)
     return site
 
@@ -637,10 +646,10 @@ def build_client_report(tasks: list, site_name: str) -> dict:
             done_parts.append(summary)
         if not done_parts:
             done_parts.append("Правка выполнена и применена к сайту.")
-        what_done = " ".join(done_parts)
+        what_done = " ".join(part if part.endswith((".", "!", "?")) else part + "." for part in done_parts)
 
         page = (detail.get("page") or "").strip()
-        checks = [str(c).strip() for c in (detail.get("acceptance_checks") or []) if str(c).strip()]
+        checks = list(dict.fromkeys(str(c).strip().rstrip(".") + "." for c in (detail.get("acceptance_checks") or []) if str(c).strip()))
         expected = (detail.get("expected_result") or "").strip()
         verify_pages = [page] if page else []
         for f in changed_files:
@@ -982,6 +991,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 user = self._require_site_auth()
                 if not user:
                     return
+                if path.startswith("/site/live") and is_demo_user(user):
+                    return self.send_error(404, "Site not found")
                 if path == "/site/live" or path == "/site/live/":
                     return self._send_file(SITE_WORKSPACE_DIR / "index.html")
                 if path.startswith("/site/live/"):
@@ -1047,7 +1058,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 cfg = load_env_config()
                 sites = visible_sites(user["id"])
                 req_site_id = _parse_site_id(query["site_id"][0], default=None) if "site_id" in query else None
-                default_site = next((s for s in sites if s["slug"] == PRIMARY_SITE_SLUG), None) if user.get("email") == "demo@notamedia.invalid" else None
+                default_site = next((s for s in sites if is_demo_study_site(s)), None) if is_demo_user(user) else None
                 active_site = next((s for s in sites if s["id"] == req_site_id), None) or default_site or (sites[0] if sites else None)
                 sid = active_site["id"] if active_site else 1
                 slug = active_site["slug"] if active_site else PRIMARY_SITE_SLUG
@@ -1189,8 +1200,8 @@ class AppHandler(BaseHTTPRequestHandler):
                     # Учебный эталон «Центр „Открытый город“»: демо-аккаунт общий для всех
                     # посетителей, поэтому гостям нельзя менять его название и домен.
                     if (
-                        user.get("email") == "demo@notamedia.invalid"
-                        and is_primary_site_record(site_obj)
+                        is_demo_user(user)
+                        and (is_primary_site_record(site_obj) or is_demo_study_site(site_obj))
                         and ("name" in body or "domain" in body)
                     ):
                         req_name = str(body.get("name", "") or "").strip() if "name" in body else None
@@ -1221,7 +1232,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         if slug == PRIMARY_SITE_SLUG:
                             return self._send_json({"error": "Учебный сайт кейса нельзя переподключить к репозиторию."}, 400)
                         token = str(body.get("repository_token", "") or "")
-                        if user.get("email") == "demo@notamedia.invalid" and token:
+                        if is_demo_user(user) and token:
                             return self._send_json({"error": "Для закрытого репозитория войдите в личный аккаунт: демо общее для посетителей."}, 403)
                         if any(task["status"] == "in_progress" for task in list_tasks(site_id=site_id_int)):
                             return self._send_json({"error": "Дождитесь окончания работы агента над этим сайтом и повторите."}, 409)
@@ -1352,7 +1363,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 target_site = next((site for site in visible_sites(uid) if site["id"] == site_id), None)
                 if not target_site:
                     return self._send_json({"error": "Сайт не найден."}, 404)
-                if target_site.get("is_primary") or target_site["slug"] == PRIMARY_SITE_SLUG:
+                if is_primary_site_record(target_site) or (is_demo_user(user) and is_demo_study_site(target_site)):
                     return self._send_json({"error": PRIMARY_SITE_PROTECTED_MESSAGE}, 403)
                 conn = get_conn()
                 try:
@@ -1632,22 +1643,28 @@ class AppHandler(BaseHTTPRequestHandler):
                         {"error": "Демо-вход отключён на этом сервере. Войдите по почте и паролю или зарегистрируйтесь."},
                         403,
                     )
-                email = "demo@notamedia.invalid"
-                user = get_user_by_email(email)
-                if not user:
+                from shutil import copytree
+                from .sandbox import get_site_original_dir
+
+                session_user = self._get_current_user()
+                user = session_user if is_demo_user(session_user) and session_user["email"] != "demo@notamedia.invalid" else None
+                if user is None:
+                    client_ip = "demo:" + self._get_client_ip()
+                    if not check_register_rate_limit(client_ip):
+                        return self._send_json({"error": "Слишком много попыток входа в демо. Попробуйте позже."}, 429)
+                    record_register_attempt(client_ip)
+                    guest_id = secrets.token_hex(8)
+                    email = f"demo-{guest_id}@notamedia.invalid"
                     user = create_user(email, "Демо-аккаунт", hash_password(secrets.token_urlsafe(32)))
-                    user = user or get_user_by_email(email)
-                if not user:
-                    return self._send_json({"error": "Не удалось открыть демо-аккаунт."}, 503)
-                # Гарантируем учебный сайт «Центр «Открытый город»» и флаг onboarded для демо-входа (идемпотентно)
-                if not any(site["slug"] == PRIMARY_SITE_SLUG for site in list_sites()):
-                    seed_preset_messages()
-                if not any(site["slug"] == PRIMARY_SITE_SLUG for site in visible_sites(user["id"])):
-                    return self._send_json({"error": "Учебный сайт недоступен. Обратитесь к администратору."}, 503)
-                cur_settings = dict(user.get("settings") or {})
-                if not cur_settings.get("onboarded"):
-                    cur_settings["onboarded"] = True
-                    update_user_profile(user["id"], settings=cur_settings)
+                    if not user:
+                        return self._send_json({"error": "Не удалось открыть демо-аккаунт."}, 503)
+                    demo_site = create_site(
+                        "Центр «Открытый город»", f"open-city-{guest_id}.local",
+                        "Учебный сайт", owner_user_id=user["id"],
+                    )
+                    copytree(get_site_original_dir(), get_site_original_dir(demo_site["slug"]))
+                    ensure_workspace_initialized(demo_site["slug"])
+                    update_user_profile(user["id"], settings={"onboarded": True})
                     user = get_user_by_email(email) or user
                 raw_token, token_hash = generate_session_token()
                 create_session(user["id"], token_hash, ttl_seconds=SESSION_TTL_SECONDS)
@@ -1674,6 +1691,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 ok_email, email_or_err = validate_email(body.get("email", ""))
                 if not ok_email:
                     return self._send_json({"error": email_or_err}, 400)
+                if is_demo_user({"email": email_or_err}):
+                    return self._send_json({"error": "Укажите свой адрес электронной почты."}, 400)
                 ok_pass, pass_or_err = validate_password(body.get("password", ""))
                 if not ok_pass:
                     return self._send_json({"error": pass_or_err}, 400)
@@ -1782,7 +1801,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 repo_url = str(body.get("repository_url", "")).strip()
                 if repo_url:
                     token = str(body.get("repository_token", ""))
-                    if user.get("email") == "demo@notamedia.invalid" and token:
+                    if is_demo_user(user) and token:
                         return self._send_json({"error": "Для закрытого репозитория войдите в личный аккаунт: демо общее для посетителей."}, 403)
                     temp, repo = prepare_import(repo_url, body.get("branch", ""), body.get("site_path", ""), token)
                     site = None
@@ -1986,7 +2005,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 site_id = _parse_site_id(body.get("site_id", 1), default=1)
                 if not msg:
                     return self._send_json({"error": "Введите текст сообщения заказчика."}, 400)
-                if not get_site(site_id):
+                if not require_site_access(user, site_id):
                     return self._send_json({"error": "Указанный сайт не найден."}, 404)
                 tid = create_custom_task(msg, site_id=site_id, actor=actor, user_id=uid)
                 if body.get("from_constructor") or msg.startswith("Конструктор сайтов:"):
@@ -2320,6 +2339,13 @@ class AppHandler(BaseHTTPRequestHandler):
                                 },
                                 409,
                             )
+                        failed_checks = [
+                            item for item in att.get("auto_checks", [])
+                            if item.get("status") == "fail"
+                            and item.get("id", "").startswith(("css_structure", "price_integrity:", "preserve_cards:"))
+                        ]
+                        if failed_checks:
+                            return self._send_json({"error": failed_checks[0]["detail"]}, 422)
                         proposed = get_attempt_proposed_files(task_id, att_num)
                         if not proposed:
                             return self._send_json({"error": "Файлы попытки не найдены"}, 404)

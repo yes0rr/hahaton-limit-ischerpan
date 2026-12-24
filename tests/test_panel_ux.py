@@ -175,7 +175,7 @@ class PanelUxBackendTest(unittest.TestCase):
             ids = {site["id"] for site in state["sites"]}
             self.assertIn(demo_site["id"], ids)
             self.assertNotIn(private_site["id"], ids)
-            self.assertTrue(any(site["slug"] == "open-city" for site in state["sites"]))
+            self.assertTrue(any(server.is_demo_study_site(site) for site in state["sites"]))
             status, _, _ = self._req("GET", f"/api/tasks?site_id={private_site['id']}", cookie=cookie)
             self.assertEqual(status, 404)
             status, _, _ = self._req("POST", "/api/demo/reset", {"confirm": "СБРОСИТЬ"}, cookie=cookie)

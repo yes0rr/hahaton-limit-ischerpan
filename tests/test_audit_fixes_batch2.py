@@ -156,8 +156,7 @@ class AuditFixesBatch2Test(unittest.TestCase):
         self.assertIs(patched["user"]["settings"].get("notifyAgentReady"), False)
 
         # Повторный демо-вход не должен затирать настройки
-        c2 = ApiClient(self.base_url)
-        st2, d2 = c2.request("POST", "/api/demo-login", {})
+        st2, d2 = c.request("POST", "/api/demo-login", {})
         self.assertEqual(st2, 200)
         self.assertEqual(d2["user"]["settings"].get("theme"), "system")
         self.assertIs(d2["user"]["settings"].get("notifyAgentReady"), False)

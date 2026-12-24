@@ -52,7 +52,7 @@ class NewPageWorkflowTest(unittest.TestCase):
                     self.assertEqual(response.status, status, content)
                     return json.loads(content) if response.headers.get_content_type() == "application/json" else content
 
-            request("POST", "/api/demo-login", {})
+            request("POST", "/api/register", {"name": "Tester", "email": "new-page@example.com", "password": "StrongPassword123!"}, status=201)
             message = (
                 "Создай страницу info/hours.html с заголовком «Часы работы» и 100 маленьких кнопок: "
                 "10 в ширину и 10 в высоту, кнопки пустые и ничего не делают. "

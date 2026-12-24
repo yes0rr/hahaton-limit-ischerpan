@@ -171,7 +171,7 @@ class StatsAndClientReportTest(unittest.TestCase):
         self.assertIn("Записаться", first["what_done"])
         self.assertEqual(first["commit_short"], "abcdef1")
         self.assertTrue(any("index.html" in h for h in first["how_to_verify"]))
-        self.assertIn("Проверить надпись на кнопке", first["how_to_verify"])
+        self.assertIn("Проверить надпись на кнопке.", first["how_to_verify"])
         self.assertTrue(first["accepted_at"])
         self.assertIn("Что просили", rep["client_report_text"])
         self.assertIn("Как проверить", rep["client_report_text"])

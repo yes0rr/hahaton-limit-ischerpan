@@ -53,6 +53,29 @@ def home_menu_link(request):
     return None
 
 
+def menu_link_requested(request):
+    return bool(re.search(
+        r"\bссылк\w*[^.!?\n]{0,80}\b(?:в меню|в шапк\w*|в навигаци\w*)"
+        r"|\b(?:в меню|в шапк\w*|в навигаци\w*)[^.!?\n]{0,40}\bссылк\w*",
+        request, re.I,
+    ))
+
+
+def menu_updates(files, target, request):
+    heading = heading_match(request)
+    label = home_menu_link(request)
+    if not label and heading:
+        label = heading[1] or heading[2]
+    label = label or posixpath.splitext(posixpath.basename(target))[0]
+    return {
+        name: updated
+        for name, content in files.items()
+        if name != target and name.lower().endswith((".html", ".htm"))
+        and not links_to(content, name, target)
+        and (updated := insert_menu_link(content, name, target, label))
+    }
+
+
 class _PageLinks(HTMLParser):
     def __init__(self, source):
         super().__init__(convert_charrefs=True)

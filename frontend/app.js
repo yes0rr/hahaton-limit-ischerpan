@@ -280,7 +280,7 @@
         state.onboarded = dbSettings.onboarded;
       }
     }
-    if (user.email === "demo@notamedia.invalid") {
+    if (isDemoEmail(user.email)) {
       state.onboarded = true;
       try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch {}
     }
@@ -455,7 +455,7 @@
       try { localStorage.setItem("nm_theme_v1", state.settings.theme); } catch {}
       applyTheme(state.settings.theme);
       state.settingsDraft = null;
-      toast("Настройки сохранены в базе данных", "success");
+      toast("Настройки сохранены", "success");
       return true;
     } catch (e) {
       toast(e.message || "Не удалось сохранить настройки", "error");
@@ -538,6 +538,7 @@
   }
 
   function navigateTo(target, opts = {}) {
+    if (target !== state.route) document.querySelectorAll("#toastRoot .toast").forEach((el) => el.remove());
     if (AUTH_ROUTES.has(target)) {
       state.authTab = target;
       state.authError = "";
@@ -646,14 +647,16 @@
     } catch {}
   }
 
-  const DEMO_EMAIL = "demo@notamedia.invalid";
+  function isDemoEmail(email) {
+    return /^demo(?:-[a-f0-9]{16})?@notamedia\.invalid$/.test(email || "");
+  }
   let demoSessionRefreshPromise = null;
 
   function isDemoSession() {
     return Boolean(
       state.demoLoginEnabled &&
       state.profile &&
-      state.profile.email === DEMO_EMAIL
+      isDemoEmail(state.profile.email)
     );
   }
 
@@ -770,6 +773,7 @@
         signal: controller.signal,
       });
     } catch (error) {
+      if (outerSignal?.aborted) throw error;
       if (timedOut) {
         throw new Error("Сервер или агент слишком долго не отвечает (таймаут). Повторите попытку.", { cause: error });
       }
@@ -883,6 +887,7 @@
   }
 
   async function loadServerState(siteId = null, selectTaskId = null, restoreLast = false) {
+    window.NMVoice?.probeServerStatus();
     const qs = siteId ? ("?site_id=" + encodeURIComponent(siteId)) : "";
     const seq = ++serverStateSeq;
     const data = await api("/api/state" + qs);
@@ -990,6 +995,7 @@
         .then(function (data) {
           if (data && typeof data.available === "boolean") {
             serverAvailable = data.available;
+            document.documentElement.classList.toggle("voice-unavailable", !serverAvailable && !SR);
           }
           return serverAvailable;
         })
@@ -1714,6 +1720,7 @@
     }
 
     window.NMVoice = {
+      probeServerStatus,
       syncLockAfterRender: syncVoiceLockAfterRender,
       isLocked: function () { return Boolean(voiceLock); },
       renderButtonHtml,
@@ -1780,8 +1787,8 @@
     const isPrivacy = kind === "privacy";
     const pStyle = 'style="margin:0 0 10px;color:var(--text-secondary)"';
     const privacyHtml = `
-      <p ${pStyle}><b>Какие данные мы храним.</b> При регистрации Site4Site сохраняет имя, адрес электронной почты и пароль. Пароль хранится только в виде хеша scrypt со случайной солью, восстановить исходный пароль из него нельзя.</p>
-      <p ${pStyle}><b>Сессия и браузер.</b> Вход поддерживается через cookie HttpOnly. В браузере (localStorage) хранятся только тема оформления, аватар и настройки интерфейса; параметры ИИ-модели задаются на сервере.</p>
+      <p ${pStyle}><b>Какие данные мы храним.</b> При регистрации Site4Site сохраняет имя, адрес электронной почты и пароль. Пароль хранится в защищённом виде и недоступен для чтения.</p>
+      <p ${pStyle}><b>Сессия и браузер.</b> Браузер запоминает вход, тему оформления, аватар и настройки интерфейса.</p>
       <p ${pStyle}><b>Сайты и переписка.</b> Подключённые сайты, сообщения в чате и история правок хранятся в базе данных сервера и используются только для работы сервиса. Мы не продаём и не передаём эти данные третьим лицам.</p>
       <p style="margin:0;color:var(--text-secondary)">Это хакатон-прототип, поэтому данные могут быть удалены при сбросе стенда. Чтобы удалить свои данные раньше, удалите подключённые сайты или обратитесь к команде Site4Site.</p>
     `;
@@ -1905,6 +1912,10 @@
           const repository_token = privateCheck.checked ? tokenInput.value.trim() : "";
           errorBox.innerHTML = "";
 
+          if (repository_url && !/^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+/i.test(repository_url)) {
+            errorBox.textContent = "Укажите полную HTTPS-ссылку на репозиторий.";
+            return;
+          }
           if (!name && repository_url) {
             const m = repository_url.match(/^https:\/\/[^/]+\/[^/]+\/([A-Za-z0-9_.-]+?)(?:\.git)?(?:\/.*)?$/i);
             if (m && m[1]) {
@@ -2059,6 +2070,7 @@
       title: "Обновить сайт из репозитория",
       bodyHtml: `
         <div id="syncRepoError"></div>
+        <p>Если в конструкторе есть черновик, проверьте его после обновления. Положение изменённых блоков может поменяться.</p>
         <p>Сайт: <b>${esc(site.name)}</b></p>
         <p>Репозиторий: <b>${esc(repo.url)}</b><br>Ветка: <b>${esc(repo.branch)}</b></p>
         <p>Новые коммиты будут загружены, если локальная копия не содержит неопубликованных правок. При расхождении работа остановится.</p>
@@ -2122,7 +2134,7 @@
     const modelName = state.defaultModel || "qwen3:4b";
     return openModal({
       title: "Модель ИИ",
-      bodyHtml: `<div class="alert-box info">Активная модель: <b>${esc(modelName)}</b> через локальную Ollama (<code>http://127.0.0.1:11434</code>). Ключ API не нужен.</div>`,
+      bodyHtml: `<div class="alert-box info">Активная модель: <b>${esc(modelName)}</b> через Ollama.</div>`,
     });
   }
 
@@ -2151,7 +2163,6 @@
       lines.push(`   Что просили: ${it.what_requested || "—"}`);
       let done = it.what_done || "Правка выполнена и применена к сайту.";
       if (Array.isArray(it.changed_files) && it.changed_files.length) done += ` (файлы: ${it.changed_files.join(", ")})`;
-      if (it.commit_short) done += ` [коммит ${it.commit_short}]`;
       lines.push(`   Что сделано: ${done}`);
       lines.push("   Как проверить:");
       (Array.isArray(it.how_to_verify) && it.how_to_verify.length ? it.how_to_verify : ["Проверьте визуально, что изменение отображается на сайте."]).forEach((h) => lines.push(`     • ${h}`));
@@ -2172,7 +2183,6 @@
           <summary class="client-report-head">
             <span class="client-report-title">${i + 1}. ${esc(it.title || "Обновление сайта")}</span>
             <span class="client-report-badges">
-              ${it.code ? `<span class="client-report-code">${esc(it.code)}</span>` : ""}
               ${it.accepted_at_label ? `<span class="client-report-date">Принято ${esc(it.accepted_at_label)}</span>` : ""}
             </span>
           </summary>
@@ -2184,7 +2194,7 @@
           <div class="client-report-section">
             <div class="client-report-label">Что сделано</div>
             <div class="client-report-text">${esc(it.what_done || "Правка выполнена и применена к сайту.")}</div>
-            ${files.length || it.commit_short ? `<div class="client-report-meta">${files.length ? `Файлы: ${esc(files.join(", "))}` : ""}${files.length && it.commit_short ? " · " : ""}${it.commit_short ? `Коммит <code>${esc(it.commit_short)}</code>` : ""}</div>` : ""}
+
           </div>
           <div class="client-report-section">
             <div class="client-report-label">Как проверить</div>
@@ -3347,14 +3357,24 @@
     const encodedFile = encodeSitePath(previewPageFor("after", task));
     const beforeFile = encodeSitePath(previewPageFor("before", task));
     const sitePrefix = "/site/s/" + encodeURIComponent(site.slug) + "/";
-    const liveUrl = sitePrefix + "live/" + encodedFile + "?v=" + state.previewNonce;
+    const previewQuery = (filename) => {
+      const file = decodeURIComponent(filename);
+      const navigation = state.previewNavigation;
+      const params = new URLSearchParams(navigation?.siteId === site.id && navigation.file === file ? navigation.search : "");
+      if (file === "lesson.html" && /^(?:open-city|open-city-[a-f0-9]{16})$/.test(site.slug) && !params.has("id")) {
+        params.set("id", "1");
+      }
+      params.set("v", state.previewNonce);
+      return "?" + params;
+    };
+    const liveUrl = sitePrefix + "live/" + encodedFile + previewQuery(encodedFile);
     const stagingUrl = lastAtt && lastAtt.staging_url_prefix
-      ? lastAtt.staging_url_prefix + "/" + encodedFile + "?v=" + state.previewNonce
+      ? lastAtt.staging_url_prefix + "/" + encodedFile + previewQuery(encodedFile)
       : liveUrl;
     const hasBeforeVersion = previewTaskHasBeforeVersion(task);
     const beforeUrl = hasBeforeVersion && task.status === "accepted"
-      ? sitePrefix + "before/" + encodeURIComponent(task.id) + "/" + beforeFile + "?v=" + state.previewNonce
-      : sitePrefix + "live/" + beforeFile + "?v=" + state.previewNonce;
+      ? sitePrefix + "before/" + encodeURIComponent(task.id) + "/" + beforeFile + previewQuery(beforeFile)
+      : sitePrefix + "live/" + beforeFile + previewQuery(beforeFile);
     let afterUrl = stagingUrl;
     if (task && task.status === "accepted") afterUrl = liveUrl;
     else if (task && task.status === "rolled_back") afterUrl = stagingUrl;
@@ -3590,7 +3610,7 @@
         document.execCommand("copy");
         ta.remove();
       }
-      toast("Селектор скопирован: " + selector, "success");
+      toast("Селектор скопирован", "success");
     } catch (_) {
       toast("Не удалось скопировать селектор", "error");
     }
@@ -3687,9 +3707,11 @@
     const root = document.getElementById("pickerMenuRoot");
     if (!root) return;
     pickerMenuState = { element: el };
-    const menuW = 240;
+    const bounds = document.getElementById("previewIframe")?.getBoundingClientRect();
+    const right = Math.min(window.innerWidth, bounds?.right || window.innerWidth);
+    const menuW = Math.min(240, right - Math.max(0, bounds?.left || 0) - 16);
     const menuH = 152;
-    const left = Math.max(8, Math.min(screenX, window.innerWidth - menuW - 8));
+    const left = Math.max(8, Math.min(screenX, right - menuW - 8));
     const top = Math.max(8, Math.min(screenY, window.innerHeight - menuH - 8));
 
     root.innerHTML = `
@@ -3747,6 +3769,9 @@
       if (!/\.html?$/i.test(targetFile) || !previewFilesFor(state.previewTab, getActiveTask()).includes(targetFile)) return;
       closePickerMenu();
       state.previewFile = targetFile;
+      const params = new URLSearchParams(rawHref.split("?")[1]?.split("#")[0] || "");
+      params.delete("v");
+      state.previewNavigation = { siteId: state.activeSiteId, file: targetFile, search: params.toString() };
       const fSel = document.getElementById("previewFileSel");
       if (fSel) {
         const hasOpt = Array.from(fSel.options).some((o) => o.value === targetFile);
@@ -4792,7 +4817,7 @@
         <button type="button" class="mob-nav-item ${state.route === "sites" ? "active" : ""}" data-nav="sites">
           ${ICONS.layers}<span>Мои сайты</span>
         </button>
-        <button type="button" class="mob-nav-item ${state.route === "settings" || state.route === "profile" ? "active" : ""}" data-nav="settings">
+        <button type="button" class="mob-nav-item ${state.route === "settings" ? "active" : ""}" data-nav="settings">
           ${ICONS.settings}<span>Настройки</span>
         </button>
       </nav>
@@ -5164,7 +5189,7 @@
         <div class="msg-content">
           <div class="msg-meta">
             <span class="msg-author">${esc(p.name)}</span>
-            <span class="msg-time">${esc(task.source_message_id || "")} · ${esc(shortTime(task.created_at))}</span>
+            <span class="msg-time">${esc(shortTime(task.created_at))}</span>
           </div>
           <div class="bubble user">${formatUserMessageHtml(task.source_message)}</div>
         </div>
@@ -5465,18 +5490,22 @@
               <span style="color:var(--blue)">${ICONS.globe}</span>
               <div style="min-width:0">
                 <div class="col-head-title" title="${esc(site.name)}">${esc(site.name)}</div>
-                <div class="col-head-sub" title="${esc(site.domain || "local")}">${esc(site.domain || "local")}</div>
               </div>
             </div>
             <div class="col-head-actions">
+              ${task ? `<button type="button" class="btn btn-outline btn-xs" id="btnOpenTaskCard">${ICONS.file || ICONS.list}<span>Карточка</span></button>` : ""}
+              <details class="workspace-action-menu">
+                <summary class="btn btn-outline btn-xs" aria-label="Действия сайта">⋯</summary>
+                <div class="workspace-action-items">
               ${site.repository ? '<button type="button" class="btn btn-outline btn-xs" id="btnSyncRepository">Обновить из Git</button>' : ""}
               ${site.repository ? '<button type="button" class="btn btn-outline btn-xs" id="btnPublishRepository">Выгрузить в Git</button>' : ""}
-              ${task ? `<button type="button" class="btn btn-outline btn-xs" id="btnOpenTaskCard">${ICONS.file || ICONS.list}<span>Карточка</span></button>` : ""}
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenAudit">${ICONS.list}<span>Журнал</span></button>
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenTree">${ICONS.branch}<span>Версии</span></button>
               <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobQuickReport" title="Панель статистики">${ICONS.chart}<span>Статистика</span></button>
               <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobQuickClientReport" title="Отчёт для заказчика">${ICONS.file || ICONS.list}<span>Отчёт</span></button>
               <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobQuickApi">${ICONS.code}<span>API</span></button>
+                </div>
+              </details>
             </div>
           </div>
 
@@ -5499,7 +5528,7 @@
               </div>
             ` : ""}
             <div class="composer-tools">
-              ${state.defaultAgentMode === "api" ? '<button type="button" class="btn btn-outline btn-xs" id="btnSiteSuggestions">Идеи Qwen</button>' : ""}
+              ${state.defaultAgentMode === "api" ? '<button type="button" class="btn btn-outline btn-xs" id="btnSiteSuggestions">Идеи ИИ</button>' : ""}
               ${hasPresets ? `<button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры<span class="desk-only"> T1-T8</span> ${state.examplesOpen ? "▴" : "▾"}</button>` : ""}
               <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobPickElem">${ICONS.crosshair}<span>Элемент</span></button>
               <span class="composer-mode-badge" style="font-size:11.5px;color:var(--text-muted)" id="modeBadgeText">Режим: ${esc(getModeBadgeText())}</span>
@@ -5551,12 +5580,16 @@
           </div>
 
           ${state.previewTab === "before" && lastAtt ? `<div class="preview-before-banner" id="previewBeforeBanner">${task && task.status === "accepted" ? "Версия ДО правки (до принятия правки)" : "Версия ДО правки (текущий сайт)"}</div>` : ""}
+          ${state.builderActive ? `<div class="builder-mobile-views">
+            <button type="button" class="btn btn-outline btn-sm" data-builder-view="preview">Превью</button>
+            <button type="button" class="btn btn-outline btn-sm" data-builder-view="editor">Редактор</button>
+          </div>` : ""}
           <div class="preview-builder-row ${state.builderActive ? "is-open" : ""}">
             <div class="preview-stage ${state.pickerActive || state.builderActive ? "picker-on" : ""}" data-scroll-key="preview-stage">
               <iframe
                 id="previewIframe"
                 class="preview-iframe"
-                style="width:${state.builderActive ? "100%" : (state.previewWidth === "375" ? "min(375px, 100%)" : "100%")}"
+                style="width:${state.previewWidth === "375" ? "min(375px, 100%)" : "100%"}"
                 data-preview-url="${esc(iframeSrc)}"
                 title="Предпросмотр сайта"
               ></iframe>
@@ -5571,7 +5604,6 @@
             </div>
             <aside id="builderPanelRoot" class="builder-panel ${state.builderActive ? "" : "hidden"}"></aside>
           </div>
-          ${!state.builderActive ? '<div class="preview-corner-handle" id="previewCornerHandle" title="Потяните за уголок, чтобы расширить предпросмотр" aria-label="Изменить ширину предпросмотра"></div>' : ""}
 
           <div class="preview-foot">
             ${ICONS.info}
@@ -5588,7 +5620,7 @@
     const rowsHtml = state.sites.map((s) => {
       const filesCount = (s.allowed_files && s.allowed_files.length) || 6;
       const changesText = s.accepted_count > 0 ? "Изменения сегодня" : "Изменений нет";
-      const isPrimarySite = Boolean(s.is_primary) || s.slug === "open-city";
+      const isPrimarySite = Boolean(s.is_primary) || /^open-city(?:-[a-f0-9]{16})?$/.test(s.slug);
       return `
         <div class="site-row ${s.id === state.activeSiteId ? "active" : ""}" data-open-site="${s.id}">
           <div class="site-row-ico">${ICONS.building}</div>
@@ -5796,7 +5828,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
                 <div class="settings-card-ico">${ICONS.bot}</div>
                 <div>
                   <h3>ИИ-агент и предпросмотр</h3>
-                  <p>Настройте параметры предпросмотра правок (ключ API задаётся отдельно в окне API).</p>
+                  <p>Настройте параметры предпросмотра правок.</p>
                 </div>
               </div>
               <div class="agent-setting-row">
@@ -7808,12 +7840,28 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
       };
     })();
 
+    document.querySelectorAll(".workspace-action-items button").forEach((button) => {
+      button.addEventListener("click", () => { button.closest("details").open = false; });
+    });
+    const builderViews = document.querySelectorAll("[data-builder-view]");
+    const builderRow = document.querySelector(".preview-builder-row.is-open");
+    builderViews.forEach((button) => {
+      button.onclick = () => {
+        builderRow?.classList.toggle("show-mobile-preview", button.dataset.builderView === "preview");
+        builderViews.forEach((other) => other.setAttribute("aria-pressed", String(other === button)));
+      };
+      button.setAttribute("aria-pressed", String(button.dataset.builderView === "editor"));
+    });
     const btnTogglePicker = document.getElementById("btnTogglePicker");
     if (btnTogglePicker) {
       btnTogglePicker.onclick = () => {
         closePickerMenu();
         state.pickerActive = !state.pickerActive;
-        if (state.pickerActive) state.builderActive = false;
+        if (state.builderActive) {
+          state.pickerActive = false;
+          window.NMBuilder?.selectMode();
+          return;
+        }
         render();
       };
     }

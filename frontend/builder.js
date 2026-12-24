@@ -194,6 +194,7 @@
       "  var styleEl = document.createElement('style');",
       "  styleEl.setAttribute('data-nm-builder-ui', 'style');",
       "  styleEl.textContent = 'html.nm-builder-on, html.nm-builder-on * { cursor: pointer !important; user-select: none !important; -webkit-user-select: none !important; } html.nm-builder-select-mode, html.nm-builder-select-mode body, html.nm-builder-dragging, html.nm-builder-dragging body, html.nm-builder-dragging * { touch-action: none !important; user-select: none !important; -webkit-user-select: none !important; } html.nm-builder-dragging, html.nm-builder-dragging * { cursor: grabbing !important; } [data-nm-builder-ui=\"drag-handle\"] { touch-action: none !important; user-select: none !important; -webkit-user-select: none !important; }';",
+      "  styleEl.textContent += ' [data-nm-block] { overflow-wrap: anywhere; } [data-nm-block] img { max-width: 100%; height: auto; }';",
       "  (document.head || document.documentElement).appendChild(styleEl);",
       "  document.documentElement.classList.add('nm-builder-on');",
       "  function clearBrowserSelection() {",
@@ -321,7 +322,7 @@
       "  function placeLabel(el) {",
       "    if (!el || !document.contains(el)) { label.style.display = 'none'; return; }",
       "    var r = el.getBoundingClientRect();",
-      "    label.textContent = el.tagName.toLowerCase() + (el.className && typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\\s+/)[0] : '');",
+      "    label.textContent = (el.getAttribute('aria-label') || el.textContent.trim().replace(/\\s+/g, ' ').slice(0, 40) || 'Блок страницы');",
       "    label.style.left = Math.max(4, r.left) + 'px';",
       "    label.style.top = Math.max(4, r.top - 22) + 'px';",
       "    label.style.display = 'block';",
@@ -991,8 +992,10 @@
       "        var srcN = document.querySelector(d.sourceSelector);",
       "        var tgtN = document.querySelector(d.targetSelector);",
       "        if (srcN && tgtN && tgtN.parentNode && srcN !== tgtN && !srcN.contains(tgtN)) {",
+      "          pushUndo();",
       "          tgtN.parentNode.insertBefore(srcN, d.position === 'before' ? tgtN : tgtN.nextSibling);",
       "          refreshBoxes();",
+      "          post('nm-builder:mutated', { element: null, blocks: collectSummary(), undoCount: undoStack.length });",
       "        }",
       "      } catch (e) {}",
       "      return;",
@@ -1042,7 +1045,7 @@
       "            Object.keys(op.style).forEach(function(k) { t.style[k] = op.style[k]; });",
       "          }",
       "          if (op.attr && typeof op.attr === 'object') {",
-      "            Object.keys(op.attr).forEach(function(k) { t.setAttribute(k, op.attr[k]); });",
+      "            if (typeof op.attr.alt === 'string') t.setAttribute('alt', op.attr.alt);",
       "          }",
       "          lastNode = t;",
       "        } else if (op.op === 'remove' && t && !isUiNode(t)) {",
@@ -1165,7 +1168,15 @@
     return html;
   }
 
-  function postToIframe(msg) {
+  const replayableActions = new Set([
+    "nm-builder:set-text", "nm-builder:set-style", "nm-builder:set-attr", "nm-builder:add-block",
+    "nm-builder:move", "nm-builder:duplicate", "nm-builder:delete",
+  ]);
+
+  function postToIframe(msg, remember = false) {
+    if (remember && bState.changes.length) {
+      bState.changes[bState.changes.length - 1].action = msg;
+    }
     const iframe = document.getElementById("previewIframe");
     if (!iframe || !iframe.contentWindow) return;
     iframe.contentWindow.postMessage(Object.assign({ token: TOKEN }, msg), "*");
@@ -1177,8 +1188,8 @@
       selector: selector || "body",
       kind: kind,
       summary: summary,
-      before: String(before || "").slice(0, 120),
-      after: String(after || "").slice(0, 120),
+      before: String(before || "").slice(0, 2000),
+      after: String(after || "").slice(0, 2000),
     });
   }
 
@@ -1378,16 +1389,16 @@
     if (!s) return;
     if (s.action === "set_text") {
       recordChange(s.selector, "text", "Подсказка: " + s.title, "", s.value);
-      postToIframe({ type: "nm-builder:set-text", selector: s.selector, text: s.value });
+      postToIframe({ type: "nm-builder:set-text", selector: s.selector, text: s.value }, true);
     } else if (s.action === "set_style") {
       recordChange(s.selector, "style", "Подсказка: " + s.title, "", JSON.stringify(s.value));
-      postToIframe({ type: "nm-builder:set-style", selector: s.selector, style: s.value });
+      postToIframe({ type: "nm-builder:set-style", selector: s.selector, style: s.value }, true);
     } else if (s.action === "set_attr") {
       recordChange(s.selector, "attr", "Подсказка: " + s.title, "", s.value.attr + '="' + s.value.val + '"');
-      postToIframe({ type: "nm-builder:set-attr", selector: s.selector, attr: s.value.attr, val: s.value.val });
+      postToIframe({ type: "nm-builder:set-attr", selector: s.selector, attr: s.value.attr, val: s.value.val }, true);
     } else if (s.action === "add_block") {
       recordChange("body", "add", "Добавлен блок (" + s.value.type + ") по подсказке", "", s.title);
-      postToIframe({ type: "nm-builder:add-block", block: s.value });
+      postToIframe({ type: "nm-builder:add-block", block: s.value }, true);
     }
     if (s.id) bState.dismissedHintIds.add(s.id);
     bState.hints = bState.hints.filter(function (x) { return x.id !== s.id; });
@@ -1440,6 +1451,9 @@
       if (res.intent === "edit" && Array.isArray(res.operations) && res.operations.length) {
         postToIframe({ type: "nm-builder:apply-ops", operations: res.operations });
         res.operations.forEach(function (op) {
+          if (op.target_selector === "__SELECTED__" && bState.selected) {
+            op = Object.assign({}, op, { target_selector: bState.selected.selector });
+          }
           recordChange(
             op.target_selector || "body",
             op.op,
@@ -1447,6 +1461,7 @@
             "",
             op.text || (op.block && (op.block.text || op.block.title)) || (op.style ? JSON.stringify(op.style) : "")
           );
+          bState.changes[bState.changes.length - 1].aiOperation = op;
         });
         bState.chatMessages.push({
           role: "bot",
@@ -1538,8 +1553,10 @@
 
   async function loadSavedDraft() {
     try {
-      const url = "/api/constructor/draft?site_id=" + encodeURIComponent(bState.siteId) + "&page=" + encodeURIComponent(bState.pageFile);
+      const { siteId, pageFile } = bState;
+      const url = "/api/constructor/draft?site_id=" + encodeURIComponent(siteId) + "&page=" + encodeURIComponent(pageFile);
       const res = await hostApi.api(url);
+      if (!bState.active || bState.siteId !== siteId || bState.pageFile !== pageFile) return;
       const d = res && res.draft;
       if (d && Array.isArray(d.chat_history) && d.chat_history.length && !bState.chatMessages.length) {
         bState.chatMessages = d.chat_history.slice(-40);
@@ -1556,39 +1573,70 @@
     }
   }
 
+  const addTemplates = {
+    heading: { type: "heading", text: "Новый заголовок раздела", color: "#0f172a", bg_color: "#ffffff" },
+    text: { type: "text", text: "Короткий абзац с описанием. Кликните, чтобы отредактировать.", color: "#334155", bg_color: "#ffffff" },
+    button: { type: "button", text: "Оставить заявку", color: "#ffffff", bg_color: "#0b67f5" },
+    image: { type: "image", caption: "Фотография или схема", alt: "Иллюстрация раздела", color: "#334155", bg_color: "#f8fafc" },
+    form: { type: "form", title: "Запись на занятие", fields: ["Ваше имя", "Телефон или Telegram"], button_text: "Записаться", color: "#0f172a", bg_color: "#f8fafc" },
+    footer: { type: "footer", text: "Контакты: +7 (3822) 55-12-34 · info@example.ru · 2026", color: "#475569", bg_color: "#f1f5f9" },
+  };
+
   function restoreSavedDraft() {
     const d = bState.savedDraft;
     if (!d) return;
-    if (d.generated_page && Array.isArray(d.generated_page.blocks) && d.generated_page.blocks.length) {
-      bState.generatedPage = d.generated_page;
-      postToIframe({ type: "nm-builder:replace-page", page: d.generated_page });
-    }
-    if (Array.isArray(d.changes)) {
-      bState.changes = d.changes.slice();
-      d.changes.forEach(function (c) {
-        if (c && c.kind === "reorder" && c.selector && c.after) {
-          const parts = String(c.after).split("|");
-          if (parts.length === 2) {
-            postToIframe({ type: "nm-builder:reorder", sourceSelector: c.selector, position: parts[0], targetSelector: parts[1] });
-          }
-        }
-      });
+    bState.generatedPage = d.generated_page || null;
+    bState.changes = Array.isArray(d.changes) ? d.changes.slice() : [];
+    bState.replayOnReady = true;
+    const iframe = document.getElementById("previewIframe");
+    if (iframe) {
+      iframe.removeAttribute("data-builder-url");
+      loadIframeForBuilder(bState.sourceUrl || iframe.getAttribute("data-preview-url"));
     }
     if (Array.isArray(d.chat_history) && d.chat_history.length) {
       bState.chatMessages = d.chat_history.slice(-40);
     }
     bState.draftNoticeDismissed = true;
-    hostApi.toast("Черновик восстановлен из базы данных", "success");
+
     renderPanel();
   }
 
+  function replayDraft() {
+    bState.replayOnReady = false;
+    let skipped = 0;
+    for (const change of bState.changes) {
+      const selector = change.selector;
+      if (change.action && replayableActions.has(change.action.type)) {
+        postToIframe(change.action);
+      } else if (change.aiOperation) {
+        postToIframe({ type: "nm-builder:apply-ops", operations: [change.aiOperation] });
+      } else if (change.kind === "text") {
+        postToIframe({ type: "nm-builder:set-text", selector, text: change.after });
+      } else if (change.kind === "add" && change.summary.startsWith("Добавлен блок: ")) {
+        const block = addTemplates[change.summary.slice("Добавлен блок: ".length)];
+        if (block) postToIframe({ type: "nm-builder:add-block", block });
+        else skipped += 1;
+      } else if (change.kind === "reorder" && change.after.includes("|")) {
+        const [position, targetSelector] = change.after.split("|");
+        postToIframe({ type: "nm-builder:reorder", sourceSelector: selector, position, targetSelector });
+      } else {
+        skipped += 1;
+      }
+    }
+    hostApi.toast(skipped ? "В старом черновике не сохранились данные для части правок." : "Черновик восстановлен", skipped ? "info" : "success");
+  }
+
   async function clearSavedDraft() {
+    if (!window.confirm("Удалить сохранённый черновик?")) return;
     try {
       await hostApi.api("/api/constructor/draft", {
         method: "PUT",
         body: JSON.stringify({ site_id: bState.siteId, page_file: bState.pageFile, clear: true }),
       });
-    } catch (_) {}
+    } catch (_) {
+      hostApi.toast("Не удалось удалить черновик", "error");
+      return;
+    }
     bState.savedDraft = null;
     bState.draftNoticeDismissed = true;
     hostApi.toast("Черновик удалён", "info");
@@ -1872,7 +1920,7 @@
         '<div class="builder-section">' +
           '<div class="builder-status-bar">' +
             '<span class="builder-status-dot ' + dotCls + '"></span>' +
-            '<span class="builder-status-text">' + esc(st.label || "ИИ не подключён") + '</span>' +
+            '<span class="builder-status-text">' + esc(st.connected ? "ИИ подключён" : "ИИ не подключён") + '</span>' +
             '<button type="button" class="builder-link-btn" id="btnBdCheckAi">Проверить</button>' +
           '</div>' +
           '<div class="builder-examples-row">' +
@@ -1974,11 +2022,11 @@
           : '') +
         '<div class="builder-mode-bar">' +
           '<button type="button" class="btn btn-xs ' + (bState.interactionMode === "drag" ? "btn-primary" : "btn-outline") + '" data-bd-mode="drag" title="На ПК тяните мышкой, на телефоне зажмите блок на 0,3 с или потяните за ручку">Перетаскивать</button>' +
-          '<button type="button" class="btn btn-xs ' + (bState.interactionMode === "select" ? "btn-primary" : "btn-outline") + '" data-bd-mode="select" title="Выделите область рамкой или нажимайте по блокам">Выбрать элемент</button>' +
+          '<button type="button" class="btn btn-xs ' + (bState.interactionMode === "select" ? "btn-primary" : "btn-outline") + '" data-bd-mode="select" title="Выделите область рамкой или нажимайте по блокам">Выделить область</button>' +
         '</div>' +
         (bState.selectedList.length > 0
           ? '<div class="builder-selection-bar" id="builderSelectionBar">' +
-              '<span class="builder-selection-text">Выделено: <b>' + bState.selectedList.length + '</b> (' + esc(bState.selectedList.slice(0, 3).map(function (x) { return x.tag; }).join(", ")) + (bState.selectedList.length > 3 ? "…" : "") + ')</span>' +
+              '<span class="builder-selection-text">Выбрано блоков: <b>' + bState.selectedList.length + '</b></span>' +
               '<div class="builder-selection-actions">' +
                 (bState.tab !== "chat" ? '<button type="button" class="btn btn-primary btn-xs" id="btnSendSelToChat">В чат с ИИ</button>' : '') +
                 '<button type="button" class="btn btn-outline btn-xs" id="btnClearSel">Снять</button>' +
@@ -2036,7 +2084,7 @@
     if (btnRefresh) btnRefresh.onclick = function () {
       bState.dismissedHintIds.clear();
       postToIframe({ type: "nm-builder:get-summary" });
-      fetchProactiveHints();
+      scheduleProactiveHints();
     };
 
     root.querySelectorAll("[data-bd-mode]").forEach(function (btn) {
@@ -2107,10 +2155,18 @@
     const txt = root.querySelector("#bdTextInput");
     const btnApplyText = root.querySelector("#btnBdApplyText");
     if (btnApplyText && txt && bState.selected) {
-      btnApplyText.onclick = function () {
+      let textTimer;
+      const applyText = function () {
+        clearTimeout(textTimer);
+        if (!txt.isConnected || !bState.selected || txt.value === bState.selected.text) return;
         const newVal = txt.value;
         recordChange(bState.selected.selector, "text", "Изменён текст", bState.selected.text, newVal);
-        postToIframe({ type: "nm-builder:set-text", selector: bState.selected.selector, text: newVal });
+        postToIframe({ type: "nm-builder:set-text", selector: bState.selected.selector, text: newVal }, true);
+      };
+      btnApplyText.onclick = applyText;
+      txt.oninput = function () {
+        clearTimeout(textTimer);
+        textTimer = setTimeout(applyText, 230);
       };
     }
 
@@ -2118,7 +2174,7 @@
     if (colInp && bState.selected) {
       colInp.onchange = function () {
         recordChange(bState.selected.selector, "style", "Цвет текста -> " + colInp.value, bState.selected.color, colInp.value);
-        postToIframe({ type: "nm-builder:set-style", selector: bState.selected.selector, style: { color: colInp.value } });
+        postToIframe({ type: "nm-builder:set-style", selector: bState.selected.selector, style: { color: colInp.value } }, true);
       };
     }
 
@@ -2126,7 +2182,7 @@
     if (bgInp && bState.selected) {
       bgInp.onchange = function () {
         recordChange(bState.selected.selector, "style", "Цвет фона -> " + bgInp.value, bState.selected.bgColor, bgInp.value);
-        postToIframe({ type: "nm-builder:set-style", selector: bState.selected.selector, style: { backgroundColor: bgInp.value } });
+        postToIframe({ type: "nm-builder:set-style", selector: bState.selected.selector, style: { backgroundColor: bgInp.value } }, true);
       };
     }
 
@@ -2135,7 +2191,7 @@
         if (!bState.selected) return;
         const fs = btn.getAttribute("data-bd-size");
         recordChange(bState.selected.selector, "style", "Размер шрифта -> " + fs, bState.selected.fontSize, fs);
-        postToIframe({ type: "nm-builder:set-style", selector: bState.selected.selector, style: { fontSize: fs } });
+        postToIframe({ type: "nm-builder:set-style", selector: bState.selected.selector, style: { fontSize: fs } }, true);
       };
     });
 
@@ -2143,7 +2199,7 @@
     if (btnUp && bState.selected) {
       btnUp.onclick = function () {
         recordChange(bState.selected.selector, "move", "Блок перемещён выше", "", "");
-        postToIframe({ type: "nm-builder:move", selector: bState.selected.selector, dir: "up" });
+        postToIframe({ type: "nm-builder:move", selector: bState.selected.selector, dir: "up" }, true);
       };
     }
 
@@ -2151,7 +2207,7 @@
     if (btnDown && bState.selected) {
       btnDown.onclick = function () {
         recordChange(bState.selected.selector, "move", "Блок перемещён ниже", "", "");
-        postToIframe({ type: "nm-builder:move", selector: bState.selected.selector, dir: "down" });
+        postToIframe({ type: "nm-builder:move", selector: bState.selected.selector, dir: "down" }, true);
       };
     }
 
@@ -2159,7 +2215,7 @@
     if (btnDup && bState.selected) {
       btnDup.onclick = function () {
         recordChange(bState.selected.selector, "duplicate", "Блок продублирован", "", "");
-        postToIframe({ type: "nm-builder:duplicate", selector: bState.selected.selector });
+        postToIframe({ type: "nm-builder:duplicate", selector: bState.selected.selector }, true);
       };
     }
 
@@ -2167,7 +2223,7 @@
     if (btnDel && bState.selected) {
       btnDel.onclick = function () {
         recordChange(bState.selected.selector, "delete", "Блок удалён", bState.selected.text, "");
-        postToIframe({ type: "nm-builder:delete", selector: bState.selected.selector });
+        postToIframe({ type: "nm-builder:delete", selector: bState.selected.selector }, true);
       };
     }
 
@@ -2175,14 +2231,7 @@
       btn.onclick = function () { fetchBlockHints(btn.getAttribute("data-bd-block-hint")); };
     });
 
-    const addTemplates = {
-      heading: { type: "heading", text: "Новый заголовок раздела", color: "#0f172a", bg_color: "#ffffff" },
-      text: { type: "text", text: "Короткий абзац с описанием. Кликните, чтобы отредактировать.", color: "#334155", bg_color: "#ffffff" },
-      button: { type: "button", text: "Оставить заявку", color: "#ffffff", bg_color: "#0b67f5" },
-      image: { type: "image", caption: "Фотография или схема", alt: "Иллюстрация раздела", color: "#334155", bg_color: "#f8fafc" },
-      form: { type: "form", title: "Запись на занятие", fields: ["Ваше имя", "Телефон или Telegram"], button_text: "Записаться", color: "#0f172a", bg_color: "#f8fafc" },
-      footer: { type: "footer", text: "Контакты: +7 (3822) 55-12-34 · info@example.ru · 2026", color: "#475569", bg_color: "#f1f5f9" },
-    };
+
 
     root.querySelectorAll("[data-bd-add]").forEach(function (btn) {
       btn.onclick = function () {
@@ -2190,7 +2239,7 @@
         const tpl = addTemplates[t];
         if (!tpl) return;
         recordChange("body", "add", "Добавлен блок: " + t, "", tpl.text || tpl.title || tpl.caption || t);
-        postToIframe({ type: "nm-builder:add-block", block: tpl });
+        postToIframe({ type: "nm-builder:add-block", block: tpl }, true);
       };
     });
 
@@ -2274,6 +2323,7 @@
       bState.blocksSummary = data.blocks || [];
       bState.undoCount = data.undoCount || 0;
       postToIframe({ type: "nm-builder:set-mode", mode: bState.interactionMode });
+      if (bState.replayOnReady) replayDraft();
       renderPanel();
       scheduleProactiveHints();
     } else if (data.type === "nm-builder:summary") {
@@ -2323,6 +2373,8 @@
     },
     sync: function (opts) {
       const wasActive = bState.active;
+      const lastSite = bState.siteId;
+      const lastPage = bState.pageFile;
       bState.active = !!(opts && opts.active);
       bState.siteId = (opts && opts.siteId) || 1;
       bState.pageFile = (opts && opts.pageFile) || "index.html";
@@ -2334,9 +2386,21 @@
         renderPanel();
         return;
       }
-      const pageChanged = !wasActive;
-      renderPanel();
+      const pageChanged = lastSite !== bState.siteId || lastPage !== bState.pageFile;
       if (pageChanged) {
+        ++fetchSeq;
+        ++hintsSeq;
+        abortIf(hintsAbort);
+        if (hintTimer) clearTimeout(hintTimer);
+        Object.assign(bState, {
+          selected: null, selectedList: [], blocksSummary: [], hints: [], blockHints: [],
+          changes: [], undoCount: 0, generatedPage: null, chatMessages: [], replayOnReady: false,
+          sourceUrl: "", originalHtml: "", hintsLoading: false, hintsAiLoading: false,
+        });
+        bState.dismissedHintIds.clear();
+      }
+      renderPanel();
+      if (!wasActive || pageChanged) {
         bState.savedDraft = null;
         bState.draftNoticeDismissed = false;
         fetchAiStatus(false);
@@ -2345,6 +2409,11 @@
       if (opts && opts.iframeUrl) {
         loadIframeForBuilder(opts.iframeUrl);
       }
+    },
+    selectMode: function () {
+      bState.interactionMode = "select";
+      postToIframe({ type: "nm-builder:set-mode", mode: "select" });
+      renderPanel();
     },
     isActive: function () {
       return bState.active;

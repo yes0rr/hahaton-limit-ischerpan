@@ -28,6 +28,7 @@ class DemoStudySiteProtectionTest(unittest.TestCase):
         cls.patches = [
             mock.patch.dict(os.environ, {"DATABASE_URL": "", "ENABLE_DEMO_LOGIN": "1"}, clear=False),
             mock.patch.object(db, "DB_PATH", cls.tmp / "app.db"),
+            mock.patch.object(server, "check_register_rate_limit", return_value=True),
             mock.patch.object(sandbox, "SITE_WORKSPACE_DIR", cls.tmp / "site_workspace"),
             mock.patch.object(sandbox, "SITE_STAGING_DIR", cls.tmp / "site_staging"),
             mock.patch.object(sandbox, "SITE_PROJECTS_DIR", cls.tmp / "site_projects"),
@@ -85,9 +86,21 @@ class DemoStudySiteProtectionTest(unittest.TestCase):
     def _primary(self):
         return next(s for s in db.list_sites() if s["slug"] == "open-city")
 
+    def _demo_site(self, cookie):
+        status, state, _ = self._req("GET", "/api/state", cookie=cookie)
+        self.assertEqual(status, 200)
+        return state["active_site"]
+
+    def test_demo_copies_are_isolated(self):
+        first, second = self._demo_cookie(), self._demo_cookie()
+        one, two = self._demo_site(first), self._demo_site(second)
+        self.assertNotEqual(one["id"], two["id"])
+        self.assertEqual(one["name"], self._primary()["name"])
+        self.assertEqual(self._req("GET", f"/api/tasks?site_id={one['id']}", cookie=second)[0], 404)
+
     def test_01_demo_cannot_rename_or_change_domain_of_study_site(self):
         cookie = self._demo_cookie()
-        primary = self._primary()
+        primary = self._demo_site(cookie)
         before = (primary["name"], primary.get("domain"))
         st, res, _ = self._req("PATCH", f"/api/sites/{primary['id']}", {"name": "игого"}, cookie=cookie)
         self.assertEqual(st, 403, res)
@@ -98,12 +111,12 @@ class DemoStudySiteProtectionTest(unittest.TestCase):
             "PATCH", f"/api/sites/{primary['id']}", {"name": "хахa", "domain": "xxx.local"}, cookie=cookie
         )
         self.assertEqual(st, 403, res)
-        after = self._primary()
+        after = self._demo_site(cookie)
         self.assertEqual((after["name"], after.get("domain")), before)
 
     def test_02_demo_same_values_do_not_fail(self):
         cookie = self._demo_cookie()
-        primary = self._primary()
+        primary = self._demo_site(cookie)
         st, res, _ = self._req(
             "PATCH",
             f"/api/sites/{primary['id']}",
@@ -143,7 +156,7 @@ class DemoStudySiteProtectionTest(unittest.TestCase):
 
     def test_05_demo_cannot_delete_study_site(self):
         cookie = self._demo_cookie()
-        primary = self._primary()
+        primary = self._demo_site(cookie)
         st, res, _ = self._req("DELETE", f"/api/sites/{primary['id']}", cookie=cookie)
         self.assertEqual(st, 403, res)
         self.assertIsNotNone(db.get_site(primary["id"]))
@@ -154,13 +167,13 @@ class DemoStudySiteProtectionTest(unittest.TestCase):
         self.assertEqual(st, 201, site)
         st, state, _ = self._req("GET", "/api/state", cookie=cookie)
         self.assertEqual(st, 200)
-        self.assertEqual(state["active_site"]["slug"], "open-city")
+        self.assertRegex(state["active_site"]["slug"], r"^open-city-[a-f0-9]{16}$")
         st, state, _ = self._req("GET", f"/api/state?site_id={site['id']}", cookie=cookie)
         self.assertEqual(state["active_site"]["id"], site["id"])
 
     def test_07_demo_can_still_create_tasks_on_study_site(self):
         cookie = self._demo_cookie()
-        primary = self._primary()
+        primary = self._demo_site(cookie)
         st, task, _ = self._req(
             "POST", "/api/tasks", {"site_id": primary["id"], "source_message": "Поменяйте телефон в подвале"}, cookie=cookie
         )
