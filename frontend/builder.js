@@ -1395,7 +1395,8 @@
   function applySuggestion(s) {
     if (!s) return;
     if (s.action === "set_text") {
-      recordChange(s.selector, "text", "Подсказка: " + s.title, "", s.value);
+      const block = bState.blocksSummary.find((item) => item.selector === s.selector);
+      recordChange(s.selector, "text", "Подсказка: " + s.title, block?.text || "", s.value);
       postToIframe({ type: "nm-builder:set-text", selector: s.selector, text: s.value }, true);
     } else if (s.action === "set_style") {
       recordChange(s.selector, "style", "Подсказка: " + s.title, "", JSON.stringify(s.value));

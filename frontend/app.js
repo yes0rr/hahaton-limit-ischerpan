@@ -4621,7 +4621,7 @@
               <button type="submit" class="btn btn-green btn-full" ${state.authSubmitting ? "disabled" : ""}>${state.authSubmitting ? "Подождите..." : (isReg ? "Создать аккаунт" : "Войти")}</button>
             </form>
 
-            ${state.demoLoginEnabled ? `<button type="button" class="btn btn-outline btn-full" id="btnGuestLogin" ${state.authSubmitting ? "disabled" : ""}>Войти в демо</button><p class="auth-lead demo-login-note">Откроется общая учебная копия сайта «Центр „Открытый город“».</p>` : ""}
+            ${state.demoLoginEnabled ? `<button type="button" class="btn btn-outline btn-full" id="btnGuestLogin" ${state.authSubmitting ? "disabled" : ""}>Войти в демо</button><p class="auth-lead demo-login-note">Откроется ваша учебная копия сайта «Центр „Открытый город“».</p>` : ""}
 
 
           </section>
@@ -8176,6 +8176,9 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
       state.demoLoginEnabled = Boolean(me && me.demo_login_enabled);
       if (me && me.user) {
         setProfileFromUser(me.user);
+        if (me.user.email === "demo@notamedia.invalid" && state.demoLoginEnabled) {
+          await ensureDemoSession();
+        }
         state.authChecked = true;
         applyHashRoute();
         await loadServerState(null, null, true);
