@@ -2437,7 +2437,7 @@
       <div class="audit-search-bar" id="auditSearchBar">
         <div class="audit-search-field">
           <input type="search" id="auditSearchInput" class="audit-search-input" autocomplete="off" spellcheck="false"
-                 placeholder="Поиск по номеру (#12, C5) или названию…" aria-label="Поиск по журналу">
+                 placeholder="Поиск по номеру (4, #4, C5) или названию…" aria-label="Поиск по журналу">
           <button type="button" class="audit-search-clear" id="auditSearchClear" aria-label="Очистить поиск" title="Очистить" hidden>×</button>
         </div>
         <button type="button" class="btn btn-outline btn-xs audit-sort-btn" id="auditSortBtn"
@@ -2489,8 +2489,8 @@
       const q = normalizeAuditQuery(raw);
       const tokens = q ? q.split(" ").filter(Boolean) : [];
       // «#12» и «12» ищем как номер записи; «C5» — как код задачи.
-      const hashNumMatch = q.match(/^#(\d+)$/);
-      const numMatch = q.match(/^(\d+)$/);
+      // «4», «#4», «№4» — только запись со сквозным номером 4.
+      const hashNumMatch = q.match(/^[#№]?(\d+)$/);
       let shown = 0;
       items.forEach((el) => {
         const hay = normalizeAuditQuery(el.getAttribute("data-audit-search") || "");
@@ -2500,9 +2500,6 @@
             // «#1» — только запись с номером 1 (не #10, #11 и не совпадения в тексте).
             const seq = String(el.getAttribute("data-audit-seq") || "");
             ok = seq === String(Number(hashNumMatch[1]));
-          } else if (numMatch) {
-            const seq = String(el.getAttribute("data-audit-seq") || "");
-            ok = seq === numMatch[1] || seq.startsWith(numMatch[1]) || hay.includes(numMatch[1]);
           } else {
             ok = tokens.every((t) => hay.includes(t.replace(/^#/, "")) || hay.includes(t));
           }
