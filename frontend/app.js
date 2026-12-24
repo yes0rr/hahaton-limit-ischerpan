@@ -806,6 +806,26 @@
     return data;
   }
 
+  // Ошибка действия: сначала сама проблема, затем при каком действии она случилась,
+  // а в конце совет, если он был в исходном тексте («Повторите попытку.» и т.п.).
+  function formatBusyError(action, message) {
+    let text = String(message || "").trim() || "Не удалось выполнить действие. Повторите попытку.";
+    if (!/[.!?…]$/.test(text)) text += ".";
+    let advice = "";
+    const m = text.match(/^(.*[.!?…])\s+((?:Повторите|Проверьте|Попробуйте|Попытайтесь|Подождите|Нажмите)[^.!?…]*[.!?…]?)$/s);
+    if (m) {
+      text = m[1].trim();
+      advice = m[2].trim();
+    }
+    const parts = [text];
+    if (action) {
+      const act = action.charAt(0).toLocaleLowerCase("ru-RU") + action.slice(1);
+      parts.push("Произошло это при выполнении: " + act + ".");
+    }
+    if (advice) parts.push(advice);
+    return parts.join(" ").replace(/\.\.(?!\.)/g, ".");
+  }
+
   async function withBusy(label, fn) {
     state.busy = true;
     state.busySiteId = state.activeSiteId;
@@ -815,8 +835,8 @@
     try {
       return await fn();
     } catch (err) {
-      const action = (label || "Запрос").replace(/\.{3}$/, "");
-      const msg = `${action}. ${err.message || "Не удалось выполнить действие. Повторите попытку."}`;
+      const action = (label || "").replace(/\.{3}$/, "").trim();
+      const msg = formatBusyError(action, err && err.message);
       if (state.busySiteId == null || state.activeSiteId == null || Number(state.busySiteId) === Number(state.activeSiteId)) {
         state.chatError = msg;
       }
