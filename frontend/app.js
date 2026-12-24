@@ -988,6 +988,10 @@
 
     function autosizeVoiceInput(el) {
       if (!el) return;
+      if (el.tagName === "TEXTAREA" && el.hasAttribute("data-q-input")) {
+        autosizeQuestionInput(el);
+        return;
+      }
       if (el.tagName === "TEXTAREA") {
         if (el.id === "composerInput" && typeof window.NMAutosizeComposer === "function") {
           window.NMAutosizeComposer(el);
@@ -2315,6 +2319,15 @@
   }
 
   // Diff в классическом виде git: удалённые строки красные, добавленные — зелёные.
+  function autosizeQuestionInput(el) {
+    if (!el) return;
+    el.style.height = "auto";
+    const maxH = 220;
+    const next = Math.min(Math.max(el.scrollHeight, 32), maxH);
+    el.style.height = next + "px";
+    el.style.overflowY = el.scrollHeight > maxH ? "auto" : "hidden";
+  }
+
   function renderDiffHtml(diff) {
     const text = String(diff || "");
     if (!text.trim()) return '<pre class="diff-pre">Нет текстового diff</pre>';
@@ -3387,7 +3400,7 @@
     const activeTask = getActiveTask();
 
     // 1. Если открыта карточка задачи с вопросами агента — вставляем ссылку туда, а не в нижний чат
-    const qInputs = Array.from(document.querySelectorAll(".gate-card input[data-q-input]"));
+    const qInputs = Array.from(document.querySelectorAll(".gate-card [data-q-input]"));
     if (activeTask && qInputs.length > 0) {
       let targetInp = null;
       if (state.lastFocusedQuestion && state.lastFocusedQuestion.taskId === activeTask.id) {
@@ -3402,6 +3415,7 @@
         const nextVal = cur ? (cur + " " + refLine) : refLine;
         targetInp.value = nextVal;
         state.questionDrafts[activeTask.id + ":" + qIdx] = nextVal;
+        if (targetInp.tagName === "TEXTAREA") autosizeQuestionInput(targetInp);
         state.pickedElement = Object.assign({}, el, { autoPrefix });
         state.mobilePreviewOpen = false;
         state.pickerActive = false;
@@ -4865,7 +4879,7 @@
           <div style="flex:1">
             <div style="font-weight:600;margin-bottom:6px">${idx + 1}. ${esc(q)}</div>
             <div style="display:flex;gap:6px;align-items:center">
-              <input class="input" style="height:32px;font-size:12.5px;flex:1" data-q-input="${idx}" value="${esc(draftVal)}" placeholder="Ответ заказчика..." ${state.busy ? "disabled" : ""} />
+              <textarea class="input q-answer-input" rows="1" data-q-input="${idx}" placeholder="Ответ заказчика..." ${state.busy ? "disabled" : ""}>${esc(draftVal)}</textarea>
               ${window.NMVoice ? window.NMVoice.renderButtonHtml('data-q-mic="' + idx + '"', "Голосовой ввод ответа", "sm") : ""}
             </div>
           </div>
@@ -6833,7 +6847,9 @@
       qInputs.forEach((inp) => {
         const idx = Number(inp.getAttribute("data-q-input"));
         inp.onfocus = () => { state.lastFocusedQuestion = { taskId: task.id, idx }; };
+        if (inp.tagName === "TEXTAREA") autosizeQuestionInput(inp);
         inp.oninput = (e) => {
+          if (inp.tagName === "TEXTAREA") autosizeQuestionInput(inp);
           state.questionDrafts[task.id + ":" + idx] = e.target.value;
           state.answerDrafts[task.id] ||= {};
           state.answerDrafts[task.id][idx] = e.target.value;

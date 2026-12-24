@@ -5236,3 +5236,22 @@ summary,
 .client-report-details > summary .client-report-title { flex: 1 1 auto; min-width: 0; }
 .client-report-details .client-report-body { padding: 10px 14px 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
 .client-report-toolbar { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+
+/* ===== Ответы на уточняющие вопросы: поле растёт по высоте, текст переносится ===== */
+textarea.q-answer-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  min-height: 32px;
+  max-height: 220px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  resize: none;
+  overflow-y: hidden;
+  box-sizing: border-box;
+}
+.question-item div[style*="align-items:center"] { align-items: flex-start !important; }
