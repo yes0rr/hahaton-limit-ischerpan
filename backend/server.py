@@ -606,7 +606,13 @@ class AppHandler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _actor_label(user: dict) -> str:
-        return f"{user['name']} ({user['email']})"
+        name = str(user.get("name") or "").strip()
+        if name:
+            return name
+        email = str(user.get("email") or "").strip()
+        if "@" in email:
+            return email.split("@", 1)[0]
+        return email or "Пользователь"
 
     def _send_file(self, path: Path):
         if not path.exists() or not path.is_file():
