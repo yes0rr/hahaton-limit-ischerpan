@@ -4,8 +4,9 @@ import re
 import secrets
 import threading
 from pathlib import Path
+from typing import Optional
 
-from .git_ops import _run_git, ensure_workspace_initialized
+from .git_ops import _run_git, build_git_author_args, ensure_workspace_initialized
 from .sandbox import PRIMARY_SITE_SLUG, get_site_workspace_dir
 
 UPLOAD_SUBDIR = "assets/uploads"
@@ -96,7 +97,7 @@ def _uploads_dir(site_slug: str) -> Path:
     return target
 
 
-def _commit_upload(ws: Path, rel_path: str, original_name: str) -> str:
+def _commit_upload(ws: Path, rel_path: str, original_name: str, author_name: Optional[str] = None) -> str:
     probe = _run_git(["rev-parse", "--show-toplevel"], ws)
     if probe.returncode != 0:
         return ""
@@ -104,9 +105,11 @@ def _commit_upload(ws: Path, rel_path: str, original_name: str) -> str:
     if add.returncode != 0:
         raise UploadError("Не удалось добавить изображение в историю версий сайта.", 500)
     safe_name = re.sub(r"[\r\n]+", " ", str(original_name or ""))[:80]
+    author_args = build_git_author_args(author_name) if author_name else [
+        "-c", "user.name=Notamedia AI Guard", "-c", "user.email=agent@open-city.local",
+    ]
     res = _run_git(
-        ["-c", "user.name=Notamedia AI Guard", "-c", "user.email=agent@open-city.local",
-         "commit", "-m", f"Загружено изображение из чата: {safe_name}", "--", rel_path],
+        [*author_args, "commit", "-m", f"Загружено изображение из чата: {safe_name}", "--", rel_path],
         ws,
     )
     if res.returncode != 0 and "nothing to commit" not in (res.stdout + res.stderr).lower():
@@ -115,7 +118,7 @@ def _commit_upload(ws: Path, rel_path: str, original_name: str) -> str:
     return _run_git(["rev-parse", "--short", "HEAD"], ws).stdout.strip()
 
 
-def save_site_image(site_slug: str, original_name: str, data: bytes) -> dict:
+def save_site_image(site_slug: str, original_name: str, data: bytes, author_name: Optional[str] = None) -> dict:
     stem, ext = validate_image_upload(original_name, data)
     with _LOCK:
         ensure_workspace_initialized(site_slug)
@@ -132,7 +135,7 @@ def save_site_image(site_slug: str, original_name: str, data: bytes) -> dict:
         dest.write_bytes(data)
         rel_path = f"{UPLOAD_SUBDIR}/{filename}"
         try:
-            commit = _commit_upload(ws, rel_path, original_name)
+            commit = _commit_upload(ws, rel_path, original_name, author_name=author_name)
         except UploadError:
             dest.unlink(missing_ok=True)
             raise

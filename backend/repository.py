@@ -1045,7 +1045,7 @@ def sync(slug, token):
         lock.release()
 
 
-def publish(slug, token):
+def publish(slug, token, publish_current_branch=False):
     info = metadata(slug)
     if not info:
         raise RepositoryError("У сайта не подключён репозиторий.", 404)
@@ -1070,11 +1070,23 @@ def publish(slug, token):
             )
         current = git(["branch", "--show-current"], repo, url)
         if current != branch:
-            raise RepositoryError(
-                f"Сначала переключитесь на подключённую ветку «{branch}».",
-                409,
-                hint=f"Откройте «Версии», влейте форк или переключитесь на ветку «{branch}».",
-            )
+            if not publish_current_branch or not current:
+                raise RepositoryError(
+                    f"Сначала переключитесь на подключённую ветку «{branch}».",
+                    409,
+                    hint=f"Откройте «Версии», влейте форк или переключитесь на ветку «{branch}», либо отметьте отправку текущей ветки-форка.",
+                )
+            target_branch = validate_branch(current)
+            head = git(["rev-parse", "HEAD"], repo, url)
+            remote = git(["ls-remote", "--heads", url, f"refs/heads/{target_branch}"], repo, url, token)
+            remote_head = remote.split()[0] if remote else ""
+            if remote_head == head:
+                return {"commit": head, "branch": target_branch, "already_published": True, "is_fork": True}
+            if git(["rev-parse", "HEAD"], repo, url) != head:
+                raise RepositoryError("Локальная версия изменилась во время отправки. Повторите операцию.", 409)
+            git(["push", "--", url, f"{head}:refs/heads/{target_branch}"], repo, url, token)
+            return {"commit": head, "branch": target_branch, "already_published": False, "is_fork": True}
+
         head = git(["rev-parse", "HEAD"], repo, url)
         base = info["base_commit"]
         remote = git(["ls-remote", "--heads", url, f"refs/heads/{branch}"], repo, url, token)
@@ -1083,7 +1095,7 @@ def publish(slug, token):
             if remote_head == head:
                 info["base_commit"] = head
                 write_metadata(metadata_path(slug), info)
-                return {"commit": head, "already_published": True}
+                return {"commit": head, "branch": branch, "already_published": True}
             raise RepositoryError(
                 "Ветка в репозитории изменилась после подключения или прошлой выгрузки. Сначала согласуйте изменения команды.",
                 409,
@@ -1101,6 +1113,6 @@ def publish(slug, token):
         git(["push", "--", url, f"{head}:refs/heads/{branch}"], repo, url, token)
         info["base_commit"] = head
         write_metadata(metadata_path(slug), info)
-        return {"commit": head, "already_published": head == base}
+        return {"commit": head, "branch": branch, "already_published": head == base}
     finally:
         lock.release()

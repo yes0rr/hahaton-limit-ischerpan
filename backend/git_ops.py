@@ -24,6 +24,13 @@ from .sandbox import (
 # Строгие правила для имён веток и хэшей коммитов (защита от инъекции флагов git)
 _BRANCH_RE = re.compile(r"^[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,99}$")
 _COMMIT_HASH_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
+_DEFAULT_GIT_AUTHOR_NAME = "Notamedia AI"
+_DEFAULT_GIT_AUTHOR_EMAIL = "agent@open-city.local"
+_RESTORE_PREFIX_RE = re.compile(
+    r"^(?:Восстановлена версия|Восстановление версии)\s+[0-9a-fA-F]{4,40}(?:\s*[:(]\s*(.*?)\s*\)?)?$",
+    re.IGNORECASE,
+)
+_BRACKET_TAG_RE = re.compile(r"^\[(?:Task|Откат правки)\s*#\d+\]\s*", re.IGNORECASE)
 
 # Таблица транслитерации кириллицы для читаемых имён веток
 _CYR_TO_LAT = {
@@ -53,6 +60,67 @@ def transliterate_cyrillic(text: str) -> str:
         else:
             out.append(ch)
     return "".join(out)
+
+
+def build_git_author_args(
+    author_name: Optional[str] = None,
+    author_email: Optional[str] = None,
+) -> List[str]:
+    """Возвращает флаги git -c user.name=... -c user.email=... для коммита от имени пользователя или бота."""
+    clean_name = re.sub(r"[\r\n\x00<>]+", " ", str(author_name or "")).strip()
+    clean_name = re.sub(r"\s+", " ", clean_name)[:80]
+    if not clean_name:
+        return [
+            "-c", f"user.name={_DEFAULT_GIT_AUTHOR_NAME}",
+            "-c", f"user.email={_DEFAULT_GIT_AUTHOR_EMAIL}",
+        ]
+    clean_email = re.sub(r"[\r\n\x00<>\s]+", "", str(author_email or "")).strip()
+    if "@" not in clean_email or len(clean_email) > 120:
+        slug = re.sub(r"[^a-z0-9._-]+", "-", transliterate_cyrillic(clean_name).lower()).strip(".-_")
+        clean_email = f"{(slug or 'user')[:48]}@users.site4sites.local"
+    return ["-c", f"user.name={clean_name}", "-c", f"user.email={clean_email}"]
+
+
+def _filter_branch_labels(refs: List[str]) -> List[str]:
+    """Оставляет только понятные метки веток, скрывая служебные метки git (grafted, HEAD, origin/HEAD, теги)."""
+    labels: List[str] = []
+    seen = set()
+    for raw in refs:
+        r = str(raw or "").strip()
+        if not r:
+            continue
+        low = r.lower()
+        if low == "grafted" or r == "HEAD" or r.endswith("/HEAD") or r.startswith("tag: "):
+            continue
+        if r.startswith("HEAD -> "):
+            r = r[len("HEAD -> "):].strip()
+        if not r or r.lower() == "grafted" or r == "HEAD" or r.endswith("/HEAD"):
+            continue
+        if r not in seen:
+            seen.add(r)
+            labels.append(r)
+    return labels
+
+
+def _format_restore_commit_message(target_short: str, target_subj: str) -> str:
+    """Формирует аккуратное сообщение коммита восстановления без вложенного дублирования."""
+    label = re.sub(r"\s+", " ", str(target_subj or "")).strip()
+    for _ in range(5):
+        m = _RESTORE_PREFIX_RE.match(label)
+        if not m:
+            break
+        inner = (m.group(1) or "").strip()
+        if inner.endswith(")") and inner.count("(") < inner.count(")"):
+            inner = inner[:-1].strip()
+        label = inner
+    stripped = _BRACKET_TAG_RE.sub("", label).strip()
+    if stripped:
+        label = stripped
+    label = label.rstrip(" .…")
+    if len(label) > 60:
+        cut = label[:60].rsplit(" ", 1)[0].strip() or label[:60].strip()
+        label = cut.rstrip(" .,;:-") + "…"
+    return f"Восстановление версии {target_short}: {label}" if label else f"Восстановление версии {target_short}"
 
 
 def validate_branch_name(branch_name: str) -> str:
@@ -306,6 +374,8 @@ def commit_accepted_change(
     title: str,
     proposed_files: Dict[str, str],
     site_slug: str = PRIMARY_SITE_SLUG,
+    author_name: Optional[str] = None,
+    author_email: Optional[str] = None,
 ) -> Tuple[str, Dict[str, str]]:
     ensure_workspace_initialized(site_slug)
     ws = get_site_workspace_dir(site_slug)
@@ -322,7 +392,7 @@ def commit_accepted_change(
 
     _run_git(["add", "--", *written], ws)
     msg = f"[Task #{task_id}] {title}".strip()
-    res = _run_git(["commit", "-m", msg], ws)
+    res = _run_git([*build_git_author_args(author_name, author_email), "commit", "-m", msg], ws)
     if res.returncode != 0 and "nothing to commit" not in (res.stdout + res.stderr).lower():
         raise GitOpError("Не удалось сохранить коммит в git.", status=500)
 
@@ -337,6 +407,8 @@ def rollback_task_change(
     commit_hash: str,
     before_snapshot: Dict[str, str],
     site_slug: str = PRIMARY_SITE_SLUG,
+    author_name: Optional[str] = None,
+    author_email: Optional[str] = None,
 ) -> str:
     ensure_workspace_initialized(site_slug)
     ws = get_site_workspace_dir(site_slug)
@@ -366,7 +438,7 @@ def rollback_task_change(
                     status=409,
                 )
             msg = f"[Откат правки #{task_id}] {title}".strip()
-            cm = _run_git(["commit", "-m", msg], ws)
+            cm = _run_git([*build_git_author_args(author_name, author_email), "commit", "-m", msg], ws)
             if cm.returncode != 0:
                 _run_git(["reset", "--merge", "HEAD"], ws)
                 raise GitOpError("Не удалось зафиксировать коммит отката в git.", status=500)
@@ -396,7 +468,7 @@ def rollback_task_change(
         written.append(fname)
     if written:
         _run_git(["add", "--", *written], ws)
-        _run_git(["commit", "-m", f"[Откат правки #{task_id}] {title}".strip()], ws)
+        _run_git([*build_git_author_args(author_name, author_email), "commit", "-m", f"[Откат правки #{task_id}] {title}".strip()], ws)
     rev = _run_git(["rev-parse", "--short", "HEAD"], ws)
     return rev.stdout.strip()
 
@@ -497,32 +569,29 @@ def get_version_tree(site_slug: str = PRIMARY_SITE_SLUG, limit: int = 30) -> dic
             "--all",
             "--date-order",
             f"-n{limit}",
-            "--pretty=format:%H|%h|%T|%P|%ad|%s|%D",
+            "--pretty=format:%H%x1f%h%x1f%T%x1f%P%x1f%ad%x1f%an%x1f%s%x1f%D",
             "--date=format:%Y-%m-%d %H:%M",
         ],
         ws,
     )
     commits = []
     for line in (log_res.stdout or "").splitlines():
-        parts = line.split("|", 6)
-        if len(parts) < 6:
+        parts = line.split("\x1f", 7)
+        if len(parts) < 7:
             continue
-        full_h, short_h, tree_h, parents_str, dt, msg = parts[:6]
-        refs_str = parts[6] if len(parts) > 6 else ""
+        full_h, short_h, tree_h, parents_str, dt, author, msg = parts[:7]
+        refs_str = parts[7] if len(parts) > 7 else ""
         parents = [p[:7] for p in parents_str.split() if p]
-        refs = [r.strip() for r in refs_str.split(",") if r.strip()]
-        branch_labels = []
-        for r in refs:
-            if r.startswith("HEAD -> "):
-                branch_labels.append(r[len("HEAD -> "):].strip())
-            elif r != "HEAD" and not r.startswith("tag: "):
-                branch_labels.append(r)
+        raw_refs = [r.strip() for r in refs_str.split(",") if r.strip()]
+        refs = [r for r in raw_refs if r.lower() != "grafted" and not r.endswith("/HEAD")]
+        branch_labels = _filter_branch_labels(raw_refs)
         commits.append(
             {
                 "full_hash": full_h,
                 "hash": short_h,
                 "parents": parents,
                 "date": dt,
+                "author": author,
                 "message": msg,
                 "refs": refs,
                 "branch_labels": branch_labels,
@@ -590,7 +659,12 @@ def switch_branch(site_slug: str, branch_name: str) -> dict:
     return get_version_tree(site_slug)
 
 
-def merge_fork_to_main(site_slug: str, fork_branch: str) -> dict:
+def merge_fork_to_main(
+    site_slug: str,
+    fork_branch: str,
+    author_name: Optional[str] = None,
+    author_email: Optional[str] = None,
+) -> dict:
     """Вливает форк в основную ветку сайта. При конфликте отменяет merge и возвращает 409 со списком файлов."""
     ensure_workspace_initialized(site_slug)
     ws = get_site_workspace_dir(site_slug)
@@ -606,7 +680,7 @@ def merge_fork_to_main(site_slug: str, fork_branch: str) -> dict:
     if sw.returncode != 0:
         raise GitOpError(f"Не удалось переключиться на ветку «{target_branch}».", status=409)
 
-    mg = _run_git(["merge", "--no-ff", clean_branch, "-m", f"Слияние форка {clean_branch} в {target_branch}"], ws)
+    mg = _run_git([*build_git_author_args(author_name, author_email), "merge", "--no-ff", clean_branch, "-m", f"Слияние форка {clean_branch} в {target_branch}"], ws)
     if mg.returncode != 0:
         diff_u = _run_git(["diff", "--name-only", "--diff-filter=U"], ws)
         conflicts = [line.strip() for line in (diff_u.stdout or "").splitlines() if line.strip()]
@@ -621,7 +695,12 @@ def merge_fork_to_main(site_slug: str, fork_branch: str) -> dict:
     return get_version_tree(site_slug)
 
 
-def restore_commit_version(site_slug: str, commit_hash: str) -> Tuple[dict, dict]:
+def restore_commit_version(
+    site_slug: str,
+    commit_hash: str,
+    author_name: Optional[str] = None,
+    author_email: Optional[str] = None,
+) -> Tuple[dict, dict]:
     """Безопасно восстанавливает файлы сайта к состоянию любого коммита в дереве (новым коммитом).
     Возвращает (version_tree, meta). Если содержимое уже совпадает с HEAD, новый пустой коммит не создаётся."""
     ensure_workspace_initialized(site_slug)
@@ -651,9 +730,8 @@ def restore_commit_version(site_slug: str, commit_hash: str) -> Tuple[dict, dict
         _run_git(["reset", "--hard", "HEAD"], ws)
         raise GitOpError(f"Не удалось восстановить версию {clean_hash}.", status=400)
 
-    short_label = (target_subj[:50] + "...") if len(target_subj) > 50 else target_subj
-    cm_msg = f"Восстановлена версия {target_short}" + (f" ({short_label})" if short_label else "")
-    res = _run_git(["commit", "-m", cm_msg], ws)
+    cm_msg = _format_restore_commit_message(target_short, target_subj)
+    res = _run_git([*build_git_author_args(author_name, author_email), "commit", "-m", cm_msg], ws)
     if res.returncode != 0 and "nothing to commit" not in (res.stdout + res.stderr).lower():
         _run_git(["reset", "--hard", "HEAD"], ws)
         raise GitOpError("Не удалось зафиксировать восстановленную версию.", status=500)

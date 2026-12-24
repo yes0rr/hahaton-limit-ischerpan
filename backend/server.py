@@ -1561,7 +1561,7 @@ class AppHandler(BaseHTTPRequestHandler):
             filename = unquote(self.headers.get("X-File-Name", "") or "")
             data = raw
         try:
-            result = save_site_image(site_obj["slug"], filename, data)
+            result = save_site_image(site_obj["slug"], filename, data, author_name=self._actor_label(user))
         except UploadError as exc:
             return self._send_json({"error": exc.message}, exc.status)
         add_site_audit(
@@ -1798,10 +1798,12 @@ class AppHandler(BaseHTTPRequestHandler):
                         return self._send_json({"error": "Репозиторий не найден."}, 404)
                     if any(task["status"] == "in_progress" for task in list_tasks(site_id=site_id_int)):
                         return self._send_json({"error": "Дождитесь завершения работы агента."}, 409)
-                    result = publish(slug, str(body.get("repository_token", "")))
+                    publish_current = bool(body.get("publish_current_branch", False))
+                    result = publish(slug, str(body.get("repository_token", "")), publish_current_branch=publish_current)
+                    published_branch = result.get("branch") or repo["branch"]
                     add_site_audit(site_id_int, "repository_published", actor,
-                                   f"Версия сайта отправлена в ветку «{repo['branch']}».",
-                                   {"commit": result["commit"], "branch": repo["branch"]}, user_id=uid)
+                                   f"Версия сайта отправлена в ветку «{published_branch}».",
+                                   {"commit": result["commit"], "branch": published_branch}, user_id=uid)
                     return self._send_json(result)
                 if s_action == "suggestions":
                     if default_agent_mode() != "api":
@@ -1863,7 +1865,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     return self._send_json({"ok": True, "version_tree": tree})
                 if s_action == "merge-fork":
                     fork_branch = str(body.get("branch", "")).strip()
-                    tree = merge_fork_to_main(slug, fork_branch)
+                    tree = merge_fork_to_main(slug, fork_branch, author_name=actor)
                     _invalidate_git_cache(slug)
                     add_site_audit(
                         site_id_int,
@@ -1878,7 +1880,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     commit_hash = str(body.get("commit_hash", "")).strip()
                     if not commit_hash:
                         return self._send_json({"error": "Укажите хэш версии для восстановления."}, 400)
-                    tree, meta = restore_commit_version(slug, commit_hash)
+                    tree, meta = restore_commit_version(slug, commit_hash, author_name=actor)
                     _invalidate_git_cache(slug)
                     if meta.get("already_current"):
                         return self._send_json(
@@ -2250,7 +2252,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         if not proposed:
                             return self._send_json({"error": "Файлы попытки не найдены"}, 404)
                         commit_hash, before_snap = commit_accepted_change(
-                            task_id, task["title"], proposed, site_slug=slug
+                            task_id, task["title"], proposed, site_slug=slug, author_name=actor
                         )
                         update_attempt_decision(task_id, att_num, "accepted", body.get("comment", ""))
                         mark_attempt_files_applied(task_id, att_num, before_snapshot=before_snap)
@@ -2328,7 +2330,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     commit_hash, before_snap = get_task_rollback_data(task_id)
                     # Безопасный git revert: если более новые правки не пересекаются, откат проходит чисто; при конфликте вернёт 409 без потери чужих правок
                     revert_hash = rollback_task_change(
-                        task_id, task["title"], commit_hash, before_snap, site_slug=slug
+                        task_id, task["title"], commit_hash, before_snap, site_slug=slug, author_name=actor
                     )
                     update_task_fields(task_id, {"status": "rolled_back"})
                     mark_task_attempt_files_rolled_back(task_id)

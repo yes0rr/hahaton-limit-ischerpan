@@ -1945,13 +1945,27 @@
   function openRepositoryPublish(site) {
     if (!site || !site.repository) return;
     const repo = site.repository;
+    const activeBranch = (state.versionTree && state.versionTree.current_branch) || repo.branch;
+    const isForkBranch = Boolean(activeBranch && activeBranch !== repo.branch);
+    const forkNoticeHtml = isForkBranch
+      ? `<div class="alert-box warn" style="margin-bottom:10px;font-size:12.5px">
+          Сейчас открыта ветка-форк <b>${esc(activeBranch)}</b> (основная подключённая ветка — <b>${esc(repo.branch)}</b>).
+          <label style="display:flex;align-items:flex-start;gap:8px;margin-top:8px;cursor:pointer;font-weight:500">
+            <input type="checkbox" id="publishForkBranch" checked style="margin-top:2px" />
+            <span>Отправить ветку <b>${esc(activeBranch)}</b> как отдельную ветку в репозиторий (без перезаписи <b>${esc(repo.branch)}</b>)</span>
+          </label>
+        </div>`
+      : "";
     openModal({
       title: "Отправить изменения в репозиторий",
       bodyHtml: `
         <div id="publishRepoError"></div>
         <p>Сайт: <b>${esc(site.name)}</b></p>
-        <p>Репозиторий: <b>${esc(repo.url)}</b><br>Ветка: <b>${esc(repo.branch)}</b></p>
-        <p>Будут отправлены принятые и сохранённые в этой ветке изменения. Если ветка в репозитории изменилась, отправка остановится.</p>
+        <p>Репозиторий: <b>${esc(repo.url)}</b><br>Подключённая ветка: <b>${esc(repo.branch)}</b><br>Текущая ветка: <b id="publishTargetBranch">${esc(activeBranch)}</b></p>
+        ${forkNoticeHtml}
+        <p id="publishBranchHint">${isForkBranch
+          ? `Будут отправлены коммиты из текущей ветки <b>${esc(activeBranch)}</b> в одноимённую ветку репозитория без принудительной перезаписи.`
+          : "Будут отправлены принятые и сохранённые в этой ветке изменения. Если ветка в репозитории изменилась, отправка остановится."}</p>
         <div class="field"><label for="publishToken">Токен с правом записи</label>
           <input type="password" id="publishToken" name="publish_pat_token" class="input" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" spellcheck="false" />
           <small>Токен используется только для этой операции и не сохраняется.</small>
@@ -1962,9 +1976,19 @@
         const errorBox = document.getElementById("publishRepoError");
         const submitBtn = document.getElementById("confirmPublish");
         const cancelBtn = document.getElementById("cancelPublish");
+        const forkCheckbox = document.getElementById("publishForkBranch");
+        const branchHint = document.getElementById("publishBranchHint");
+        if (forkCheckbox && branchHint) {
+          forkCheckbox.onchange = () => {
+            branchHint.innerHTML = forkCheckbox.checked
+              ? `Будут отправлены коммиты из текущей ветки <b>${esc(activeBranch)}</b> в одноимённую ветку репозитория без принудительной перезаписи.`
+              : `Чтобы отправить изменения в основную ветку <b>${esc(repo.branch)}</b>, переключитесь на неё или влейте форк в окне «Версии».`;
+          };
+        }
         cancelBtn.onclick = closeModal;
         submitBtn.onclick = async () => {
           const token = document.getElementById("publishToken").value;
+          const publishCurrentBranch = Boolean(forkCheckbox && forkCheckbox.checked);
           errorBox.innerHTML = "";
           if (!token) {
             errorBox.innerHTML = `<div class="alert-box danger">Укажите Personal Access Token с правом записи в репозиторий.</div>`;
@@ -1976,10 +2000,20 @@
           submitBtn.textContent = "Отправляю...";
           try {
             const result = await api(`/api/sites/${site.id}/publish`, {
-              method: "POST", body: JSON.stringify({ repository_token: token }),
+              method: "POST",
+              body: JSON.stringify({
+                repository_token: token,
+                publish_current_branch: publishCurrentBranch,
+              }),
             });
             closeModal();
-            toast(result.already_published ? "Эта версия уже находится в репозитории." : "Изменения отправлены в репозиторий.", "success");
+            const pushedBranch = result.branch || (publishCurrentBranch ? activeBranch : repo.branch);
+            toast(
+              result.already_published
+                ? `Эта версия уже находится в ветке «${pushedBranch}».`
+                : `Изменения отправлены в ветку «${pushedBranch}».`,
+              "success"
+            );
             await reloadSiteIfActive(site.id);
             render();
           } catch (err) {
@@ -2674,9 +2708,14 @@
     `).join("");
 
     const cmHtml = commits.map((c) => {
-      const bLabels = Array.isArray(c.branch_labels) ? c.branch_labels : [];
+      const bLabels = (Array.isArray(c.branch_labels) ? c.branch_labels : [])
+        .map((r) => String(r || "").trim())
+        .filter((r) => r && r.toLowerCase() !== "grafted" && r !== "HEAD" && !r.endsWith("/HEAD"));
       const branchMeta = bLabels.length
         ? ` <span style="color:var(--text-muted);font-size:11.5px">[${esc(bLabels.join(", "))}]</span>`
+        : "";
+      const authorMeta = c.author
+        ? ` <span style="color:var(--text-muted);font-size:11.5px">· ${esc(c.author)}</span>`
         : "";
       const otherBranchTag = c.on_current_branch === false
         ? ' <span style="color:var(--text-muted);font-size:11.5px">· другая ветка</span>'
@@ -2693,7 +2732,7 @@
       <div class="audit-item" style="display:flex;align-items:center;justify-content:space-between;gap:10px">
         <div style="min-width:0">
           <div style="font-weight:700;font-size:12.5px">
-            <code>${esc(c.hash)}</code> · ${esc(c.date || "")}${branchMeta}${otherBranchTag}
+            <code>${esc(c.hash)}</code> · ${esc(c.date || "")}${authorMeta}${branchMeta}${otherBranchTag}
           </div>
           <div style="font-size:12.5px;color:var(--text-secondary)">${esc(c.message || "")}</div>
         </div>
