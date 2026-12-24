@@ -365,8 +365,8 @@
     showRejectBox: false,
     rejectComment: "",
     showDiffMap: {},
-    taskListSort: "asc", // asc | desc — порядок списка правок по номеру
-    taskListFilter: "all", // all | accepted | rejected | clarify
+    taskListView: "all_desc", // all_desc | all_asc | draft | clarify | accepted | rejected
+    taskListQuery: "", // поиск по списку правок (№ или текст)
     showCardEditorMap: {},
     settingsDraft: null,
   };
@@ -3950,6 +3950,8 @@
 
   async function handleConfirmAndRun(task, simulateError = false) {
     state.runningTaskId = task.id;
+    agentLiveLocalStart = { taskId: task.id, at: Date.now() };
+    agentLiveClock.delete(Number(task.id));
     try {
       await withBusy("Агент готовит правку в песочнице...", async () => {
         if (!task.human_confirmed) {
@@ -3988,8 +3990,8 @@
             ? latest.agent_job.elapsed_sec
             : 0;
           const sec = Math.max(1, serverSec, Math.round((Date.now() - t0) / 1000));
-          const stage = (latest.agent_job && latest.agent_job.stage) || "Агент готовит правку в песочнице...";
-          updateBusyStatus(stage + " (" + sec + " сек)");
+          noteAgentLiveClock(latest);
+          updateBusyStatus(agentLiveText(task.id));
           if (sec >= MAX_POLL_SECONDS) {
             hitPollLimit = true;
             break;
@@ -5038,25 +5040,27 @@
       `;
     }
 
+    const agentBannerLiveId = state.runningTaskId
+      || (task && (task.status === "in_progress" || (task.agent_job && task.agent_job.status === "running")) ? task.id : null);
+    if (agentBannerLiveId && task && Number(task.id) === Number(agentBannerLiveId)) noteAgentLiveClock(task);
     if (state.busy) {
       const stopId = state.runningTaskId || (task && task.status === "in_progress" ? task.id : null);
       bodyBlocks += `
         <div class="alert-box info" id="agentBusyBanner" style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap">
           <div style="display:flex;align-items:center;gap:10px">
             <span class="spinner"></span>
-            <span id="agentBusyText">${esc(state.busyText || "Работаю...")}</span>
+            <span id="agentBusyText"${agentBannerLiveId ? ` data-agent-live="${agentBannerLiveId}"` : ""}>${esc(agentBannerLiveId ? agentLiveText(agentBannerLiveId) : (state.busyText || "Работаю..."))}</span>
           </div>
           ${stopId ? `<button type="button" class="btn btn-outline btn-xs" id="btnStopAgent" data-stop-task="${stopId}">Остановить</button>` : ""}
         </div>
       `;
     } else if (task && task.status === "in_progress") {
-      const elapsed = task.agent_job && typeof task.agent_job.elapsed_sec === "number" ? ` (${task.agent_job.elapsed_sec} сек)` : "";
-      const stageTxt = (task.agent_job && task.agent_job.stage) || "Агент готовит правку в песочнице...";
+      noteAgentLiveClock(task);
       bodyBlocks += `
         <div class="alert-box info" id="agentBusyBanner" style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap">
           <div style="display:flex;align-items:center;gap:10px">
             <span class="spinner"></span>
-            <span id="agentBusyText">${esc(stageTxt + elapsed)}</span>
+            <span id="agentBusyText" data-agent-live="${task.id}">${esc(agentLiveText(task.id))}</span>
           </div>
           <button type="button" class="btn btn-outline btn-xs" id="btnStopAgent" data-stop-task="${task.id}">Остановить</button>
         </div>
@@ -5108,9 +5112,14 @@
       </button>
     `).join("");
 
-    const tasksListHtml = chatTasks.map((t) => `
-      <button type="button" class="task-row ${task && t.id === task.id ? "active" : ""}" data-select-task="${t.id}" title="${esc((t.title || t.source_message_id || ("Правка #" + t.id)) + (formatTaskPreviewText(t.source_message) ? " — " + formatTaskPreviewText(t.source_message) : ""))}">
-        <span class="task-row-ico">${ICONS.code}</span>
+    const taskSeqById = buildTaskSeqMap(state.tasks.filter((t) => t.in_chat || t.id === state.activeTaskId));
+    const tasksListHtml = chatTasks.map((t) => {
+      const seq = taskSeqById.get(Number(t.id)) || 0;
+      const taskTitle = t.title || t.source_message_id || ("Правка #" + t.id);
+      const searchHay = [taskTitle, formatTaskPreviewText(t.source_message), t.source_message || "", statusLabel(t.status), t.status || ""].join(" ");
+      return `
+      <button type="button" class="task-row ${task && t.id === task.id ? "active" : ""}" data-select-task="${t.id}" data-task-seq="${seq}" data-task-search="${esc(searchHay)}" title="${esc((t.title || t.source_message_id || ("Правка #" + t.id)) + (formatTaskPreviewText(t.source_message) ? " — " + formatTaskPreviewText(t.source_message) : ""))}">
+        <span class="task-row-num" title="Правка №${seq}">#${seq}</span>
         <span class="task-row-body">
           <span class="task-row-top">
             <span class="task-row-name">${esc(t.title || t.source_message_id || ("Правка #" + t.id))}</span>
@@ -5122,7 +5131,8 @@
           </span>
         </span>
       </button>
-    `).join("");
+    `;
+    }).join("");
 
     const presetTasks = getPresetTasks();
     const hasPresets = presetTasks.length > 0;
@@ -5144,7 +5154,7 @@
       <div class="shell shell-mobile-ready ${state.builderActive ? "builder-open" : ""}" data-scroll-key="shell">
         ${renderMobileTopbar(true)}
         <nav class="site-rail" aria-label="Сайты и навигация">
-          <div class="brand-mark sm">S4S</div>
+          <button type="button" class="brand-mark sm rail-home-btn" data-nav="sites" title="На главный экран" aria-label="На главный экран">S4S</button>
           <div class="profile-trigger">
             <button type="button" style="border:none;background:none;padding:0" id="profileTriggerBtn" title="Профиль">
               ${renderAvatar()}
@@ -5162,15 +5172,7 @@
         </nav>
 
         <aside class="tasks-col" id="tasksCol"${state.tasksColWidth ? ` style="width:${Math.max(TASKS_COL_MIN_WIDTH, Math.min(TASKS_COL_MAX_WIDTH, state.tasksColWidth))}px"` : ""}>
-          <div class="tasks-col-head">
-            <button type="button" class="tasks-col-title" data-nav="sites" title="${esc(site.name)} — к списку сайтов">
-              <span>←</span>
-              <span style="overflow:hidden;text-overflow:ellipsis">${esc(site.name)}</span>
-            </button>
-            <button type="button" class="btn btn-ghost btn-xs" id="btnOpenTreeHead" title="Дерево версий и сброс">•••</button>
-          </div>
-
-          <div class="tasks-list" data-scroll-key="tasks-list">
+          <div class="tasks-col-pinned" id="tasksColPinned">
             <button type="button" class="task-row" id="btnCurrentVersionRow" title="${esc("Текущая версия" + (vtInfo.current_head ? " · " + (vtInfo.current_branch || "main") + " · " + vtInfo.current_head : " · живая версия сайта"))}">
               <span class="task-row-ico">${ICONS.globe}</span>
               <span class="task-row-body">
@@ -5184,11 +5186,15 @@
               </span>
             </button>
 
+            ${renderTaskListSearch()}
             ${renderTaskListFilters()}
+            <button type="button" class="new-task-btn" id="btnNewTask">+ Новая правка</button>
+          </div>
+
+          <div class="tasks-list" data-scroll-key="tasks-list">
             ${chatTasks.length ? "" : '<div class="task-filter-empty">Нет правок по этому фильтру</div>'}
             ${tasksListHtml}
-
-            <button type="button" class="new-task-btn" id="btnNewTask">+ Новая правка</button>
+            <div class="task-filter-empty" id="taskSearchEmpty" hidden></div>
           </div>
 
           <div class="tasks-col-foot">
@@ -5620,10 +5626,11 @@
         `).join("")
       : '<div class="mob-drawer-empty">Сайтов пока нет</div>';
 
+    const mobTaskSeq = buildTaskSeqMap(state.tasks.filter((t) => t.in_chat || t.id === state.activeTaskId));
     const tasksHtml = chatTasks.length
       ? chatTasks.map((t) => `
           <button type="button" class="mob-drawer-card ${t.id === state.activeTaskId ? "active" : ""}" data-mob-task="${t.id}">
-            <span class="mob-drawer-ico">${ICONS.code}</span>
+            <span class="task-row-num" title="Правка №${mobTaskSeq.get(Number(t.id)) || 0}">#${mobTaskSeq.get(Number(t.id)) || 0}</span>
             <span class="mob-drawer-copy">
               <strong>${esc(t.title || t.source_message_id || ("Правка #" + t.id))}</strong>
               <small>${esc(t.source_message)}</small>
@@ -5884,33 +5891,192 @@
     return qs.length > 0 && ["draft", "confirmed", "rejected"].includes(t.status);
   }
 
+  // Сквозная нумерация правок: самая старая (меньший id) — №1, самая новая — №N.
+  function buildTaskSeqMap(list) {
+    const asc = (Array.isArray(list) ? list : []).slice().sort((a, b) => Number(a.id) - Number(b.id));
+    const map = new Map();
+    asc.forEach((t, i) => map.set(Number(t.id), i + 1));
+    return map;
+  }
+
+  // ===== Живой статус и таймер работы агента =====
+  // Таймер тикает строго раз в секунду отдельным интервалом и меняет только текст,
+  // не перерисовывая DOM и не сбрасываясь при опросе сервера.
+  const agentLiveClock = new Map(); // taskId -> { base, at, checkingAt }
+  let agentLiveTickerId = null;
+  let agentLiveLocalStart = null; // { taskId, at } — локальный старт запуска в этой вкладке
+
+  function noteAgentLiveClock(task) {
+    if (!task || task.id == null) return;
+    const id = Number(task.id);
+    const job = task.agent_job || null;
+    const prev = agentLiveClock.get(id);
+    let base = null;
+    if (job && typeof job.elapsed_sec === "number") base = job.elapsed_sec;
+    else if (job && job.started_at) {
+      const st = Number(job.started_at);
+      if (Number.isFinite(st) && st > 0) base = Math.max(0, Math.floor(Date.now() / 1000 - st));
+    }
+    const checking = Boolean(job && /Проверяю/i.test(String(job.stage || "")));
+    let anchorAt = Date.now();
+    if (base === null) {
+      if (!prev) agentLiveClock.set(id, { base: 0, at: Date.now(), checkingAt: null });
+      return;
+    }
+    // Не даём таймеру прыгать назад из-за округления серверных секунд.
+    if (prev) {
+      const localNow = prev.base + (Date.now() - prev.at) / 1000;
+      // Сервер отдаёт целые секунды: если он согласуется с локальным отсчётом (±2 с),
+      // сохраняем прежнюю точку отсчёта, чтобы частые перерисовки не тормозили таймер.
+      if (Math.abs(base - localNow) <= 2) {
+        base = prev.base;
+        anchorAt = prev.at;
+      }
+    }
+    agentLiveClock.set(id, {
+      base,
+      at: anchorAt,
+      checkingAt: checking ? ((prev && prev.checkingAt) || Date.now()) : null,
+    });
+  }
+
+  function agentLiveElapsed(taskId) {
+    const id = Number(taskId);
+    const rec = agentLiveClock.get(id);
+    let sec = rec ? rec.base + Math.floor((Date.now() - rec.at) / 1000) : 0;
+    if (!rec && agentLiveLocalStart && Number(agentLiveLocalStart.taskId) === id) {
+      sec = Math.floor((Date.now() - agentLiveLocalStart.at) / 1000);
+    }
+    return Math.max(0, sec);
+  }
+
+  function formatAgentClock(sec) {
+    const t = Math.max(0, Math.floor(sec));
+    const h = Math.floor(t / 3600);
+    const m = Math.floor((t % 3600) / 60);
+    const s2 = t % 60;
+    const pad = (n) => (n < 10 ? "0" + n : String(n));
+    return (h > 0 ? h + ":" + pad(m) : pad(m)) + ":" + pad(s2);
+  }
+
+  function agentLiveStageText(taskId) {
+    const id = Number(taskId);
+    const rec = agentLiveClock.get(id);
+    if (rec && rec.checkingAt) {
+      return Date.now() - rec.checkingAt >= 4000
+        ? "Финализирую изменения в песочнице…"
+        : "Проверяю синтаксис и готовлю предпросмотр…";
+    }
+    const sec = agentLiveElapsed(id);
+    if (sec < 4) return "Читаю файлы сайта и контекст задачи…";
+    if (sec < 10) return "Анализирую структуру страницы и критерии приёмки…";
+    return "Генерирую правки через Qwen…";
+  }
+
+  function agentLiveText(taskId) {
+    return agentLiveStageText(taskId) + " · " + formatAgentClock(agentLiveElapsed(taskId));
+  }
+
+  function tickAgentLive() {
+    const els = document.querySelectorAll("#agentBusyText[data-agent-live]");
+    if (!els.length) {
+      if (agentLiveTickerId) { clearInterval(agentLiveTickerId); agentLiveTickerId = null; }
+      return;
+    }
+    els.forEach((el) => {
+      const txt = agentLiveText(el.getAttribute("data-agent-live"));
+      if (el.textContent !== txt) el.textContent = txt;
+    });
+  }
+
+  function syncAgentLiveTicker() {
+    const has = document.querySelector("#agentBusyText[data-agent-live]");
+    if (has && !agentLiveTickerId) agentLiveTickerId = setInterval(tickAgentLive, 1000);
+    if (!has && agentLiveTickerId) { clearInterval(agentLiveTickerId); agentLiveTickerId = null; }
+    if (has) tickAgentLive();
+  }
+
   function applyTaskListView(list) {
-    const filter = state.taskListFilter || "all";
+    const view = state.taskListView || "all_desc";
     let out = list.filter((t) => {
-      if (filter === "accepted") return t.status === "accepted";
-      if (filter === "rejected") return ["rejected", "declined", "rolled_back"].includes(t.status);
-      if (filter === "clarify") return taskNeedsClarification(t);
+      if (view === "accepted") return t.status === "accepted";
+      if (view === "rejected") return ["rejected", "declined", "rolled_back"].includes(t.status);
+      if (view === "clarify") return taskNeedsClarification(t);
+      if (view === "draft") return t.status === "draft" || !t.status;
       return true;
     });
     out = out.slice().sort((a, b) => Number(a.id) - Number(b.id));
-    if (state.taskListSort === "desc") out.reverse();
+    if (view !== "all_asc") out.reverse();
     return out;
   }
 
+  function renderTaskListSearch() {
+    const q = state.taskListQuery || "";
+    return `
+      <div class="task-search-field">
+        <input type="search" id="taskListSearchInput" class="task-search-input" autocomplete="off" spellcheck="false"
+               placeholder="Поиск по № или названию" aria-label="Поиск правок по номеру или названию" value="${esc(q)}" />
+        <button type="button" class="task-search-clear" id="taskListSearchClear" aria-label="Очистить поиск" title="Очистить" ${q ? "" : "hidden"}>×</button>
+      </div>
+    `;
+  }
+
   function renderTaskListFilters() {
-    const desc = state.taskListSort === "desc";
-    const f = state.taskListFilter || "all";
-    const opts = [["all", "Все"], ["accepted", "Принятые"], ["rejected", "Отклонённые"], ["clarify", "На уточнении"]];
+    const v = state.taskListView || "all_desc";
+    const opts = [
+      ["all_desc", "Все (сначала новые)"],
+      ["all_asc", "Все (сначала старые)"],
+      ["draft", "Черновики"],
+      ["clarify", "На уточнении"],
+      ["accepted", "Принятые"],
+      ["rejected", "Отклонённые"],
+    ];
     return `
       <div class="task-filter-bar" id="taskFilterBar">
-        <button type="button" class="task-filter-sort" id="btnTaskListSort" data-sort="${desc ? "desc" : "asc"}"
-                title="${desc ? "Сначала новые (по убыванию номера). Нажмите, чтобы показать сначала старые" : "Сначала старые (по возрастанию номера). Нажмите, чтобы показать сначала новые"}"
-                aria-label="Порядок правок по номеру">№ ${desc ? "↓" : "↑"}</button>
-        <select class="task-filter-select" id="taskListFilterSel" aria-label="Фильтр правок по статусу">
-          ${opts.map(([v, l]) => `<option value="${v}" ${f === v ? "selected" : ""}>${l}</option>`).join("")}
+        <select class="task-filter-select" id="taskListFilterSel" aria-label="Фильтр и порядок правок">
+          ${opts.map(([val, l]) => `<option value="${val}" ${v === val ? "selected" : ""}>${l}</option>`).join("")}
         </select>
       </div>
     `;
+  }
+
+  function normalizeTaskQuery(q) {
+    return String(q || "").toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ").trim();
+  }
+
+  // Фильтрация списка правок поиском без перерисовки (фокус и курсор в поле не теряются).
+  function applyTaskListSearch() {
+    const input = document.getElementById("taskListSearchInput");
+    const list = document.querySelector('.tasks-list[data-scroll-key="tasks-list"]');
+    if (!list) return;
+    const raw = input ? input.value : (state.taskListQuery || "");
+    const q = normalizeTaskQuery(raw);
+    const tokens = q ? q.split(" ").filter(Boolean) : [];
+    // «4», «#4», «№4», «№ 4» — только правка со сквозным номером 4 (не время 12:03 и не текст).
+    const numMatch = q.match(/^[#№]?\s*(\d+)$/);
+    const rows = Array.from(list.querySelectorAll(".task-row[data-task-seq]"));
+    let shown = 0;
+    rows.forEach((el) => {
+      let ok = true;
+      if (tokens.length) {
+        if (numMatch) {
+          ok = String(el.getAttribute("data-task-seq") || "") === String(Number(numMatch[1]));
+        } else {
+          const hay = normalizeTaskQuery(el.getAttribute("data-task-search") || "");
+          ok = tokens.every((t) => hay.includes(t));
+        }
+      }
+      el.hidden = !ok;
+      if (ok) shown += 1;
+    });
+    const emptyEl = document.getElementById("taskSearchEmpty");
+    if (emptyEl) {
+      emptyEl.hidden = !(rows.length > 0 && shown === 0);
+      emptyEl.textContent = "Ничего не найдено по запросу «" + String(raw).trim() + "»";
+    }
+    const clearBtn = document.getElementById("taskListSearchClear");
+    if (clearBtn) clearBtn.hidden = !raw;
+    if (input) input.classList.toggle("has-clear", Boolean(raw));
   }
 
   function render(opts = {}) {
@@ -6721,16 +6887,35 @@
         });
       };
     });
-    const btnTaskSort = document.getElementById("btnTaskListSort");
-    if (btnTaskSort) btnTaskSort.onclick = () => {
-      state.taskListSort = state.taskListSort === "desc" ? "asc" : "desc";
-      render({ preserveScroll: true });
-    };
     const taskFilterSel = document.getElementById("taskListFilterSel");
     if (taskFilterSel) taskFilterSel.onchange = (e) => {
-      state.taskListFilter = e.target.value || "all";
+      state.taskListView = e.target.value || "all_desc";
       render({ preserveScroll: true });
     };
+    const taskSearchInput = document.getElementById("taskListSearchInput");
+    if (taskSearchInput) {
+      taskSearchInput.oninput = () => {
+        state.taskListQuery = taskSearchInput.value;
+        applyTaskListSearch();
+      };
+      taskSearchInput.onkeydown = (e) => {
+        if (e.key === "Escape" && taskSearchInput.value) {
+          e.stopPropagation();
+          taskSearchInput.value = "";
+          state.taskListQuery = "";
+          applyTaskListSearch();
+        }
+      };
+    }
+    const taskSearchClear = document.getElementById("taskListSearchClear");
+    if (taskSearchClear) taskSearchClear.onclick = () => {
+      state.taskListQuery = "";
+      const inp = document.getElementById("taskListSearchInput");
+      if (inp) { inp.value = ""; inp.focus(); }
+      applyTaskListSearch();
+    };
+    applyTaskListSearch();
+    syncAgentLiveTicker();
 
     document.querySelectorAll("[data-select-task]").forEach((el) => {
       el.onclick = () => {
