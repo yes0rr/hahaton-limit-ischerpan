@@ -1370,8 +1370,181 @@ def run_editor_agent(
 
 
 # =====================================================================
-# 4. АГЕНТ-ПРОВЕРЯЮЩИЙ (Reviewer — поиск лишних изменений)
+# 4. АГЕНТ-ПРОВЕРЯЮЩИЙ (Reviewer: правила + локальная Ollama / внешний API)
 # =====================================================================
+
+REVIEWER_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": ["ok", "warn", "error"]},
+        "notes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "severity": {"type": "string", "enum": ["ok", "warn", "error"]},
+                    "text": {"type": "string"},
+                },
+                "required": ["severity", "text"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["verdict", "notes"],
+    "additionalProperties": False,
+}
+
+REVIEWER_SYSTEM_PROMPT = (
+    "Ты независимый агент-проверяющий (code reviewer) правок сайта. "
+    "Сравни unified diff с карточкой задачи и критериями приёмки. "
+    "Отметь лишние изменения (то, о чём не просили), поломку ссылок/логики или нарушения критериев. "
+    "Если замечаний нет, верни verdict='ok' и одно краткое подтверждение по-русски. "
+    "Пиши кратко по-русски, строго по JSON-схеме."
+)
+
+
+def _call_ollama_reviewer(
+    cfg: Dict[str, Any],
+    system_prompt: str,
+    user_data: Dict[str, Any],
+    *,
+    predict: int = 220,
+    timeout: int = 35,
+) -> Dict[str, Any]:
+    """Локальный вызов Ollama /api/chat для агента-проверяющего с единым num_ctx и JSON-схемой."""
+    url = ollama_agent.endpoint(cfg.get("LLM_BASE_URL", ""))
+    if not url:
+        raise ollama_agent.AgentError("Для локального ревьюера нужен адрес Ollama на loopback.")
+    model_name = ollama_agent.normalize_model(cfg.get("LLM_MODEL"))
+    body = {
+        "model": model_name,
+        "stream": False,
+        "think": False,
+        "keep_alive": "30m",
+        "format": REVIEWER_SCHEMA,
+        "options": {
+            "temperature": 0,
+            "num_ctx": ollama_agent.default_num_ctx(),
+            "num_predict": predict,
+        },
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": json.dumps(user_data, ensure_ascii=False)},
+        ],
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), ollama_agent.LocalOnlyRedirect())
+    with ollama_queue.ollama_slot():
+        with opener.open(req, timeout=timeout) as resp:
+            result = json.load(resp)
+    parsed = json.loads(result["message"]["content"])
+    if not isinstance(parsed, dict):
+        raise ValueError("JSON root must be an object")
+    return parsed
+
+
+def _run_rule_reviewer(
+    task: Dict[str, Any],
+    diff_text: str,
+    changed_files: List[str],
+    out_of_scope_files: List[str],
+) -> List[Dict[str, Any]]:
+    """Детерминированные жёсткие правила проверки diff (всегда выполняются первыми)."""
+    notes: List[Dict[str, Any]] = []
+    if not diff_text.strip():
+        notes.append({
+            "severity": "warn",
+            "text": "Файлы не изменились относительно текущей рабочей версии.",
+            "mode": "rules",
+        })
+        return notes
+
+    if out_of_scope_files:
+        notes.append(
+            {
+                "severity": "error",
+                "text": f"Внимание: изменены файлы вне списка задачи ({', '.join(out_of_scope_files)}).",
+                "mode": "rules",
+            }
+        )
+
+    # Ловим случайную подмену ссылки в index.html
+    if "-        \"<a class='button' href='lesson.html?id=" in diff_text and "+        \"<a class='button' href='signup.html" in diff_text:
+        notes.append(
+            {
+                "severity": "error",
+                "text": "ОБНАРУЖЕНА ЛИШНЯЯ ПРАВКА: вместе с текстом кнопки изменена ссылка href (с lesson.html на signup.html)! Рекомендуется отклонить с комментарием.",
+                "mode": "rules",
+            }
+        )
+
+    # Ловим случайное изменение цены при правке опечатки
+    if "-    price: 500," in diff_text and "+    price: 0," in diff_text and "цен" not in task.get("change", "").lower():
+        notes.append(
+            {
+                "severity": "error",
+                "text": "ОБНАРУЖЕНА ЛИШНЯЯ ПРАВКА: изменена цена платного занятия (500 → 0), хотя в задаче просили исправить только опечатку!",
+                "mode": "rules",
+            }
+        )
+
+    # Ловим подмену .button вместо .button-secondary
+    if "-  background: #2f6fde;" in diff_text and "заметнее" in task.get("source_message", "").lower():
+        notes.append(
+            {
+                "severity": "warn",
+                "text": "Подозрительная правка: изменён основной класс .button на всех страницах вместо точечной кнопки .button-secondary.",
+                "mode": "rules",
+            }
+        )
+
+    return notes
+
+
+def _normalize_llm_reviewer_notes(raw_notes: Any, mode_label: str) -> List[Dict[str, Any]]:
+    cleaned: List[Dict[str, Any]] = []
+    if not isinstance(raw_notes, list):
+        return cleaned
+    for item in raw_notes[:6]:
+        if isinstance(item, str):
+            text = item.strip()
+            if text:
+                cleaned.append({"severity": "warn", "text": text[:500], "mode": mode_label})
+            continue
+        if not isinstance(item, dict):
+            continue
+        sev = str(item.get("severity") or "warn").strip().lower()
+        if sev not in ("ok", "warn", "error"):
+            sev = "warn"
+        text = str(item.get("text") or item.get("message") or "").strip()
+        if text:
+            cleaned.append({"severity": sev, "text": text[:500], "mode": mode_label})
+    return cleaned
+
+
+def _merge_reviewer_notes(
+    rule_notes: List[Dict[str, Any]],
+    llm_notes: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    if not rule_notes:
+        return llm_notes
+    merged = list(rule_notes)
+    seen = {str(n.get("text") or "").strip().lower() for n in merged}
+    for note in llm_notes:
+        # Если жёсткие правила уже нашли ошибку/предупреждение, не добавляем противоречащий ok от модели
+        if note.get("severity") == "ok":
+            continue
+        key = str(note.get("text") or "").strip().lower()
+        if key and key not in seen:
+            seen.add(key)
+            merged.append(note)
+    return merged
+
 
 def run_reviewer_agent(
     task: Dict[str, Any],
@@ -1380,10 +1553,53 @@ def run_reviewer_agent(
     out_of_scope_files: List[str],
     mode: str = "demo",
     api_override: Optional[Dict[str, str]] = None,
-) -> List[Dict[str, str]]:
-    if mode == "api":
+    skip_llm: bool = False,
+) -> List[Dict[str, Any]]:
+    # 1. Всегда сначала выполняем детерминированные жёсткие правила
+    rule_notes = _run_rule_reviewer(task, diff_text, changed_files, out_of_scope_files)
+    if not diff_text.strip():
+        return rule_notes
+
+    fallback_used = False
+    if mode == "api" and not skip_llm:
         cfg = model_config(api_override)
-        if not ollama_agent.endpoint(cfg["LLM_BASE_URL"]) and cfg.get("LLM_API_KEY") and diff_text.strip():
+        base_url = cfg.get("LLM_BASE_URL", "")
+        if ollama_agent.endpoint(base_url):
+            user_data = {
+                "task_change": str(task.get("change") or task.get("source_message") or "")[:600],
+                "expected_result": str(task.get("expected_result") or "")[:400],
+                "acceptance_checks": list(task.get("acceptance_checks") or [])[:5],
+                "declared_files": list(task.get("files") or []),
+                "changed_files": list(changed_files or []),
+                "out_of_scope_files": list(out_of_scope_files or []),
+                "diff": diff_text[:3500],
+            }
+            try:
+                res = _call_ollama_reviewer(
+                    cfg,
+                    REVIEWER_SYSTEM_PROMPT,
+                    user_data,
+                    predict=220,
+                    timeout=35,
+                )
+                llm_notes = _normalize_llm_reviewer_notes(res.get("notes"), "ollama")
+                if not llm_notes:
+                    verdict = str(res.get("verdict") or "ok").strip().lower()
+                    if verdict not in ("ok", "warn", "error"):
+                        verdict = "ok"
+                    llm_notes = [{
+                        "severity": verdict,
+                        "text": (
+                            f"Проверка локальной моделью пройдена: изменения в файлах {', '.join(changed_files)} соответствуют задаче."
+                            if verdict == "ok"
+                            else "Локальная модель отметила потенциальные замечания в diff."
+                        ),
+                        "mode": "ollama",
+                    }]
+                return _merge_reviewer_notes(rule_notes, llm_notes)
+            except Exception:
+                fallback_used = True
+        elif cfg.get("LLM_API_KEY"):
             system = (
                 "Ты независимый агент-проверяющий (code reviewer). Сравни diff с карточкой задачи. "
                 "Отметь лишние изменения (то, о чём не просили) или нарушения критериев приёмки. "
@@ -1395,59 +1611,23 @@ def run_reviewer_agent(
                 f"DIFF:\n{diff_text[:5000]}"
             )
             try:
-                res = _call_openai_compat(system, usr, cfg["LLM_API_KEY"], cfg["LLM_BASE_URL"], cfg["LLM_MODEL"])
-                notes = res.get("notes", [])
-                if notes:
-                    return notes
+                res = _call_openai_compat(system, usr, cfg["LLM_API_KEY"], base_url, cfg["LLM_MODEL"])
+                llm_notes = _normalize_llm_reviewer_notes(res.get("notes"), "api")
+                if llm_notes:
+                    return _merge_reviewer_notes(rule_notes, llm_notes)
             except Exception:
-                pass
+                fallback_used = True
 
-    # Локальный Агент-проверяющий (анализирует diff построчно)
-    notes: List[Dict[str, str]] = []
-    if not diff_text.strip():
-        notes.append({"severity": "warn", "text": "Файлы не изменились относительно текущей рабочей версии."})
-        return notes
+    if rule_notes:
+        if fallback_used:
+            return [{**n, "fallback": True} for n in rule_notes]
+        return rule_notes
 
-    if out_of_scope_files:
-        notes.append(
-            {
-                "severity": "error",
-                "text": f"Внимание: изменены файлы вне списка задачи ({', '.join(out_of_scope_files)}).",
-            }
-        )
-
-    # Ловим случайную подмену ссылки в index.html
-    if "-        \"<a class='button' href='lesson.html?id=" in diff_text and "+        \"<a class='button' href='signup.html" in diff_text:
-        notes.append(
-            {
-                "severity": "error",
-                "text": "ОБНАРУЖЕНА ЛИШНЯЯ ПРАВКА: вместе с текстом кнопки изменена ссылка href (с lesson.html на signup.html)! Рекомендуется отклонить с комментарием.",
-            }
-        )
-
-    # Ловим случайное изменение цены при правке опечатки
-    if "-    price: 500," in diff_text and "+    price: 0," in diff_text and "цен" not in task.get("change", "").lower():
-        notes.append(
-            {
-                "severity": "error",
-                "text": "ОБНАРУЖЕНА ЛИШНЯЯ ПРАВКА: изменена цена платного занятия (500 → 0), хотя в задаче просили исправить только опечатку!",
-            }
-        )
-
-    # Ловим подмену .button вместо .button-secondary
-    if "-  background: #2f6fde;" in diff_text and "заметнее" in task.get("source_message", "").lower():
-        notes.append(
-            {
-                "severity": "warn",
-                "text": "Подозрительная правка: изменён основной класс .button на всех страницах вместо точечной кнопки .button-secondary.",
-            }
-        )
-
-    if not notes:
-        notes.append(
-            {
-                "severity": "ok",
-                "text": f"Лишних изменений не обнаружено. Изменения есть только в файлах: {', '.join(changed_files)} и соответствует описанию задачи.",
-            }
-        )
-    return notes
+    ok_note: Dict[str, Any] = {
+        "severity": "ok",
+        "text": f"Лишних изменений не обнаружено. Изменения есть только в файлах: {', '.join(changed_files)} и соответствует описанию задачи.",
+        "mode": "rules",
+    }
+    if fallback_used:
+        ok_note["fallback"] = True
+    return [ok_note]

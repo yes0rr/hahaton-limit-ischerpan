@@ -193,11 +193,31 @@ class AuditFixesTest(unittest.TestCase):
         self.assertIn("version_checkout", ev_types)
 
     def test_06_k8_task_not_stuck_on_ai_error(self):
-        st, t = self.client.request("POST", "/api/tasks", {"source_message": "Внизу на всех страницах стоит 2019 год, поменяйте на 2026.", "site_id": 1})
+        # Используем нешаблонную задачу (не пресет T1 и не быструю правку элемента),
+        # чтобы агент гарантированно пошёл в недоступный LLM_BASE_URL.
+        st, t = self.client.request(
+            "POST",
+            "/api/tasks",
+            {
+                "source_message": "Перепиши вводный абзац на главной странице более дружелюбным тоном и добавь короткий подзаголовок.",
+                "site_id": 1,
+            },
+        )
         self.assertEqual(st, 201)
         tid = t["id"]
-        self.client.request("POST", f"/api/tasks/{tid}/clarify", {"mode": "demo"})
-        self.client.request("PUT", f"/api/tasks/{tid}", {"human_confirmed": True})
+        self.client.request(
+            "PUT",
+            f"/api/tasks/{tid}",
+            {
+                "title": "Обновить вводный абзац на главной",
+                "page": "index.html",
+                "files": ["index.html"],
+                "change": "Переписать вводный абзац на главной странице более дружелюбным тоном и добавить короткий подзаголовок.",
+                "expected_result": "На главной странице обновлён вводный абзац и добавлен подзаголовок.",
+                "acceptance_checks": ["Вводный абзац обновлён", "Добавлен короткий подзаголовок"],
+                "human_confirmed": True,
+            },
+        )
         # Вызываем с недоступным LLM_BASE_URL -> должна вернуться ошибка, но статус вернуться в confirmed!
         st_err, err_res = self.client.request(
             "POST",

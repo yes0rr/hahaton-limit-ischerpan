@@ -364,6 +364,7 @@ def _save_attempt_to_db(task: dict, mode: str, model_name: str, summary: str, pr
         out_of_scope_files=staged["out_of_scope_files"],
         mode=mode,
         api_override=body.get("api_config"),
+        skip_llm=str(model_name or "").startswith("Правила"),
     )
 
     att_num = insert_attempt(
@@ -2284,6 +2285,26 @@ class AppHandler(BaseHTTPRequestHandler):
                         working = read_workspace_files(site_slug=slug) if baseline else {}
                         if any(_file_digest(working.get(name)) != digest for name, digest in baseline.items()):
                             return self._send_json({"error": "После предпросмотра рабочий сайт уже изменился. Подготовьте новую попытку."}, 409)
+                        declared_files = [str(f).strip() for f in (task.get("files") or []) if str(f).strip()]
+                        att_out_of_scope = [str(f).strip() for f in (att.get("out_of_scope_files") or []) if str(f).strip()]
+                        if declared_files:
+                            declared_set = set(declared_files)
+                            changed_in_att = [str(f).strip() for f in (att.get("changed_files") or []) if str(f).strip()]
+                            extra_files = list(dict.fromkeys([
+                                *att_out_of_scope,
+                                *(f for f in changed_in_att if f not in declared_set),
+                            ]))
+                        else:
+                            extra_files = []
+                        if extra_files and not bool(body.get("confirm_extra_files")):
+                            return self._send_json(
+                                {
+                                    "error": f"Правка затрагивает файлы вне карточки задачи ({', '.join(extra_files)}). Требуется отдельное подтверждение.",
+                                    "needs_extra_files_confirm": True,
+                                    "extra_files": extra_files,
+                                },
+                                409,
+                            )
                         proposed = get_attempt_proposed_files(task_id, att_num)
                         if not proposed:
                             return self._send_json({"error": "Файлы попытки не найдены"}, 404)
@@ -2301,11 +2322,17 @@ class AppHandler(BaseHTTPRequestHandler):
                             },
                         )
                         _invalidate_git_cache(slug)
+                        extra_note = (
+                            f" Подтверждены файлы вне карточки: {', '.join(extra_files)}."
+                            if extra_files
+                            else ""
+                        )
                         add_audit(
                             task_id,
                             "attempt_accepted",
                             actor,
-                            f"Попытка #{att_num} ПРИНЯТА и применена к сайту (git commit {commit_hash}).",
+                            f"Попытка #{att_num} ПРИНЯТА и применена к сайту (git commit {commit_hash}).{extra_note}",
+                            {"confirmed_extra_files": extra_files} if extra_files else None,
                             user_id=uid,
                         )
                         updated = get_task_detail(task_id)

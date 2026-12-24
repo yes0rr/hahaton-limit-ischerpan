@@ -165,8 +165,12 @@ class ImageUploadTest(unittest.TestCase):
         self.assertEqual(st, 400, res)
         st, res = self._upload("fake.png", b"<html><script>alert(1)</script></html>")
         self.assertEqual(st, 400, res)
+        # По коммиту 1fc3817 реальный формат изображения определяется по magic bytes:
+        # валидный PNG с расширением .jpg принимается и сохраняется как .png.
         st, res = self._upload("mismatch.jpg", PNG_1x1)
-        self.assertEqual(st, 400, res)
+        self.assertEqual(st, 201, res)
+        self.assertEqual(res.get("mime"), "image/png", res)
+        self.assertTrue(str(res.get("path", "")).endswith(".png"), res)
         st, res = self._upload("vector.svg", b"<svg xmlns='http://www.w3.org/2000/svg'></svg>")
         self.assertEqual(st, 400, res)
 

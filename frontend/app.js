@@ -800,6 +800,7 @@
       err.code = data.code || "";
       err.reason = data.reason || msg;
       err.hint = data.hint || "";
+      err.data = data;
       err.detectedPaths = Array.isArray(data.detected_paths) ? data.detected_paths : [];
       throw err;
     }
@@ -4182,18 +4183,92 @@
     }
   }
 
+  function getAttemptExtraFiles(task, att) {
+    const declared = Array.isArray(task?.files)
+      ? task.files.map((f) => String(f || "").trim()).filter(Boolean)
+      : [];
+    if (!declared.length) return [];
+    const declaredSet = new Set(declared);
+    const fromOut = Array.isArray(att?.out_of_scope_files) ? att.out_of_scope_files : [];
+    const fromChanged = Array.isArray(att?.changed_files) ? att.changed_files : [];
+    const extra = [];
+    for (const f of [...fromOut, ...fromChanged]) {
+      const clean = String(f || "").trim();
+      if (clean && !declaredSet.has(clean) && !extra.includes(clean)) extra.push(clean);
+    }
+    return extra;
+  }
+
+  function openExtraFilesConfirmModal(task, attNum, extraFiles) {
+    const name = task.title || task.source_message || "Без названия";
+    const listHtml = (extraFiles || []).map((f) => `<li><code>${esc(f)}</code></li>`).join("");
+    const declaredList = (Array.isArray(task.files) && task.files.length)
+      ? task.files.map((f) => `<code>${esc(f)}</code>`).join(", ")
+      : "не указаны";
+    openModal({
+      title: "Подтвердите изменение файлов вне карточки",
+      bodyHtml: `
+        <div style="font-size:13.5px;line-height:1.5">
+          <div class="alert-box warn" style="margin-bottom:10px">
+            <b>Внимание:</b> попытка №${esc(attNum)} для «${esc(name)}» затрагивает файлы, которых нет в списке карточки задачи.
+          </div>
+          <div style="margin-bottom:6px"><b>Файлы в карточке:</b> ${declaredList}</div>
+          <div style="margin-bottom:6px"><b>Лишние файлы (вне карточки):</b></div>
+          <ul style="margin:0 0 10px 18px;padding:0">${listHtml}</ul>
+          <div>Если вы проверили diff и уверены, что эти изменения нужны, подтвердите применение.</div>
+        </div>
+      `,
+      footHtml: `
+        <button type="button" class="btn btn-outline btn-sm" id="cancelExtraFilesAcceptBtn">Отмена</button>
+        <button type="button" class="btn btn-danger-outline btn-sm" id="confirmExtraFilesAcceptBtn">Подтвердить и принять с лишними файлами</button>
+      `,
+    });
+    const cancelBtn = $("#cancelExtraFilesAcceptBtn");
+    const confirmBtn = $("#confirmExtraFilesAcceptBtn");
+    if (cancelBtn) cancelBtn.onclick = closeModal;
+    if (confirmBtn) {
+      confirmBtn.onclick = async () => {
+        closeModal();
+        await withBusy(`Применяю правку «${name}»...`, async () => {
+          await api(`/api/tasks/${task.id}/attempts/${attNum}/accept`, {
+            method: "POST",
+            body: JSON.stringify({ comment: "", confirm_extra_files: true }),
+          });
+          previewHtmlCache.clear();
+          state.previewTab = "after";
+          await loadServerState(state.activeSiteId, task.id);
+          toast(`Правка «${name}» применена к сайту`, "success");
+        });
+      };
+    }
+  }
+
   async function handleAcceptAttempt(task, attNum) {
     const name = task.title || task.source_message || "Без названия";
+    const att = (task.attempts || []).find((a) => a.number === attNum);
+    const extraFiles = getAttemptExtraFiles(task, att);
+    if (extraFiles.length > 0) {
+      openExtraFilesConfirmModal(task, attNum, extraFiles);
+      return;
+    }
     confirmAction({
       title: "Применить правку",
       message: `Применить попытку №${attNum} для «${name}» к сайту «${getActiveSite()?.name || "выбранный сайт"}»? Текущая версия сайта изменится.`,
       confirmLabel: "Применить правку",
       danger: false,
       onConfirm: () => withBusy(`Применяю правку «${name}»...`, async () => {
-        await api(`/api/tasks/${task.id}/attempts/${attNum}/accept`, {
-          method: "POST",
-          body: JSON.stringify({ comment: "" }),
-        });
+        try {
+          await api(`/api/tasks/${task.id}/attempts/${attNum}/accept`, {
+            method: "POST",
+            body: JSON.stringify({ comment: "" }),
+          });
+        } catch (err) {
+          if (err && err.status === 409 && err.data && err.data.needs_extra_files_confirm) {
+            openExtraFilesConfirmModal(task, attNum, err.data.extra_files || []);
+            return;
+          }
+          throw err;
+        }
         previewHtmlCache.clear();
         state.previewTab = "after";
         await loadServerState(state.activeSiteId, task.id);
@@ -4827,9 +4902,19 @@
       </li>
     `).join("");
 
+    const extraFiles = getAttemptExtraFiles(task, att);
+    const extraFilesBannerHtml = extraFiles.length
+      ? `<div class="alert-box warn" style="margin:8px 14px 10px">
+           <b>Файлы вне карточки задачи:</b> ${extraFiles.map((f) => `<code>${esc(f)}</code>`).join(", ")}. При принятии потребуется отдельное подтверждение.
+         </div>`
+      : "";
+    const reviewerModes = new Set(notes.map((n) => (n && typeof n === "object" ? n.mode : "")).filter(Boolean));
+    const reviewerTitle = reviewerModes.has("ollama")
+      ? "Ревьюер (Ollama):"
+      : (reviewerModes.has("api") ? "Ревьюер (API):" : (reviewerModes.has("rules") ? "Ревьюер (правила):" : "Ревьюер:"));
     const notesHtml = notes.length
       ? `<div style="padding:8px 14px;border-top:1px solid var(--border);font-size:12px;color:var(--text-secondary)">
-           <b>Ревьюер:</b> ${notes.map((n) => esc(typeof n === "string" ? n : (n.message || n.text || JSON.stringify(n)))).join(" · ")}
+           <b>${reviewerTitle}</b> ${notes.map((n) => esc(typeof n === "string" ? n : (n.message || n.text || JSON.stringify(n)))).join(" · ")}
          </div>`
       : "";
 
@@ -4876,6 +4961,7 @@
               <div class="proposal-head-title">${ICONS.code}<span>Предложение агента · ${esc(filesLabel)}</span></div>
               <button type="button" class="btn btn-ghost btn-xs" data-toggle-diff="${esc(diffKey)}">${showDiff ? "Скрыть изменения" : "Показать изменения"}</button>
             </div>
+            ${extraFilesBannerHtml}
             ${checksHtml ? `<ul class="proposal-checks">${checksHtml}</ul>` : ""}
             ${notesHtml}
             ${showDiff ? renderDiffHtml(att.diff) : ""}
