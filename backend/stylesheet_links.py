@@ -70,20 +70,31 @@ class _Markup(HTMLParser):
             self.head_close = self.position()
 
 
-def connect_stylesheet(source, page, stylesheet):
-    """Return updated HTML or raise ValueError with an actionable diagnostic."""
-    doc = _Markup(source)
-    if doc.has_base:
-        raise ValueError(f"В {page} уже задан базовый адрес <base>. Уточните адрес для подключения стиля.")
+def local_stylesheets(doc, page, files=None):
     directory = posixpath.dirname(page) or "."
+    linked = []
     for href in doc.style_urls:
         try:
             url = urlsplit(href)
         except ValueError:
             continue
         if not url.scheme and not url.netloc and not url.path.startswith("/"):
-            if posixpath.normpath(posixpath.join(directory, unquote(url.path))) == stylesheet:
-                raise ValueError(f"Файл {stylesheet} уже подключён к {page}.")
+            path = posixpath.normpath(posixpath.join(directory, unquote(url.path)))
+            if path not in linked and (files is None or path in files):
+                linked.append(path)
+    return linked
+
+
+def connect_stylesheet(source, page, stylesheet, *, allow_existing=False):
+    """Return updated HTML or raise ValueError with an actionable diagnostic."""
+    doc = _Markup(source)
+    if doc.has_base:
+        raise ValueError(f"В {page} уже задан базовый адрес <base>. Уточните адрес для подключения стиля.")
+    if stylesheet in local_stylesheets(doc, page):
+        if allow_existing:
+            return source
+        raise ValueError(f"Файл {stylesheet} уже подключён к {page}.")
+    directory = posixpath.dirname(page) or "."
     href = quote(posixpath.relpath(stylesheet, directory), safe="/.")
     link = f'<link rel="stylesheet" href="{href}">'
     if doc.head_close is not None:

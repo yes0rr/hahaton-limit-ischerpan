@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import ollama_agent, stylesheet_links
+from . import element_edits, ollama_agent, stylesheet_links
 from .sandbox import ALLOWED_FILES, PRIMARY_SITE_SLUG, ROOT_DIR, get_site_allowed_files, read_workspace_files
 from .uploads import apply_demo_image_insert, image_prompt_note
 
@@ -238,6 +238,28 @@ def clarify_task(
     site_slug = task.get("site_slug") or PRIMARY_SITE_SLUG
     is_primary_site = site_slug == PRIMARY_SITE_SLUG
     site_allowed_files = get_site_allowed_files(site_slug)
+
+    edit = _parse_element_edit(task)
+    if edit and not ollama_agent.answers(task):
+        files = read_workspace_files(site_slug=site_slug)
+        try:
+            changes = element_edits.apply(edit, files, _element_edit_color(edit))
+        except ValueError as error:
+            questions = [str(error)]
+            changes = {}
+        else:
+            questions = [] if changes else ["Эта правка уже есть на сайте. Что ещё нужно изменить?"]
+        return {
+            "title": f"Стили для {', '.join(edit.selectors)}" if edit.selectors else f"Назначение {edit.attribute}={edit.value}",
+            "page": edit.page,
+            "files": list(changes),
+            "change": msg,
+            "expected_result": msg,
+            "acceptance_checks": ["Изменены только указанные элементы и их оформление."],
+            "out_of_scope_warning": "",
+            "questions": questions,
+            "unresolved_critical_questions": questions,
+        }
 
     link = stylesheet_links.requested_link(task)
     if link and not ollama_agent.answers(task):
@@ -621,6 +643,22 @@ def _detect_color(text_low: str) -> Tuple[str, str]:
     return "", ""
 
 
+def _parse_element_edit(task):
+    source = (task.get("source_message") or "").strip()
+    picked = _PICKED_SELECTOR_RE.search(source)
+    if picked:
+        selector, page = picked[1], picked[2]
+        source = (source[:picked.start()] + source[picked.end():].split("\nHTML:", 1)[0]).strip()
+    else:
+        selector, page = "", ""
+    return element_edits.parse(source, selector, page)
+
+
+def _element_edit_color(edit):
+    color = edit.color.lower()
+    return color if color in {"blue", "red", "green", "white", "black"} else _detect_color(color)[0]
+
+
 def _try_fast_selector_edit(
     task: Dict[str, Any],
     workspace_files: Dict[str, str],
@@ -985,6 +1023,21 @@ def run_editor_agent(
     api_override: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     if not simulate_error:
+        edit = _parse_element_edit(task) if not rejection_comment else None
+        if edit and (task.get("change") or "").strip() == (task.get("source_message") or "").strip():
+            try:
+                changes = element_edits.apply(edit, workspace_files, _element_edit_color(edit))
+            except ValueError as error:
+                raise ollama_agent.AgentError(str(error)) from error
+            if not changes:
+                raise ollama_agent.AgentError("Эта правка уже есть на сайте.")
+            if not changes.keys() <= set(task.get("files") or []):
+                raise ollama_agent.AgentError("Заново уточните карточку, чтобы подтвердить все файлы для правки.")
+            return {
+                "model_name": "Правила (точечная правка элементов)",
+                "summary": task.get("title") or "Изменил указанные элементы.",
+                "files": changes,
+            }
         link = stylesheet_links.requested_link(task) if not rejection_comment else None
         if link:
             stylesheet, page = link
