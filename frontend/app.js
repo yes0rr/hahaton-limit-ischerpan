@@ -5531,7 +5531,7 @@
               ${state.defaultAgentMode === "api" ? '<button type="button" class="btn btn-outline btn-xs" id="btnSiteSuggestions">Идеи ИИ</button>' : ""}
               ${hasPresets ? `<button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры<span class="desk-only"> T1-T8</span> ${state.examplesOpen ? "▴" : "▾"}</button>` : ""}
               <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobPickElem">${ICONS.crosshair}<span>Элемент</span></button>
-              <span class="composer-mode-badge" style="font-size:11.5px;color:var(--text-muted)" id="modeBadgeText">Режим: ${esc(getModeBadgeText())}</span>
+              <span class="composer-mode-badge" style="font-size:11.5px;color:var(--text-muted)" id="modeBadgeText" hidden>Режим: ${esc(getModeBadgeText())}</span>
             </div>
             ${state.composerAttachments && state.composerAttachments.length ? `<div class="composer-attachments">${state.composerAttachments.map((f, idx) => `<span class="composer-attach-chip${f.previewUrl ? " has-thumb" : ""}" title="${esc(f.name)}">${f.previewUrl ? `<img class="composer-attach-thumb" src="${esc(f.previewUrl)}" alt="${esc(f.name)}">` : ""}<span>${f.previewUrl ? "" : "📎 "}${esc(f.name)}</span><button type="button" class="composer-attach-remove" data-remove-attach="${idx}" aria-label="Удалить вложение">×</button></span>`).join("")}</div>` : ""}
             <form class="composer-bar" id="composerForm">
@@ -5584,7 +5584,7 @@
             <button type="button" class="btn btn-outline btn-sm" data-builder-view="preview">Превью</button>
             <button type="button" class="btn btn-outline btn-sm" data-builder-view="editor">Редактор</button>
           </div>` : ""}
-          <div class="preview-builder-row ${state.builderActive ? "is-open" : ""}">
+          <div class="preview-builder-row ${state.builderActive ? "is-open" : ""} ${state.builderMobileView === "preview" ? "show-mobile-preview" : ""}">
             <div class="preview-stage ${state.pickerActive || state.builderActive ? "picker-on" : ""}" data-scroll-key="preview-stage">
               <iframe
                 id="previewIframe"
@@ -7705,7 +7705,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
     }
 
     const fSel = document.getElementById("previewFileSel");
-    if (fSel) fSel.onchange = (e) => { closePickerMenu(); state.previewFile = e.target.value; state.previewNonce = Date.now(); render(); };
+    if (fSel) fSel.onchange = (e) => { closePickerMenu(); state.previewFile = e.target.value; state.previewNavigation = null; state.previewNonce = Date.now(); render(); };
     const wSel = document.getElementById("previewWidthSel");
     if (wSel) wSel.onchange = (e) => { closePickerMenu(); state.previewWidth = e.target.value; render(); };
     const tBefore = document.getElementById("tabPreviewBefore");
@@ -7847,10 +7847,11 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
     const builderRow = document.querySelector(".preview-builder-row.is-open");
     builderViews.forEach((button) => {
       button.onclick = () => {
-        builderRow?.classList.toggle("show-mobile-preview", button.dataset.builderView === "preview");
+        state.builderMobileView = button.dataset.builderView;
+        builderRow?.classList.toggle("show-mobile-preview", state.builderMobileView === "preview");
         builderViews.forEach((other) => other.setAttribute("aria-pressed", String(other === button)));
       };
-      button.setAttribute("aria-pressed", String(button.dataset.builderView === "editor"));
+      button.setAttribute("aria-pressed", String(button.dataset.builderView === (state.builderMobileView || "editor")));
     });
     const btnTogglePicker = document.getElementById("btnTogglePicker");
     if (btnTogglePicker) {
@@ -7871,7 +7872,10 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
       btnToggleBuilder.onclick = () => {
         closePickerMenu();
         state.builderActive = !state.builderActive;
-        if (state.builderActive) state.pickerActive = false;
+        if (state.builderActive) {
+          state.pickerActive = false;
+          state.builderMobileView = "editor";
+        }
         render();
       };
     }

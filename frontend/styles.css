@@ -5525,7 +5525,13 @@ textarea.q-answer-input {
   #previewWidthSel, #btnPreviewFullscreen { display: none; }
   #previewFileSel { max-width: 42vw; min-width: 110px; }
   .builder-mobile-views { display: flex; padding: 4px 8px; gap: 6px; }
-  .preview-builder-row.is-open:not(.show-mobile-preview) .preview-stage,
+  .preview-builder-row.is-open { position: relative; }
+  .preview-builder-row.is-open:not(.show-mobile-preview) .preview-stage {
+    position: absolute;
+    inset: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
   .preview-builder-row.is-open.show-mobile-preview .builder-panel { display: none !important; }
   .preview-builder-row.is-open.show-mobile-preview .preview-stage { display: flex; }
   .builder-chat-dock input { font-size: 16px; }

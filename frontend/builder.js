@@ -1706,6 +1706,7 @@
     bState.iframeReady = false;
     if (bState.sourceUrl === url && bState.changes.length) bState.replayOnReady = true;
     renderPanel();
+    if (bState.pendingUrl === url && bState.pendingIframe === iframe) return;
     const baseUrl = new URL(url, window.location.origin).href;
     if (builderHtmlCache.has(url)) {
       const cached = builderHtmlCache.get(url);
@@ -1717,11 +1718,15 @@
       return;
     }
     const seq = ++fetchSeq;
+    bState.pendingUrl = url;
+    bState.pendingIframe = iframe;
     fetch(url, { credentials: "same-origin" })
       .then(function (r) {
         if (r.status === 401 && !opts._demoRetried && hostApi && typeof hostApi.ensureDemoSession === "function") {
           return hostApi.ensureDemoSession().then(function (recovered) {
             if (recovered && seq === fetchSeq && bState.active) {
+              bState.pendingUrl = null;
+              bState.pendingIframe = null;
               loadIframeForBuilder(url, { _demoRetried: true });
               return null;
             }
@@ -1751,6 +1756,12 @@
       .catch(function () {
         if (seq !== fetchSeq) return;
         if (hostApi) hostApi.toast("Не удалось загрузить страницу в конструктор", "error");
+      })
+      .finally(function () {
+        if (seq === fetchSeq) {
+          bState.pendingUrl = null;
+          bState.pendingIframe = null;
+        }
       });
   }
 
@@ -2394,13 +2405,21 @@
       const lastSite = bState.siteId;
       const lastPage = bState.pageFile;
       bState.active = !!(opts && opts.active);
-      if (!bState.active) bState.iframeReady = false;
+      if (!bState.active) {
+        bState.iframeReady = false;
+        bState.pendingUrl = null;
+        bState.pendingIframe = null;
+        ++fetchSeq;
+      }
       bState.siteId = (opts && opts.siteId) || 1;
       bState.pageFile = (opts && opts.pageFile) || "index.html";
       if (!bState.active) {
         if (wasActive) {
           const iframe = document.getElementById("previewIframe");
-          if (iframe) iframe.removeAttribute("data-builder-url");
+          if (iframe) {
+            iframe.removeAttribute("data-builder-url");
+            iframe.removeAttribute("data-loaded-key");
+          }
         }
         renderPanel();
         return;
@@ -2415,6 +2434,7 @@
           selected: null, selectedList: [], blocksSummary: [], hints: [], blockHints: [],
           changes: [], undoCount: 0, generatedPage: null, chatMessages: [], replayOnReady: false,
           sourceUrl: "", originalHtml: "", hintsLoading: false, hintsAiLoading: false, iframeReady: false,
+          pendingUrl: null, pendingIframe: null,
         });
         bState.dismissedHintIds.clear();
       }

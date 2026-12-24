@@ -5,6 +5,7 @@
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -52,14 +53,23 @@ class ApiClient:
 class AuditFixesTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.sandbox = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.sandbox.cleanup)
+        server_root = Path(cls.sandbox.name)
+        for directory in ("backend", "frontend", "site_original", "data"):
+            shutil.copytree(
+                ROOT_DIR / directory, server_root / directory,
+                ignore=shutil.ignore_patterns("__pycache__", "*.db", "*.db-*", "*.sqlite*", ".git"),
+            )
         cls.port = int(os.environ.get("TEST_PORT", "18923"))
         cls.base_url = f"http://127.0.0.1:{cls.port}"
         env = os.environ.copy()
         env["PORT"] = str(cls.port)
+        env.pop("DATABASE_URL", None)
         # Если DATABASE_URL не задан, используем чистую временную SQLite БД через отдельную копию или чистый старт
         cls.proc = subprocess.Popen(
             [sys.executable, "-m", "backend.server"],
-            cwd=str(ROOT_DIR),
+            cwd=str(server_root),
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -748,7 +758,12 @@ class AuditFixesTest(unittest.TestCase):
 
     def test_21_c_stage1_attempt_files_lifecycle_and_backfill(self):
         import backend.db as db_mod
+        from unittest.mock import patch
 
+        db_path = Path(self.sandbox.name) / "data" / db_mod.DB_PATH.name
+        db_patch = patch.object(db_mod, "DB_PATH", db_path)
+        db_patch.start()
+        self.addCleanup(db_patch.stop)
         self.client.request("POST", "/api/sites/1/checkout", {"branch": "main"})
         t = self._make_and_accept_manual(
             "Stage1 attempt_files тест",

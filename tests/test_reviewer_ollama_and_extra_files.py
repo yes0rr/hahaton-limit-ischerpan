@@ -178,14 +178,17 @@ class ExtraFilesConfirmAcceptTest(unittest.TestCase):
         srv_mod.SITE_STAGING_DIR = sb_mod.SITE_STAGING_DIR
 
         git_ops.ensure_workspace_initialized()
-        db_mod.init_db()
+        db_mod.seed_preset_messages()
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), srv_mod.AppHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
         cls.base_url = f"http://127.0.0.1:{cls.server.server_port}"
         cls.client = ApiClient(cls.base_url)
-        st, _ = cls.client.request("POST", "/api/demo-login", {})
-        assert st == 200
+        st, _ = cls.client.request(
+            "POST", "/api/register",
+            {"name": "Tester", "email": "reviewer@example.com", "password": "StrongPassword123!"},
+        )
+        assert st == 201
 
     @classmethod
     def tearDownClass(cls):

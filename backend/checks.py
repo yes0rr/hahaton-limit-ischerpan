@@ -1,4 +1,6 @@
 import re
+from collections import Counter
+from html import unescape
 from typing import Any, Dict, List
 
 from . import page_creation
@@ -102,6 +104,15 @@ def _price_values(source: str):
     prices = re.findall(r"<[^>]+\bclass\s*=\s*['\"][^'\"]*\bprice\b[^'\"]*['\"][^>]*>\s*(\d+(?:[.,]\d+)?)", source, re.I)
     order = re.findall(r"\bdata-price\s*=\s*['\"](\d+(?:[.,]\d+)?)['\"]", source, re.I)
     return [[float(value.replace(",", ".")) for value in group] for group in (prices, order)]
+
+
+def _catalog_cards(source: str):
+    for match in re.finditer(r"<article\b[^>]*>[\s\S]*?</article\s*>", source, re.I):
+        card = match[0]
+        heading = re.search(r"<h[1-6]\b[^>]*>([\s\S]*?)</h[1-6]\s*>", card, re.I)
+        if heading:
+            title = unescape(re.sub(r"<[^>]+>", "", heading[1]))
+            yield " ".join(title.casefold().split()), card
 
 
 def run_auto_checks(
@@ -278,33 +289,44 @@ def run_auto_checks(
     confirmed_price = requested_price(str(task.get("change") or ""))
     price = confirmed_price if confirmed_price is not None else requested_price(original_request)
     add_position = re.search(r"\bдобав\w*\b.{0,45}\b(?:позици|блюд|напиток|товар)\w*", original_request, re.I)
+    price_target = re.search(r"\bцен[уыа]\s+([^!\n]{1,90}?)\s+на\s+[-−–]?\d", original_request, re.I)
+    product = " ".join(price_target[1].strip(" «»\"'").casefold().split()) if price_target else ""
+    old_titles, new_titles = Counter(), Counter()
     for name in changed_files:
         if not name.lower().endswith((".html", ".htm")):
             continue
         old, new = base_files.get(name, ""), proposed_files.get(name, "")
-        old_prices, old_order = _price_values(old)
-        new_prices, new_order = _price_values(new)
-        if price is not None and old_prices:
+        old_cards, new_cards = list(_catalog_cards(old)), list(_catalog_cards(new))
+        if add_position:
+            old_titles.update(title for title, _ in old_cards)
+            new_titles.update(title for title, _ in new_cards)
+
+        if price is None:
+            continue
+        old_product = [card for title, card in old_cards if title == product]
+        if len(old_product) == 1:
+            new_product = [card for title, card in new_cards if title == product]
+            display_price, order_price = _price_values(new_product[0]) if len(new_product) == 1 else ([], [])
+            _, old_order = _price_values(old_product[0])
+            valid = price > 0 and display_price == [price] and (not old_order or order_price == [price])
+        else:
+            old_prices, old_order = _price_values(old)
+            if not old_prices:
+                continue
+            new_prices, new_order = _price_values(new)
             valid = price > 0 and new_prices.count(price) > old_prices.count(price)
             if old_order and old_prices == old_order:
                 valid = valid and new_prices == new_order
-            results.append({
-                "id": f"price_integrity:{name}", "title": "Цена в карточках и заказе",
-                "status": "pass" if valid else "fail",
-                "detail": f"Проверьте запрошенную цену и её значение в data-price в {name}." if not valid else f"Цена проверена в {name}.",
-            })
-        if add_position:
-            cards = r"<article\b[^>]*>[\s\S]*?<h[1-6]\b[^>]*>\s*([^<]+)"
-            old_titles = re.findall(cards, old, re.I)
-            new_titles = re.findall(cards, new, re.I)
-            if old_titles and new_titles != old_titles:
-                from collections import Counter
-                valid = len(new_titles) > len(old_titles) and not (Counter(old_titles) - Counter(new_titles))
-                if not valid:
-                    results.append({
-                        "id": f"preserve_cards:{name}", "title": "Сохранность существующих позиций",
-                        "status": "fail", "detail": f"Добавление позиции должно сохранить существующие карточки в {name}.",
-                    })
+        results.append({
+            "id": f"price_integrity:{name}", "title": "Цена в карточках и заказе",
+            "status": "pass" if valid else "fail",
+            "detail": f"Проверьте запрошенную цену и её значение в data-price в {name}." if not valid else f"Цена проверена в {name}.",
+        })
+    if add_position and old_titles and (sum(new_titles.values()) <= sum(old_titles.values()) or old_titles - new_titles):
+        results.append({
+            "id": "preserve_cards:catalog", "title": "Сохранность существующих позиций",
+            "status": "fail", "detail": "Добавление позиции должно сохранить существующие карточки.",
+        })
 
     xss_files = []
     for f in changed_files:

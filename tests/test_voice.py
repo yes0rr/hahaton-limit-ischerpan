@@ -45,16 +45,17 @@ class VoiceEndpointTest(unittest.TestCase):
         cls.thread.start()
 
         # Регистрируем тестового пользователя и сохраняем сессионную куку
-        status, data, headers = cls._raw_request(
-            "POST",
-            "/api/register",
-            body=json.dumps({
-                "email": "voice_tester@example.com",
-                "name": "Voice Tester",
-                "password": "StrongPassword123!",
-            }).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-        )
+        with mock.patch.object(backend_server, "check_register_rate_limit", return_value=True):
+            status, data, headers = cls._raw_request(
+                "POST",
+                "/api/register",
+                body=json.dumps({
+                    "email": "voice_tester@example.com",
+                    "name": "Voice Tester",
+                    "password": "StrongPassword123!",
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
         assert status in (200, 201), f"register failed: {status} {data}"
         set_cookie = headers.get("Set-Cookie", "")
         cls.auth_cookie = set_cookie.split(";", 1)[0]
@@ -145,7 +146,8 @@ class VoiceEndpointTest(unittest.TestCase):
                 headers={"Cookie": self.auth_cookie, "Content-Type": "audio/webm"},
             )
             self.assertEqual(status, 503)
-            self.assertIn("pip install faster-whisper", data.get("error", ""))
+            self.assertIn("распознавание речи недоступно", data.get("error", ""))
+        self.assertNotIn("pip install", data.get("error", ""))
 
     def test_corrupted_audio_returns_400(self):
         if not backend_speech.is_library_installed():

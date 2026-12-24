@@ -163,7 +163,7 @@ class PanelUxBackendTest(unittest.TestCase):
             self.assertTrue(bool(sc_on))
 
     def test_05_demo_cannot_see_other_users_sites_or_reset_database(self):
-        with mock.patch.dict(os.environ, {"ENABLE_DEMO_LOGIN": "1"}):
+        with mock.patch.dict(os.environ, {"ENABLE_DEMO_LOGIN": "1"}), mock.patch.object(server, "check_register_rate_limit", return_value=True):
             status, demo, cookie = self._req("POST", "/api/demo-login", {})
             self.assertEqual(status, 200)
             demo_id = demo["user"]["id"]
