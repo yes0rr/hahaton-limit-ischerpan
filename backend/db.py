@@ -618,12 +618,15 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE archived_sites ADD COLUMN IF NOT EXISTS archived_by INTEGER REFERENCES users(id) ON DELETE SET NULL")
                 conn.execute("ALTER TABLE archived_sites ADD COLUMN IF NOT EXISTS archived_at TEXT NOT NULL DEFAULT ''")
                 conn.execute("ALTER TABLE constructor_drafts ADD COLUMN IF NOT EXISTS chat_history_json TEXT NOT NULL DEFAULT '[]'")
+                conn.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
             else:
                 conn.executescript(_SQLITE_SCHEMA_SCRIPT)
                 # Мягкая миграция, если БД была создана ранее без site_id / in_chat
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
                 if "site_id" not in cols:
                     conn.execute("ALTER TABLE tasks ADD COLUMN site_id INTEGER DEFAULT 1")
+                if "user_id" not in cols:
+                    conn.execute("ALTER TABLE tasks ADD COLUMN user_id INTEGER")
                 arch_cols = {r[1] for r in conn.execute("PRAGMA table_info(archived_sites)").fetchall()}
                 if "archived_by" not in arch_cols:
                     conn.execute("ALTER TABLE archived_sites ADD COLUMN archived_by INTEGER")
@@ -996,6 +999,19 @@ def create_site(name: str, domain: str = "", description: str = "", owner_user_i
         conn.close()
 
 
+def rename_site(site_id: int, new_name: str) -> Optional[Dict[str, Any]]:
+    clean = (new_name or "").strip()[:120]
+    if not clean:
+        raise ValueError("Название сайта не может быть пустым.")
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute("UPDATE sites SET name = ? WHERE id = ?", (clean, int(site_id)))
+        return get_site(int(site_id))
+    finally:
+        conn.close()
+
+
 def add_audit(
     task_id: int,
     event_type: str,
@@ -1058,7 +1074,7 @@ def add_site_audit(
         conn.close()
 
 
-def list_site_audit(site_id: int, limit: int = 150) -> List[Dict[str, Any]]:
+def list_site_audit(site_id: int, limit: int = 150, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
     conn = get_conn()
     try:
         sid = int(site_id or 1)
@@ -1068,22 +1084,22 @@ def list_site_audit(site_id: int, limit: int = 150) -> List[Dict[str, Any]]:
                    t.title AS task_title, t.source_message_id AS task_code
             FROM audit_log a
             JOIN tasks t ON t.id = a.task_id
-            WHERE t.site_id = ?
+            WHERE t.site_id = ? AND (? IS NULL OR a.user_id = ? OR (a.user_id IS NULL AND t.user_id = ?))
             ORDER BY a.created_at DESC, a.id DESC
             LIMIT ?
             """,
-            (sid, limit),
+            (sid, user_id, user_id, user_id, limit),
         ).fetchall()
         site_rows = conn.execute(
             """
             SELECT s.id, s.task_id, s.user_id, s.event_type, s.actor, s.message, s.details_json, s.created_at,
                    '' AS task_title, '' AS task_code
             FROM site_audit_log s
-            WHERE s.site_id = ?
+            WHERE s.site_id = ? AND (? IS NULL OR s.user_id = ?)
             ORDER BY s.created_at DESC, s.id DESC
             LIMIT ?
             """,
-            (sid, limit),
+            (sid, user_id, user_id, limit),
         ).fetchall()
         items: List[Dict[str, Any]] = []
         for r in list(task_rows) + list(site_rows):
@@ -1159,12 +1175,16 @@ def _row_to_attempt(row: Any, site_slug: str = PRIMARY_SITE_SLUG) -> Dict[str, A
     }
 
 
-def list_tasks(site_id: Optional[int] = None, include_details: bool = False) -> List[Dict[str, Any]]:
+def list_tasks(site_id: Optional[int] = None, include_details: bool = False, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
     conn = get_conn()
     try:
         slug_map = {r["id"]: r["slug"] for r in conn.execute("SELECT id, slug FROM sites").fetchall()}
-        if site_id is not None:
+        if site_id is not None and user_id is not None:
+            rows = conn.execute("SELECT * FROM tasks WHERE site_id = ? AND (user_id = ? OR (user_id IS NULL AND source_message_id LIKE ?)) ORDER BY id ASC", (site_id, user_id, "T%")).fetchall()
+        elif site_id is not None:
             rows = conn.execute("SELECT * FROM tasks WHERE site_id = ? ORDER BY id ASC", (site_id,)).fetchall()
+        elif user_id is not None:
+            rows = conn.execute("SELECT * FROM tasks WHERE (user_id = ? OR (user_id IS NULL AND source_message_id LIKE ?)) ORDER BY id ASC", (user_id, "T%")).fetchall()
         else:
             rows = conn.execute("SELECT * FROM tasks ORDER BY id ASC").fetchall()
         tasks = []
@@ -1202,12 +1222,16 @@ def list_tasks(site_id: Optional[int] = None, include_details: bool = False) -> 
         conn.close()
 
 
-def get_task_detail(task_id: int) -> Optional[Dict[str, Any]]:
+def get_task_detail(task_id: int, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
     conn = get_conn()
     try:
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         if not row:
             return None
+        if user_id is not None:
+            row_uid = row["user_id"] if "user_id" in row.keys() else None
+            if row_uid is not None and int(row_uid) != int(user_id):
+                return None
         srow = conn.execute("SELECT slug FROM sites WHERE id = ?", (row["site_id"] or 1,)).fetchone()
         slug = srow["slug"] if srow else PRIMARY_SITE_SLUG
         task = _row_to_task(row, slug)
@@ -1462,10 +1486,10 @@ def create_custom_task(
             task_id = conn.insert_returning_id(
                 """
                 INSERT INTO tasks (
-                    site_id, in_chat, source_message_id, source_message, clarity, status, created_at, updated_at
-                ) VALUES (?, 1, ?, ?, 'запрос в чате', 'draft', ?, ?)
+                    site_id, user_id, in_chat, source_message_id, source_message, clarity, status, created_at, updated_at
+                ) VALUES (?, ?, 1, ?, ?, 'запрос в чате', 'draft', ?, ?)
                 """,
-                (site_id, msg_id, message.strip(), ts, ts),
+                (site_id, user_id, msg_id, message.strip(), ts, ts),
             )
             conn.execute(
                 """

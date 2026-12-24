@@ -338,6 +338,7 @@
     lastFocusedQuestion: null, // { page, selector, tag, text, outerHtml, autoPrefix }
 
     composerText: "",
+    composerAttachments: [],
     pendingUserMessage: "",
     chatError: "",
     answerDrafts: {},
@@ -1420,7 +1421,7 @@
       title: isPrivacy ? "Политика конфиденциальности" : "Условия использования",
       bodyHtml: `
         <p style="margin:0;color:var(--text-secondary)">
-          Это хакатон-прототип Site4Site. Учётные записи хранятся в базе данных сервера: пароль сохраняется только в виде хеша scrypt со случайной солью, а сессия передаётся через cookie HttpOnly. В браузере (localStorage) хранятся только тема, аватар и настройки интерфейса; ключ API модели хранится в sessionStorage текущей вкладки.
+          Это хакатон-прототип Site4Site. Учётные записи хранятся в базе данных сервера: пароль сохраняется только в виде хеша scrypt со случайной солью, а сессия передаётся через cookie HttpOnly. В браузере (localStorage) хранятся только тема, аватар и настройки интерфейса; параметры ИИ-модели настраиваются на сервере.
         </p>
       `,
       footHtml: '<button type="button" class="btn btn-blue btn-sm" id="legalOkBtn">Понятно</button>',
@@ -1754,8 +1755,9 @@
           <div class="stat-box"><div class="stat-val">${esc(s.avg_attempts ?? 0)}</div><div class="stat-lbl">Среднее попыток</div></div>
         </div>
         <div>
-          <div style="font-weight:700;margin-bottom:6px">Текст отчёта для заказчика</div>
-          <textarea class="textarea" rows="11" readonly id="reportMarkdown">${esc(rep.markdown || "")}</textarea>
+          <div style="font-weight:700;margin-bottom:8px">Отчёт для заказчика</div>
+          ${Array.isArray(rep.items) && rep.items.length ? `<div class="report-list">${rep.items.map((it) => `<div class="report-item-card"><div class="report-item-title">${esc(it.index)}. ${esc(it.title)}</div><div class="report-item-meta"><b>Что сделано:</b> ${esc(it.change || "Правка применена")}</div>${it.files && it.files.length ? `<div class="report-item-meta"><b>Страницы:</b> ${esc(it.files.join(", "))}</div>` : ""}${it.checks && it.checks.length ? `<ul class="report-item-checks">${it.checks.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}</div>`).join("")}</div>` : `<div class="report-item-card">${esc(rep.plain_text || rep.markdown || "Пока нет принятых правок.")}</div>`}
+          <textarea id="reportMarkdown" style="display:none" readonly>${esc(rep.plain_text || rep.markdown || "")}</textarea>
         </div>
       `,
       footHtml: `
@@ -1781,6 +1783,8 @@
     task_confirmed: "Карточка подтверждена",
     card_updated: "Карточка обновлена",
     clarified: "Агент задал вопросы",
+    question_answered: "Ответ на уточнение",
+    site_renamed: "Сайт переименован",
     agent_started: "Запущен агент",
     attempt_ready: "Попытка готова",
     attempt_accepted: "Правка принята",
@@ -2936,6 +2940,12 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      const mRoot = document.getElementById("modalRoot");
+      if (mRoot && mRoot.innerHTML.trim()) {
+        e.preventDefault();
+        closeModal();
+        return;
+      }
       if (state.builderActive) {
         e.preventDefault();
         exitBuilderMode();
@@ -3020,7 +3030,23 @@
       }
     }
 
-    if (!text && !picked) return;
+    const attachments = Array.isArray(state.composerAttachments) ? state.composerAttachments.slice() : [];
+    if (!text && !picked && !attachments.length) return;
+    if (attachments.length) {
+      const attachLines = attachments.map((a) => {
+        if (a.text) return `[Вложение: ${a.name}]
+${a.text}`;
+        return `[Вложение: ${a.name} (${Math.max(1, Math.round((a.size || 0) / 1024))} КБ)]`;
+      });
+      text = text ? (text + "
+
+" + attachLines.join("
+
+")) : attachLines.join("
+
+");
+      state.composerAttachments = [];
+    }
     if (picked) {
       const refLine = formatElementReferenceLine(picked);
       if (!text) {
@@ -3548,11 +3574,7 @@
 
             ${state.demoLoginEnabled ? `<button type="button" class="btn btn-outline btn-full" id="btnGuestLogin" ${state.authSubmitting ? "disabled" : ""}>Войти в демо</button><p class="auth-lead demo-login-note">Откроется общая учебная копия сайта «Центр „Открытый город“».</p>` : ""}
 
-            <div class="auth-divider">или продолжить с</div>
-            <div class="oauth-grid">
-              <button type="button" class="btn btn-outline oauth-vk" id="oauthVk">${ICONS.vk}<span>ВКонтакте</span></button>
-              <button type="button" class="btn btn-outline oauth-ya" id="oauthYandex">${ICONS.yandex}<span>Яндекс</span></button>
-            </div>
+
           </section>
 
           <aside class="auth-aside">
@@ -4246,7 +4268,7 @@
             <span class="example-id">${esc(t.source_message_id || ("#" + t.id))}</span>
             <span style="flex:1">
               <span>${esc(t.source_message)}</span>
-              <span class="status-badge ${esc(t.status)}" style="margin-left:6px">${esc(statusLabel(t.status))}</span>
+              
             </span>
           </button>
         `).join("")}
@@ -4355,8 +4377,9 @@
               <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobPickElem">${ICONS.crosshair}<span>Элемент</span></button>
               <span class="composer-mode-badge" style="font-size:11.5px;color:var(--text-muted)" id="modeBadgeText">Режим: ${esc(getModeBadgeText())}</span>
             </div>
+            ${state.composerAttachments && state.composerAttachments.length ? `<div class="composer-attachments">${state.composerAttachments.map((f, idx) => `<span class="composer-attach-chip" title="${esc(f.name)}"><span>📎 ${esc(f.name)}</span><button type="button" class="composer-attach-remove" data-remove-attach="${idx}" aria-label="Удалить вложение">×</button></span>`).join("")}</div>` : ""}
             <form class="composer-bar" id="composerForm">
-              <span class="composer-clip" style="color:var(--text-muted)">${ICONS.clip}</span>
+              <button type="button" class="composer-clip-btn" id="btnComposerAttach" title="Прикрепить файл (текст, код, изображение)" ${state.busy ? "disabled" : ""}>${ICONS.clip}</button><input type="file" id="composerFileInput" multiple accept=".txt,.md,.html,.htm,.css,.js,.json,.csv,.svg,.png,.jpg,.jpeg,.webp" style="display:none" />
               <textarea id="composerInput" rows="1" placeholder="Что изменить?" ${state.busy ? "disabled" : ""}>${esc(state.composerText)}</textarea>
               ${window.NMVoice ? window.NMVoice.renderButtonHtml("btnComposerMic", "Голосовой ввод в чат") : ""}
               <button type="submit" class="send-btn" ${state.busy ? "disabled" : ""} aria-label="Отправить">${ICONS.send}</button>
@@ -4400,6 +4423,7 @@
             </div>
           </div>
 
+          ${state.previewTab === "before" && lastAtt ? '<div class="preview-before-banner">Версия ДО правки (текущий сайт)</div>' : ""}
           <div class="preview-builder-row ${state.builderActive ? "is-open" : ""}">
             <div class="preview-stage ${state.pickerActive || state.builderActive ? "picker-on" : ""}" data-scroll-key="preview-stage">
               <iframe
@@ -4448,7 +4472,7 @@
           <div class="site-meta">${ICONS.calendar}<span>${changesText}</span></div>
           <span class="workcopy-badge">Рабочая копия</span>
           <div class="site-row-actions">
-            <button type="button" class="btn btn-outline btn-sm" disabled title="Скоро (сервер пока не поддерживает переименование)">${ICONS.edit}<span>Переименовать</span></button>
+            <button type="button" class="btn btn-outline btn-sm" data-rename-site="${s.id}" title="Переименовать сайт">${ICONS.edit}<span>Переименовать</span></button>
             <button type="button" class="btn btn-danger-outline btn-sm" data-delete-site="${s.id}">${ICONS.trash}<span>Удалить</span></button>
           </div>
         </div>
@@ -4608,7 +4632,7 @@
           <div class="page-head">
             <div>
               <div style="display:flex;align-items:center;gap:8px"><button type="button" class="btn btn-outline btn-xs mobile-menu-btn" id="btnMobileMenu" aria-label="Открыть меню">☰ Меню</button><h1>Настройки</h1></div>
-              <p>Управляйте профилем, рабочим пространством и параметрами ИИ-агента</p>
+              <p>Управляйте рабочим пространством, темой и параметрами ИИ-агента</p>
             </div>
           </div>
 
@@ -4717,7 +4741,7 @@
             <span class="mob-drawer-ico">${ICONS.building}</span>
             <span class="mob-drawer-copy">
               <strong>${esc(s2.name)}</strong>
-              <small>${esc(s2.domain || "local")} · ${(s2.allowed_files && s2.allowed_files.length) || 6} файлов</small>
+              <small>${esc(s2.domain || "local")} · ${(() => { const n = (s2.allowed_files && s2.allowed_files.length) || 6; return n + " " + (n % 10 === 1 && n % 100 !== 11 ? "файл" : (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? "файла" : "файлов")); })()}</small>
             </span>
             <span class="status-badge live">живая</span>
           </button>
@@ -5543,7 +5567,41 @@
         state.onboarded = true;
         localStorage.setItem(STORAGE_ONBOARDED, "1"); syncUserSettingsToDb({ onboarded: true });
         state.route = "workspace";
+        if (window.location.hash !== "#/workspace") window.location.hash = "#/workspace";
         await withBusy("Открываю сайт...", () => loadServerState(sid));
+      };
+    });
+    document.querySelectorAll("[data-rename-site]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const sid = Number(btn.getAttribute("data-rename-site"));
+        const siteObj = state.sites.find((x) => x.id === sid);
+        if (!siteObj) return;
+        openModal({
+          title: "Переименовать сайт",
+          bodyHtml: `<div class="field"><label for="renameSiteInput">Новое название</label><input id="renameSiteInput" class="input" type="text" maxlength="120" value="${esc(siteObj.name || "")}" /></div><div id="renameSiteErr" style="color:var(--red);font-size:12.5px;margin-top:6px"></div>`,
+          footHtml: `<button type="button" class="btn btn-outline btn-sm" id="renameSiteCancel">Отмена</button><button type="button" class="btn btn-blue btn-sm" id="renameSiteSave">Сохранить</button>`,
+          onMount: () => {
+            const inp = document.getElementById("renameSiteInput");
+            const errEl = document.getElementById("renameSiteErr");
+            if (inp) { inp.focus(); inp.select(); }
+            document.getElementById("renameSiteCancel").onclick = closeModal;
+            const doSave = async () => {
+              const val = (inp ? inp.value : "").trim();
+              if (!val) { if (errEl) errEl.textContent = "Введите название сайта."; return; }
+              try {
+                await api(`/api/sites/${sid}`, { method: "PATCH", body: JSON.stringify({ name: val }) });
+                closeModal();
+                toast("Название сайта обновлено", "success");
+                await loadServerState(state.activeSiteId || sid);
+              } catch (err) {
+                if (errEl) errEl.textContent = err.message || "Не удалось переименовать сайт.";
+              }
+            };
+            document.getElementById("renameSiteSave").onclick = doSave;
+            if (inp) inp.onkeydown = (ke) => { if (ke.key === "Enter") { ke.preventDefault(); doSave(); } };
+          },
+        });
       };
     });
     document.querySelectorAll("[data-select-task]").forEach((el) => {
@@ -5689,6 +5747,46 @@
         handleSendComposer();
       };
     }
+    const btnAttach = document.getElementById("btnComposerAttach");
+    const fileInput = document.getElementById("composerFileInput");
+    if (btnAttach && fileInput) {
+      btnAttach.onclick = () => { if (!state.busy) fileInput.click(); };
+      fileInput.onchange = async () => {
+        const files = Array.from(fileInput.files || []);
+        fileInput.value = "";
+        if (!files.length) return;
+        state.chatError = "";
+        for (const f of files) {
+          if ((state.composerAttachments || []).length >= 5) {
+            state.chatError = "Можно прикрепить не более 5 файлов за раз.";
+            break;
+          }
+          if (f.size > 5 * 1024 * 1024) {
+            state.chatError = `Файл «${f.name}» больше 5 МБ.`;
+            continue;
+          }
+          const isImg = /^image\//i.test(f.type) || /\.(png|jpe?g|webp|gif|svg)$/i.test(f.name);
+          let excerpt = "";
+          if (!isImg) {
+            try {
+              const rawTxt = await f.text();
+              excerpt = rawTxt.slice(0, 3500);
+            } catch (_) { excerpt = ""; }
+          }
+          state.composerAttachments.push({ name: f.name, size: f.size, isImage: isImg, text: excerpt });
+        }
+        render();
+      };
+    }
+    document.querySelectorAll("[data-remove-attach]").forEach((btn) => {
+      btn.onclick = () => {
+        const idx = Number(btn.getAttribute("data-remove-attach"));
+        if (Number.isInteger(idx) && idx >= 0) {
+          state.composerAttachments.splice(idx, 1);
+          render();
+        }
+      };
+    });
 
     // Task actions inside chat
     const task = getActiveTask();

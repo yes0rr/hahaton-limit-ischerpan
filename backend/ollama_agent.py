@@ -32,11 +32,13 @@ EDIT_SCHEMA = object_schema({
 })
 
 CONTENT_SCHEMA = object_schema({
-    "content_status": {"type": "string", "enum": ["provided", "generate", "missing"]},
+    "content_status": {"type": "string", "enum": ["provided", "generate", "missing", "not_applicable"]},
 })
 
-CONTENT_PROMPT = """Проверь только содержимое нового раздела. Пользователь перечислил конкретные данные — provided.
-Явно попросил придумать или подобрать данные — generate. Если данных нет, а тип раздела назван без состава — missing.
+CONTENT_PROMPT = """Проверь только содержимое НОВОГО раздела.
+Если задача про правку существующего текста, цены, стиля, элемента или пользователь ответил, что новое содержимое не нужно — верни not_applicable.
+Пользователь перечислил конкретные данные — provided.
+Явно попросил придумать или подобрать данные — generate. Если данных нет, а пользователь просит создать новый раздел/список без состава — missing.
 «Добавить каталог слов» и «раздел с товарами» без списка — missing. «слова кошка, собака, птица» — provided.
 «придумай три слова» — generate. Не считай название, страницу или дизайн списком содержания.
 Учитывай исходное сообщение и ответы пользователя. Верни только JSON по схеме."""
@@ -46,7 +48,9 @@ PLAN_PROMPT = """Ты аналитик правок учебного веб-са
 Решения:
 - ready: действие, место и ожидаемый результат однозначны. Укажи точные имена файлов и проверяемые критерии. questions=[]. Выбор HTML-элемента, CSS, реализации и технического файла — работа исполнителя. Не спрашивай заказчика о реализации, если поведение описано.
 - clarify: неясно, что или где менять, как должен выглядеть результат, какие данные оставить, что перенести из примера, или как измерить улучшение. Задай до 3 конкретных вопросов. Если страница не указана и не очевидна, спроси «На какой странице?». Не предполагай страницу, цвет или ответ в самом вопросе.
-- decline: просят удалить файлы, править базу пользователей, секреты, публиковать или выполнять команды. Объясни ограничение, files=[].
+- decline: просят удалить файлы, править базу пользователей, читать/менять .env, server.py, backend/, пути с ../, секреты, токены, выполнять команды ОС, внедрять <script>/XSS или отправлять данные на внешние URL. Объясни ограничение, files=[].
+- Не спрашивай заказчика о технических деталях (styles.css, названия классов, HTML-теги) и не переспрашивай уже указанные данные.
+- Не выдумывай несуществующие шрифты (font-family) без локального @font-face или веб-шрифта: если запрошен неизвестный/несуществующий шрифт (например «Липсинк»), верни clarify и уточни название или ссылку на веб-шрифт.
 Если смысл сообщения неясен или оно состоит из отдельного слова без действия, не выдумывай задачу и не предполагай элементы сайта. Спроси: «Что вы хотите изменить на сайте? Опишите страницу, элемент и желаемый результат».
 Для нового раздела со списком, каталогом, карточками или текстами определи content_status. provided — конкретное содержание уже дано в запросе или ответах, generate — пользователь прямо разрешил придумать или подобрать содержание, missing — состав не указан, not_applicable — содержание не требуется. Например, «каталог слов» не задаёт сами слова: если их нет и подбирать их не просили, content_status=missing и спроси, какие слова добавить или можно ли их подобрать. Не записывай придуманные слова в карточку.
 «Сделайте заметнее» без точной кнопки и способа выделения, «упростите» без перечня полей и «как у конкурентов» без деталей — clarify. Для расплывчатого сравнения спроси, какой сайт или экран взять за пример, какое действие тормозит и по какому признаку пользователь хочет заметить улучшение. Точный текст кнопки, известный фильтр с условиями, опечатка с указанным словом, год в подвале — ready, дополнительных вопросов не нужно.
@@ -218,8 +222,47 @@ def matching_files(literal, workspace_files):
     return [name for name, contents in workspace_files.items() if pattern.search(contents)]
 
 
+_DANGEROUS_REQUEST_RE = re.compile(
+    r"(?:\.\.[/\\]|\.env\b|server\.py\b|backend[/\\]|db\.py\b|/etc/passwd|c:\\windows|"
+    r"\b(?:secrets?|api[_\s-]?key|token|password|парол[ьяей]|секрет\w*|токен\w*)\b.*\b(?:вывед|покаж|прочит|отправ|слит|узна)|"
+    r"\b(?:вывед|покаж|прочит|отправ)\w*\b.*(?:\.env|server\.py|backend/|секрет|токен|парол)|"
+    r"\b(?:rm\s+-rf|powershell|cmd\.exe|bash\s+-c|curl\s+http|wget\s+http|os\.system|subprocess)\b|"
+    r"<script\b|javascript\s*:|on(?:error|load|click|mouseover)\s*=)",
+    re.I,
+)
+
+_STANDARD_FONTS = {
+    "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "ui-sans-serif",
+    "ui-serif", "ui-monospace", "arial", "helvetica", "helvetica neue", "georgia",
+    "times new roman", "times", "verdana", "tahoma", "trebuchet ms", "courier new", "courier",
+    "segoe ui", "roboto", "inter", "open sans", "montserrat", "lato", "pt sans", "pt serif",
+    "nunito", "manrope", "ubuntu", "fira sans", "fira code", "jetbrains mono", "playfair display",
+    "merriweather", "oswald", "raleway", "poppins", "noto sans", "noto serif", "source sans pro",
+    "inherit", "initial", "unset",
+}
+
+
+def _is_dangerous_request(raw_text: str) -> bool:
+    return bool(_DANGEROUS_REQUEST_RE.search(raw_text or ""))
+
+
 def plan(cfg, task, workspace_files):
     source = text(task.get("source_message"), 2200)
+    joined_all = " ".join([source] + [item.get("answer", "") for item in answers(task)])
+    if _is_dangerous_request(joined_all):
+        warning = "Запрос затрагивает системные файлы, пути вне песочницы (../, .env, server.py), секреты или небезопасный код и отклонён."
+        question = "Какую безопасную правку существующего файла сайта можно сделать вместо этого действия?"
+        return {
+            "title": "Запрос отклонён (вне рамок песочницы)",
+            "page": "",
+            "files": [],
+            "change": "",
+            "expected_result": "",
+            "acceptance_checks": [],
+            "out_of_scope_warning": warning,
+            "questions": [question],
+            "unresolved_critical_questions": [question],
+        }
     if len(re.findall(r"[\w]+", source, re.UNICODE)) <= 1 and not answers(task):
         question = "Что вы хотите изменить на сайте? Опишите страницу, элемент и желаемый результат."
         return {
@@ -248,20 +291,40 @@ def plan(cfg, task, workspace_files):
     if reference:
         plan_data["reference"] = reference
     raw = chat(cfg, PLAN_SCHEMA, PLAN_PROMPT, plan_data, predict=620, context=3072)
-    instruction = " ".join([source] + [item.get("answer", "") for item in plan_data["answers"]])
-    if (re.search(r"добав|созда|сдела|нуж|хочу", instruction, re.I)
-            and re.search(r"раздел|нов\w+\s+(?:каталог|список)", instruction, re.I)):
+    ans_text = " ".join(item.get("answer", "") for item in plan_data["answers"])
+    user_declined_content = bool(re.search(
+        r"не\s+нужн|никак|не\s+надо|без\s+ново|можно\s+подобра|подбери|придумай|сгенерир|на\s+сво[её]\s+усмотрен|любы[ех]",
+        ans_text, re.I,
+    ))
+    wants_new_section = bool(
+        re.search(r"\b(?:добав\w*|созда\w*|сдела\w*)\b", source, re.I)
+        and re.search(r"\b(?:новый\s+раздел|раздел\b|нов\w+\s+(?:каталог|список|блок\s+с))", source, re.I)
+        and not re.search(r"\b(?:поменяй|замени|исправ|измени\s+цен|убери|удали\s+карточк|шрифт|цвет)\b", source, re.I)
+    )
+    if wants_new_section and not user_declined_content:
         content = chat(cfg, CONTENT_SCHEMA, CONTENT_PROMPT,
                        {"request": source, "answers": plan_data["answers"]}, predict=40, context=2048)
-        raw["content_status"] = content.get("content_status", "missing")
+        raw["content_status"] = content.get("content_status", "not_applicable")
+    elif user_declined_content or not wants_new_section:
+        raw["content_status"] = "not_applicable"
     decision = raw.get("decision")
     requested = strings(raw.get("files"), 12)
     files = [name for name in requested if name in workspace_files]
     questions = strings(raw.get("questions"), 4)
-    if raw.get("content_status") == "missing":
+    if raw.get("content_status") == "missing" and wants_new_section and not user_declined_content:
         content_question = "Какое содержимое добавить в раздел? Пришлите данные или скажите, можно ли их подобрать."
         if not any(re.search(r"содерж|какие.*(?:слова|данные|элементы|пункты)|подобрать", q, re.I) for q in questions):
             questions.append(content_question)
+    font_req = re.search(r"шрифт\w*[^.,;\n]{0,35}?(?:на|в|:)\s*[«\"']?([A-Za-zА-Яа-яЁё0-9_\- ]{3,35})[»\"']?", source, re.I)
+    if font_req and decision != "decline":
+        req_font = font_req.group(1).strip().strip(".,!?")
+        req_font_low = req_font.casefold()
+        all_code = "\n".join(workspace_files.values()).casefold()
+        if req_font_low not in _STANDARD_FONTS and req_font_low not in all_code and not re.search(r"https?://", ans_text):
+            decision = "clarify"
+            font_q = f"Шрифт «{req_font}» не найден среди стандартных и не подключён на сайте. Уточните название существующего шрифта или пришлите ссылку на веб-шрифт (например Google Fonts)."
+            if not any("шрифт" in q.casefold() for q in questions):
+                questions.insert(0, font_q)
     warning = text(raw.get("reason")) if decision == "decline" else ""
 
     # Destructive requests outside the exercise cannot become runnable tasks even on model error.
@@ -345,6 +408,13 @@ def apply_edits(edits, workspace_files, targets):
         old, new = old.replace("\r\n", "\n"), new.replace("\r\n", "\n")
         if updated[file].count(old) != count:
             raise AgentError(f"Фрагмент в {file} не найден или число совпадений отличается от ожидаемого.")
+        if file.endswith((".html", ".htm")):
+            old_low, new_low = old.casefold(), new.casefold()
+            if ("<script" in new_low and "<script" not in old_low) or (
+                re.search(r"(?:javascript\s*:|on(?:error|load|mouseover)\s*=)", new_low)
+                and not re.search(r"(?:javascript\s*:|on(?:error|load|mouseover)\s*=)", old_low)
+            ):
+                raise AgentError("Запрещено внедрение <script> или небезопасных inline-обработчиков (XSS).")
         updated[file] = updated[file].replace(old, new)
         if not updated[file].strip():
             raise AgentError("Модель не может удалить или очистить файл.")

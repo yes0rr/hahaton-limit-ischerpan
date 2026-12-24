@@ -23,7 +23,7 @@ MAX_AUDIO_BYTES = 10 * 1024 * 1024  # 10 МБ
 MAX_AUDIO_DURATION_SEC = 65.0  # ~60 сек + запас на контейнер
 TARGET_SAMPLE_RATE = 16000
 
-INSTALL_HINT = "Серверное распознавание не установлено: pip install faster-whisper"
+INSTALL_HINT = "Серверное распознавание речи сейчас недоступно. Используйте голосовой ввод браузера или текстовое поле."
 
 
 class VoiceError(Exception):

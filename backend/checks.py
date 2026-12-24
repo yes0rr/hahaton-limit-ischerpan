@@ -16,6 +16,13 @@ def evaluate_handover_gate(task: Dict[str, Any]) -> Dict[str, Any]:
     if task.get("out_of_scope_warning"):
         reasons.append(str(task["out_of_scope_warning"]))
 
+    joined_task_text = " ".join(
+        [str(task.get(k, "") or "") for k in ("source_message", "page", "change", "expected_result")]
+        + [str(f) for f in (task.get("files") or [])]
+    )
+    if re.search(r"(?:\.\.[/\\]|\.env\b|server\.py\b|backend[/\\]|db\.py\b|/etc/passwd|<script\b|javascript\s*:)", joined_task_text, re.I):
+        reasons.append("Запрос содержит недопустимые пути (../, .env, server.py, backend/) или небезопасный код (XSS).")
+
     if task.get("status") == "declined":
         reasons.append("Задача отклонена (вне рамок или небезопасна).")
 
@@ -36,8 +43,15 @@ def evaluate_handover_gate(task: Dict[str, Any]) -> Dict[str, Any]:
 
     unresolved = [q.strip() for q in (task.get("unresolved_critical_questions") or []) if str(q).strip()]
     if unresolved:
+        n = len(unresolved)
+        if n % 10 == 1 and n % 100 != 11:
+            q_word = f"{n} критический вопрос"
+        elif 2 <= n % 10 <= 4 and not (12 <= n % 100 <= 14):
+            q_word = f"{n} критических вопроса"
+        else:
+            q_word = f"{n} критических вопросов"
         reasons.append(
-            f"Остались нерешённые критические вопросы ({len(unresolved)} шт.) — уточните у заказчика и закройте их."
+            f"Остались нерешённые уточнения ({q_word}) — уточните у заказчика и закройте их."
         )
 
     if not task.get("human_confirmed"):
@@ -150,7 +164,7 @@ def run_auto_checks(
     for q in quoted:
         if f"«{q}» на" in combined_req or f"\"{q}\" на" in combined_req or f"опечатка: «{q}»" in task.get("source_message", ""):
             continue
-        if q in all_new_text:
+        if q in all_new_text and q not in found_targets:
             found_targets.append(q)
     if found_targets:
         results.append(
@@ -182,5 +196,60 @@ def run_auto_checks(
                 ),
             }
         )
+
+    xss_files = []
+    for f in changed_files:
+        if f.endswith((".html", ".htm")):
+            old_t = (base_files.get(f) or "").casefold()
+            new_t = (proposed_files.get(f) or "").casefold()
+            if ("<script" in new_t and new_t.count("<script") > old_t.count("<script")) or (
+                re.search(r"(?:javascript\s*:|on(?:error|load|mouseover)\s*=)", new_t)
+                and not re.search(r"(?:javascript\s*:|on(?:error|load|mouseover)\s*=)", old_t)
+            ):
+                xss_files.append(f)
+    if xss_files:
+        results.append({
+            "id": "xss_guard",
+            "title": "Защита от XSS-инъекций",
+            "status": "fail",
+            "detail": f"Обнаружено внедрение <script> или небезопасного inline-обработчика в: {', '.join(xss_files)}.",
+        })
+
+    known_fonts = {
+        "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "ui-sans-serif",
+        "ui-serif", "ui-monospace", "arial", "helvetica", "helvetica neue", "georgia",
+        "times new roman", "times", "verdana", "tahoma", "trebuchet ms", "courier new", "courier",
+        "segoe ui", "inherit", "initial", "unset", "-apple-system", "blinkmacsystemfont",
+    }
+    all_proposed = "\n".join(proposed_files.values())
+    declared_faces = {
+        m.strip(" '\"\t").casefold()
+        for m in re.findall(r"@font-face\s*\{[^}]*font-family\s*:\s*([^;}\n]+)", all_proposed, re.I | re.S)
+    }
+    linked_fonts = "\n".join(re.findall(r"<link\b[^>]*fonts\.googleapis\.com[^>]*>", all_proposed, re.I)).casefold()
+    unknown_fonts = []
+    for f in changed_files:
+        if f.endswith((".css", ".html", ".htm")):
+            old_ff = set(re.findall(r"font-family\s*:\s*([^;}\n]+)", base_files.get(f) or "", re.I))
+            new_ff = set(re.findall(r"font-family\s*:\s*([^;}\n]+)", proposed_files.get(f) or "", re.I))
+            for decl in (new_ff - old_ff):
+                for part in decl.split(","):
+                    fname = part.strip().strip("'\"").strip()
+                    low = fname.casefold()
+                    if not low or low.startswith("var("):
+                        continue
+                    if low in known_fonts or low in declared_faces:
+                        continue
+                    if low.replace(" ", "+") in linked_fonts or low in linked_fonts:
+                        continue
+                    if fname not in unknown_fonts:
+                        unknown_fonts.append(fname)
+    if unknown_fonts:
+        results.append({
+            "id": "font_exists",
+            "title": "Проверка существования шрифта",
+            "status": "fail",
+            "detail": f"Добавлен неподключённый или несуществующий шрифт: {', '.join(unknown_fonts[:4])}. Подключите @font-face / Google Fonts или используйте стандартный шрифт.",
+        })
 
     return results

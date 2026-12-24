@@ -322,6 +322,8 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .btn-green:hover:not(:disabled) { background: var(--green-hover); }
 .btn-blue { background: var(--blue); color: #ffffff; }
 .btn-blue:hover:not(:disabled) { background: var(--blue-hover); }
+.btn-primary { background: var(--blue); color: #ffffff; border-color: var(--blue); }
+.btn-primary:hover:not(:disabled) { background: var(--blue-hover); border-color: var(--blue-hover); }
 .btn-outline {
   background: var(--bg-surface);
   border-color: var(--border-strong);
@@ -4339,3 +4341,47 @@ body.mobile-drawer-open {
   .auth-header .brand-mark { font-size: 19px; font-style: normal; }
   .mob-brand-mark { font-size: 14px; font-style: normal; }
 }
+
+
+/* === QA fixes: attachments, preview banner, modal footer spacing, report cards, header overflow === */
+.composer-clip-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 32px; height: 32px; border-radius: 8px; border: none;
+  background: transparent; color: var(--text-muted); cursor: pointer;
+  flex-shrink: 0; transition: background 0.15s, color 0.15s;
+}
+.composer-clip-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-main); }
+.composer-clip-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.composer-attachments {
+  display: flex; flex-wrap: wrap; gap: 6px; padding: 0 0 8px 0;
+}
+.composer-attach-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 8px; border-radius: 999px; font-size: 12px;
+  background: var(--bg-soft, var(--bg-hover)); border: 1px solid var(--border-strong);
+  color: var(--text-main); max-width: 240px;
+}
+.composer-attach-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-attach-remove {
+  border: none; background: transparent; color: var(--text-muted);
+  cursor: pointer; padding: 0 2px; font-size: 14px; line-height: 1;
+}
+.composer-attach-remove:hover { color: var(--text-main); }
+.preview-before-banner {
+  padding: 5px 12px; font-size: 12px; font-weight: 600;
+  background: rgba(37, 99, 235, 0.12); color: var(--blue);
+  border-bottom: 1px solid rgba(37, 99, 235, 0.25); text-align: center;
+}
+.modal-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.report-list { display: flex; flex-direction: column; gap: 10px; max-height: 360px; overflow-y: auto; }
+.report-item-card {
+  padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border-strong);
+  background: var(--bg-surface); font-size: 13.5px;
+}
+.report-item-title { font-weight: 700; margin-bottom: 6px; color: var(--text-main); }
+.report-item-meta { font-size: 12.5px; color: var(--text-secondary); margin-bottom: 4px; }
+.report-item-checks { margin: 6px 0 0 18px; padding: 0; font-size: 12.5px; color: var(--text-secondary); }
+.preview-head, .chat-head { min-width: 0; }
+.preview-head-title, .chat-head-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.site-row { flex-wrap: wrap; min-width: 0; }
+.site-row-actions { flex-wrap: wrap; gap: 6px; }

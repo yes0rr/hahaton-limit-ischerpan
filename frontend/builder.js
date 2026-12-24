@@ -1974,7 +1974,7 @@
           : '') +
         '<div class="builder-mode-bar">' +
           '<button type="button" class="btn btn-xs ' + (bState.interactionMode === "drag" ? "btn-primary" : "btn-outline") + '" data-bd-mode="drag" title="На ПК тяните мышкой, на телефоне зажмите блок на 0,3 с или потяните за ручку">Перетаскивать</button>' +
-          '<button type="button" class="btn btn-xs ' + (bState.interactionMode === "select" ? "btn-primary" : "btn-outline") + '" data-bd-mode="select" title="Выделите область рамкой или нажимайте по блокам">Выделить область</button>' +
+          '<button type="button" class="btn btn-xs ' + (bState.interactionMode === "select" ? "btn-primary" : "btn-outline") + '" data-bd-mode="select" title="Выделите область рамкой или нажимайте по блокам">Выбрать элемент</button>' +
         '</div>' +
         (bState.selectedList.length > 0
           ? '<div class="builder-selection-bar" id="builderSelectionBar">' +
@@ -2012,7 +2012,7 @@
     };
 
     const btnReset = root.querySelector("#btnBdReset");
-    if (btnReset) btnReset.onclick = function () { resetAllChanges(); };
+    if (btnReset) btnReset.onclick = function () { if (window.confirm("Сбросить все несохранённые изменения в конструкторе?")) resetAllChanges(); };
 
     const btnDraft = root.querySelector("#btnBdDraft");
     if (btnDraft) btnDraft.onclick = function () { saveDraft(); };

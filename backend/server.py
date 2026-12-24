@@ -68,6 +68,7 @@ from backend.db import (
     create_custom_task,
     create_session,
     create_site,
+    rename_site,
     create_user,
     delete_constructor_draft,
     delete_other_sessions,
@@ -491,7 +492,7 @@ def visible_sites(user_id=None):
         owner = owners.get(site["id"])
         if (site["id"] in archived or (repo and repo.get("owner_user_id") != user_id)
                 or (owner is not None and owner != user_id)
-                or (is_demo and site["slug"] != PRIMARY_SITE_SLUG and owner is None and not repo)):
+                or (site["slug"] != PRIMARY_SITE_SLUG and owner is None and not repo)):
             continue
         if repo:
             site["repository"] = {key: repo[key] for key in ("url", "branch", "site_path")}
@@ -514,7 +515,7 @@ def require_site_access(user, site_id, allow_archived=False):
             conn.close()
         if owner and int(owner[0]) != user["id"]:
             raise _HttpError("Сайт не найден.", 404)
-        if user.get("email") == "demo@notamedia.invalid" and site["slug"] != PRIMARY_SITE_SLUG and not owner and not repo:
+        if site["slug"] != PRIMARY_SITE_SLUG and not owner and not repo:
             raise _HttpError("Сайт не найден.", 404)
     return site
 
@@ -566,6 +567,28 @@ class AppHandler(BaseHTTPRequestHandler):
         user = self._get_current_user()
         if not user:
             self._send_json({"error": "Требуется вход в аккаунт."}, 401)
+            return None
+        return user
+
+    def _require_site_auth(self):
+        user = self._get_current_user()
+        if not user:
+            html = (
+                "<!DOCTYPE html><html lang='ru'><head><meta charset='utf-8'>"
+                "<title>Требуется вход</title>"
+                "<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#f8fafc;}"
+                ".box{max-width:360px;padding:24px;border-radius:14px;background:#1e293b;border:1px solid #334155;text-align:center;}h2{margin:0 0 8px;font-size:18px;}p{margin:0 0 16px;font-size:14px;color:#cbd5e1;}"
+                "button{padding:10px 18px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-weight:600;cursor:pointer;}</style>"
+                "</head><body><div class='box'><h2>Сессия истекла</h2>"
+                "<p>Для просмотра предпросмотра войдите в аккаунт заново.</p>"
+                "<button onclick=\"try{window.top.location.hash='#/login';window.top.location.reload();}catch(e){location.href='/#/login';}\">Войти заново</button>"
+                "</div></body></html>"
+            ).encode("utf-8")
+            self.send_response(401)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html)))
+            self.end_headers()
+            self.wfile.write(html)
             return None
         return user
 
@@ -709,7 +732,7 @@ class AppHandler(BaseHTTPRequestHandler):
         try:
             # 1. Мульти-сайтовая раздача live & staging (требует авторизации)
             if path.startswith("/site/s/"):
-                user = self._require_auth()
+                user = self._require_site_auth()
                 if not user:
                     return
                 parts = [unquote(part) for part in path[len("/site/s/") :].split("/")]
@@ -722,7 +745,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     rel_asset = "/".join(parts[2:]) if len(parts) >= 3 else "index.html"
                     return self._send_file(safe_asset(get_site_workspace_dir(parts[0]), rel_asset))
                 if len(parts) >= 4 and parts[1] == "staging" and parts[2].isdigit() and parts[3].isdigit():
-                    task = get_task_detail(int(parts[2]))
+                    task = get_task_detail(int(parts[2]), user_id=user['id'])
                     if not task or task["site_id"] != match["id"]:
                         return self.send_error(404, "Task not found")
                     root = SITE_STAGING_DIR / f"task_{parts[2]}" / f"attempt_{parts[3]}"
@@ -731,7 +754,7 @@ class AppHandler(BaseHTTPRequestHandler):
 
             # 2. Обратная совместимость для основного сайта (требует авторизации)
             if path == "/site/live" or path == "/site/live/" or path.startswith("/site/live/") or path.startswith("/site/staging/"):
-                user = self._require_auth()
+                user = self._require_site_auth()
                 if not user:
                     return
                 if path == "/site/live" or path == "/site/live/":
@@ -752,6 +775,21 @@ class AppHandler(BaseHTTPRequestHandler):
                     return self.send_error(404, "Staging file not found")
 
             # 2.5. Текущий пользователь
+            if path.startswith("/api/sites/"):
+                parts = path.strip("/").split("/")
+                if len(parts) == 3 and parts[2].isdigit():
+                    site_id_int = int(parts[2])
+                    site_obj = require_site_access(user, site_id_int)
+                    if not site_obj:
+                        return self._send_json({"error": "Сайт не найден."}, 404)
+                    body = self._read_json_body()
+                    new_name = str(body.get("name", "")).strip()
+                    if not new_name:
+                        return self._send_json({"error": "Введите новое название сайта."}, 400)
+                    updated_site = rename_site(site_id_int, new_name)
+                    add_site_audit(site_id_int, "site_renamed", self._actor_label(user), f"Сайт переименован в «{new_name}».", user_id=user["id"])
+                    return self._send_json({"site": updated_site})
+
             if path == "/api/me":
                 user = self._get_current_user()
                 optional = (query.get("optional", [""])[0] == "1")
@@ -788,7 +826,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 sid = active_site["id"] if active_site else 1
                 slug = active_site["slug"] if active_site else PRIMARY_SITE_SLUG
 
-                tasks = list_tasks(site_id=sid, include_details=True) if active_site else []
+                tasks = list_tasks(site_id=sid, include_details=True, user_id=user['id']) if active_site else []
                 for t in tasks:
                     t["gate"] = evaluate_handover_gate(t)
                     self._attach_agent_job(t)
@@ -816,7 +854,7 @@ class AppHandler(BaseHTTPRequestHandler):
 
             if path == "/api/audit":
                 req_site_id = _parse_site_id(query.get("site_id", [None])[0], default=1)
-                return self._send_json({"items": list_site_audit(req_site_id)})
+                return self._send_json({"items": list_site_audit(req_site_id, user_id=user["id"])})
 
             if path == "/api/constructor/status":
                 bypass = str(query.get("fresh", [""])[0]).lower() in ("1", "true", "yes")
@@ -843,19 +881,34 @@ class AppHandler(BaseHTTPRequestHandler):
                 site = get_site(req_site_id) or get_site(1)
                 sid = site["id"] if site else 1
                 site_name = site["name"] if site else "Центр «Открытый город»"
-                tasks = list_tasks(site_id=sid)
+                tasks = list_tasks(site_id=sid, user_id=user["id"])
                 accepted = [t for t in tasks if t["status"] == "accepted"]
-                lines = [f"# Отчёт для заказчика: {site_name}\n"]
+                lines = [f"Отчёт по обновлениям сайта «{site_name}»\n"]
+                items = []
                 if not accepted:
-                    lines.append("Пока нет принятых задач.")
+                    lines.append("Пока нет принятых правок.")
                 for i, t in enumerate(accepted, 1):
-                    checks = "\n".join(f"  - {c}" for c in t.get("acceptance_checks", []))
+                    title_clean = (t.get("title") or "Обновление сайта").strip()
+                    change_clean = (t.get("change") or "").strip()
+                    checks_list = [c.strip() for c in (t.get("acceptance_checks") or []) if str(c).strip()]
+                    checks_txt = "\n".join(f"  • {c}" for c in checks_list) if checks_list else "  • Визуальная проверка на сайте"
+                    files_list = list(t.get("files") or [])
+                    items.append({"index": i, "title": title_clean, "change": change_clean, "files": files_list, "checks": checks_list})
                     lines.append(
-                        f"## {i}. {t['source_message_id']} - {t['title']}\n"
-                        f"- **Что просили:** «{t['source_message']}»\n"
-                        f"- **Что сделано:** {t['change']} (файлы: {', '.join(t['files']) or '-'}, коммит `{t['accepted_commit_hash']}`)\n"
-                        f"- **Как проверить:**\n{checks}\n"
+                        f"{i}. {title_clean}\n"
+                        f"Что сделано: {change_clean or 'Правка применена'}\n"
+                        f"Затронутые страницы: {', '.join(files_list) or 'уточняются'}\n"
+                        f"Как проверить:\n{checks_txt}\n"
                     )
+                plain_report = "\n".join(lines)
+                return self._send_json({
+                    "site_name": site_name,
+                    "markdown": plain_report,
+                    "plain_text": plain_report,
+                    "items": items,
+                    "accepted_count": len(accepted),
+                    "stats": compute_stats(site_id=sid),
+                })
                 return self._send_json(
                     {
                         "markdown": "\n".join(lines),
@@ -1659,6 +1712,8 @@ class AppHandler(BaseHTTPRequestHandler):
                                 if item not in {entry["question"] for entry in submitted}
                             ],
                         }
+                        if (task.get("title") or "").startswith(("Неясно", "Уточните")) and answer:
+                            draft["title"] = answer.splitlines()[0][:80]
                     else:
                         draft = clarify_task(task, mode=mode, api_override=body.get("api_config"))
                     allowed_here = set(get_site_allowed_files(slug))
@@ -1672,17 +1727,27 @@ class AppHandler(BaseHTTPRequestHandler):
                     warn = draft.get("out_of_scope_warning") or ""
                     if warn:
                         msg = "Агент-уточнитель выявил выход за рамки песочницы/задачи!"
+                        ev_type = "task_declined"
                     elif unresolved_n > 0:
-                        msg = f"Агент-уточнитель нашёл {unresolved_n} критических вопросов, передача агенту заблокирована."
+                        if unresolved_n % 10 == 1 and unresolved_n % 100 != 11:
+                            q_lbl = f"{unresolved_n} критический вопрос"
+                        elif 2 <= unresolved_n % 10 <= 4 and not (12 <= unresolved_n % 100 <= 14):
+                            q_lbl = f"{unresolved_n} критических вопроса"
+                        else:
+                            q_lbl = f"{unresolved_n} критических вопросов"
+                        msg = f"Агент-уточнитель нашёл {q_lbl}, передача агенту заблокирована."
+                        ev_type = "clarified"
                     else:
                         msg = "Агент-уточнитель заполнил черновик карточки. Требуется подтверждение человека."
+                        ev_type = "card_updated"
                     updated = get_task_detail(task_id)
                     add_audit(
                         task_id,
-                        "clarified",
+                        ev_type,
                         "Агент-уточнитель",
                         msg,
                         details={"card_snapshot": _card_snapshot(updated)} if updated else None,
+                        user_id=user["id"],
                     )
                     updated = get_task_detail(task_id)
                     updated["gate"] = evaluate_handover_gate(updated)
@@ -1978,7 +2043,8 @@ def main():
     ensure_workspace_initialized(PRIMARY_SITE_SLUG)
     seed_preset_messages()
     preload_model_async()
-    port = int(os.environ.get("PORT", "8000"))
+    env_cfg = load_env_config()
+    port = int(os.environ.get("PORT") or env_cfg.get("PORT") or "8000")
 
     class _AppServer(ThreadingHTTPServer):
         daemon_threads = True
