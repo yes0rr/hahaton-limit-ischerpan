@@ -1159,11 +1159,11 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   margin-bottom: 8px;
 }
 .examples-popover {
-  position: absolute;
-  bottom: calc(100% + 4px);
-  left: 18px;
-  right: 18px;
-  max-height: 300px;
+  /* В потоке над полем ввода: блок сдвигает ленту чата вверх, а не перекрывает сообщения */
+  position: relative;
+  flex-shrink: 0;
+  margin-bottom: 8px;
+  max-height: min(300px, 40vh);
   overflow-y: auto;
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);

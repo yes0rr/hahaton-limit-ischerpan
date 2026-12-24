@@ -65,13 +65,13 @@
     sun: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/></svg>',
     moon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
     chevronDown: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>',
-    info: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
+    info: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><circle cx="12" cy="8" r="1.1" fill="currentColor" stroke="none"/></svg>',
     logout: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
     edit: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>',
-    trash: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
-    building: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21h18"/><path d="M5 21V7l7-4 7 4v14"/><path d="M9 10h.01M15 10h.01M9 14h.01M15 14h.01"/></svg>',
+    trash: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
+    building: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21h18"/><path d="M5 21V7l7-4 7 4v14"/><circle cx="9" cy="10" r="0.6" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r="0.6" fill="currentColor" stroke="none"/><circle cx="9" cy="14" r="0.6" fill="currentColor" stroke="none"/><circle cx="15" cy="14" r="0.6" fill="currentColor" stroke="none"/></svg>',
     branch: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>',
-    list: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>',
+    list: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="3.5" cy="6" r="1.1" fill="currentColor" stroke="none"/><circle cx="3.5" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="3.5" cy="18" r="1.1" fill="currentColor" stroke="none"/></svg>',
     crosshair: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>',
   };
 
@@ -2124,6 +2124,25 @@
     `;
   }
 
+  // Старые записи журнала хранят автора как «Ник (почта)»: показываем только никнейм, без почты.
+  const AUDIT_PAREN_EMAIL_RE = /\s*[<(]\s*[^\s<>()@]+@[^\s<>()@]+\.[^\s<>()@]+\s*[>)]/g;
+  const AUDIT_BARE_EMAIL_RE = /(^|[\s(<:,])([^\s<>()@,]+)@[^\s<>()@,]+\.[^\s<>()@,]+/g;
+
+  function formatAuditActor(raw) {
+    let s = String(raw == null ? "" : raw);
+    s = s.replace(AUDIT_PAREN_EMAIL_RE, "");
+    s = s.replace(AUDIT_BARE_EMAIL_RE, "$1$2");
+    s = s.replace(/\s{2,}/g, " ").trim();
+    return s;
+  }
+
+  function formatAuditMessage(raw) {
+    let s = String(raw == null ? "" : raw);
+    s = s.replace(AUDIT_PAREN_EMAIL_RE, "");
+    s = s.replace(/[ 	]{2,}/g, " ");
+    return s;
+  }
+
   function renderAuditRows(logs, showTaskTitle, fallbackTask = null) {
     if (!logs || !logs.length) {
       return '<div style="color:var(--text-muted)">Пока нет записей в журнале.</div>';
@@ -2138,12 +2157,12 @@
         <div class="audit-top">
           <span>
             <b>${esc(auditEventLabel(l.event_type))}</b>
-            · ${esc(l.actor || "Система")}
+            · ${esc(formatAuditActor(l.actor) || "Система")}
             ${showTaskTitle && l.task_title ? `<span class="audit-task-tag">${esc(l.task_title)}</span>` : ""}
           </span>
           <span style="color:var(--text-muted)">${esc(formatAuditTime(l.created_at))}</span>
         </div>
-        <div class="audit-msg">${esc(l.message || "")}</div>
+        <div class="audit-msg">${esc(formatAuditMessage(l.message || ""))}</div>
         ${snap ? `
           <details class="audit-card-details">
             <summary>Развернуть карточку</summary>
@@ -4853,7 +4872,6 @@
               <div style="display:flex;align-items:center;gap:8px"><button type="button" class="btn btn-outline btn-xs mobile-menu-btn" id="btnMobileMenu" aria-label="Открыть меню">☰ Меню</button><h1>Профиль</h1></div>
               <p>Данные аккаунта, аватар и безопасность входа</p>
             </div>
-            <button type="button" class="btn btn-outline btn-sm" data-nav="settings">Настройки панели</button>
           </div>
 
           <div class="settings-wrap">
@@ -6167,9 +6185,13 @@
     const suggestions = document.getElementById("btnSiteSuggestions");
     if (suggestions) suggestions.onclick = () => handleSiteSuggestions(false);
     const btnEx = document.getElementById("btnToggleExamples");
-    if (btnEx) btnEx.onclick = () => { state.examplesOpen = !state.examplesOpen; render(); };
-    const btnExEmpty = document.getElementById("btnQuickExamplesEmpty");
-    if (btnExEmpty) btnExEmpty.onclick = () => { state.examplesOpen = true; render(); };
+    const rerenderExamplesKeepingChatBottom = () => {
+      const feed = document.getElementById("chatFeed");
+      const atBottom = !feed || (feed.scrollHeight - feed.scrollTop - feed.clientHeight) < 48;
+      render({ preserveScroll: true, scrollChatToBottom: atBottom });
+    };
+    if (btnEx) btnEx.onclick = () => { state.examplesOpen = !state.examplesOpen; rerenderExamplesKeepingChatBottom(); };
+    if (btnExEmpty) btnExEmpty.onclick = () => { state.examplesOpen = true; rerenderExamplesKeepingChatBottom(); };
     document.querySelectorAll("[data-preset-template]").forEach((el) => {
       el.onclick = () => applyPresetTemplate(el.getAttribute("data-preset-template"));
     });
@@ -6750,6 +6772,40 @@
       syncSettingsSaveBar();
     }
   }
+
+  // «Готовые сообщения кейса»: закрывать по клику вне блока и кнопки «Примеры», а также по Escape.
+  // Обработчики вешаются один раз на document, поэтому повторные render() их не дублируют.
+  function examplesEventInside(e) {
+    const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+    for (const n of path) {
+      if (!n || n.nodeType !== 1) continue;
+      if (n.id === "btnToggleExamples" || n.id === "btnQuickExamplesEmpty") return true;
+      if (n.classList && n.classList.contains("examples-popover")) return true;
+    }
+    const t = e.target;
+    return Boolean(t && t.closest && t.closest(".examples-popover, #btnToggleExamples, #btnQuickExamplesEmpty"));
+  }
+
+  function closeExamplesFromOutside() {
+    if (!state.examplesOpen) return;
+    state.examplesOpen = false;
+    const feed = document.getElementById("chatFeed");
+    const atBottom = !feed || (feed.scrollHeight - feed.scrollTop - feed.clientHeight) < 48;
+    render({ preserveScroll: true, scrollChatToBottom: atBottom });
+  }
+
+  document.addEventListener("click", (e) => {
+    if (!state.examplesOpen) return;
+    if (examplesEventInside(e)) return;
+    closeExamplesFromOutside();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !state.examplesOpen) return;
+    const modalRoot = document.getElementById("modalRoot");
+    if (modalRoot && !modalRoot.classList.contains("hidden")) return;
+    closeExamplesFromOutside();
+  });
 
   // Close dropdown on outside click
   document.addEventListener("click", (e) => {
