@@ -244,15 +244,8 @@ def _preset_edits(case, files):
         )
         return {"index.html": changed} if changed != files["index.html"] else {}
     if case == "T6":
-        changed = {}
-        for name, old in files.items():
-            if not name.lower().endswith((".html", ".htm")):
-                continue
-            updated = re.sub(r"<footer\b[^>]*>.*?</footer\s*>",
-                             lambda match: match[0].replace("© 2019", "© 2026"), old, flags=re.I | re.S)
-            if updated != old:
-                changed[name] = updated
-        return changed
+        pages = [name for name in files if name.lower().endswith((".html", ".htm"))]
+        return element_edits.replace_footer_year(files, "2019", "2026", pages=pages, copyright_only=True)
     if case == "T8" and "catalog.js" in files:
         old = files["catalog.js"]
         typo = "Основы програмирования"
@@ -285,7 +278,7 @@ def clarify_task(
             questions = [] if changes else ["Эта правка уже есть на сайте. Что ещё нужно изменить?"]
         return {
             "title": edit.title,
-            "page": edit.page,
+            "page": "Все страницы сайта" if edit.all_pages else edit.page,
             "files": list(changes),
             "change": msg,
             "expected_result": msg,

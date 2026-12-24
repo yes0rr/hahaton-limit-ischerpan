@@ -543,7 +543,7 @@ def plan(cfg, task, workspace_files):
     )
     if wants_new_section and not user_declined_content:
         content = chat(cfg, CONTENT_SCHEMA, CONTENT_PROMPT,
-                       {"request": source, "answers": plan_data["answers"]}, predict=40, context=2048)
+                       {"request": source, "answers": plan_data["answers"]}, predict=40, context=3072)
         raw["content_status"] = content.get("content_status", "not_applicable")
     elif user_declined_content or not wants_new_section:
         raw["content_status"] = "not_applicable"
@@ -761,6 +761,15 @@ def apply_edits(edits, workspace_files, targets):
     return {name: content for name, content in updated.items() if content != original[name]}
 
 
+def _edit_budget(prompt, data, compact):
+    if compact:
+        # Keep small edits on the same context as the planner to avoid switching its runner.
+        prompt_size = len((prompt + json.dumps(data, ensure_ascii=False)).encode("utf-8"))
+        if prompt_size <= 4800:
+            return 3072, 960
+    return 4096, 2000 if data["new_files"] else 1600
+
+
 def edit_site(cfg, task, workspace_files, rejection_comment="", *, background=False):
     deadline = time.monotonic() + (540 if background else 165)
     targets = strings(task.get("files"), 12)
@@ -835,6 +844,9 @@ def edit_site(cfg, task, workspace_files, rejection_comment="", *, background=Fa
             "files": files,
             "new_files": [name for name in group if name not in workspace_files],
         }
+        data = {key: value for key, value in data.items() if value or key == "new_files"}
+        if data.get("change") == data.get("request"):
+            data.pop("change", None)
         if needs_home_link and home in group:
             data["required_link"] = {"from": home, "to": new_pages[0], "relative": True}
         elif menu_update:
@@ -864,10 +876,11 @@ def edit_site(cfg, task, workspace_files, rejection_comment="", *, background=Fa
             if remaining <= 0:
                 raise AgentConnectionError("Время подготовки правки истекло. Попробуйте разбить запрос на части.")
             try:
-                predict = 750 if menu_update else (2000 if data["new_files"] else 1600)
+                compact = not attempt and not rejection_comment and len(group) == 1 and not data["new_files"]
+                context, predict = (3072, 750) if menu_update else _edit_budget(prompt, data, compact)
                 raw = chat(
                     cfg, EDIT_SCHEMA, prompt, data, predict=predict,
-                    context=3072 if menu_update else 4096,
+                    context=context,
                     timeout=min(remaining, 240 if background else 165),
                 )
                 changed = apply_edits(raw.get("edits"), workspace_files, group)

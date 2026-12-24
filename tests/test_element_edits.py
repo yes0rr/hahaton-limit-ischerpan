@@ -112,6 +112,31 @@ class ElementEditsTest(unittest.TestCase):
                 result = self.run_request(request)["index.html"]
                 self.assertIn(markup + "\n</body>", result)
 
+    def test_text_replacement_changes_visible_heading_only(self):
+        self.files["index.html"] = (
+            '<html><body><h1>Расписание &amp; контакты</h1>'
+            '<a href="info.html">Расписание &amp; контакты</a>'
+            '<script>const text = "Расписание & контакты";</script></body></html>'
+        )
+        result = self.run_request("замени заголовок «Расписание & контакты» на «Адрес <офиса>»")["index.html"]
+        self.assertIn("<h1>Адрес &lt;офиса&gt;</h1>", result)
+        self.assertIn('<a href="info.html">Расписание &amp; контакты</a>', result)
+        self.assertIn('const text = "Расписание & контакты"', result)
+
+    def test_custom_footer_update_changes_all_requested_pages_only(self):
+        self.files["index.html"] = '<html><body><p>2024</p><footer>© 2024</footer></body></html>'
+        self.files["about.html"] = '<html><body><footer><span>2024</span></footer></body></html>'
+        result = self.run_request("поменяй год 2024 на 2027 в подвале на всех страницах")
+        self.assertEqual(set(result), {"index.html", "about.html"})
+        self.assertIn("<p>2024</p><footer>© 2027</footer>", result["index.html"])
+        self.assertIn("<span>2027</span>", result["about.html"])
+
+    def test_small_model_edits_reuse_planning_context(self):
+        self.assertEqual(ollama_agent._edit_budget("editing", {"new_files": [], "files": {"a.html": "short"}}, True),
+                         (3072, 960))
+        large = {"new_files": [], "files": {"a.html": "x" * 9300}}
+        self.assertEqual(ollama_agent._edit_budget("editing", large, True), (4096, 1600))
+
     def test_eight_presets_have_deterministic_first_response(self):
         root = Path(__file__).resolve().parents[1] / "site_original"
         files = {path.name: path.read_text(encoding="utf-8") for path in root.iterdir() if path.is_file()}

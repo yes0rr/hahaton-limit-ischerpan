@@ -47,6 +47,20 @@ _ADD_TEXT_ELEMENT = re.compile(
     re.I,
 )
 _TAGS = {"абзац": "p", "заголовок": "h2", "кнопку": "button", "ссылку": "a"}
+_REPLACE_TEXT = re.compile(
+    r"(?:замени(?:те)?|измени(?:те)?|поменяй(?:те)?)\s+"
+    r"(?:(заголовок|текст\s+кнопки|текст\s+ссылки|текст)\s+)?"
+    r"(?:[«\"]([^»\"\n]{1,400})[»\"]\s+)?на\s+[«\"]([^»\"\n]{1,400})[»\"]",
+    re.I,
+)
+_TEXT_KINDS = {"заголовок": "heading", "текст кнопки": "button", "текст ссылки": "a", "текст": ""}
+_HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+_TEXT_SCOPE = _HEADINGS | {"button", "a", "footer", "script", "style", "textarea", "template"}
+_FOOTER_YEAR = re.compile(
+    r"(?:обнови(?:те)?|замени(?:те)?|поменяй(?:те)?)\s+год\s+(\d{4})\s+на\s+(\d{4})"
+    r"\s+в\s+(?:подвале|футере)(\s+на\s+всех\s+страницах)?",
+    re.I,
+)
 
 
 @dataclass(frozen=True)
@@ -65,11 +79,18 @@ class Edit:
     all_buttons: bool = False
     tag: str = ""
     destination: str = ""
+    text_match: str | None = None
+    footer_year: tuple = ()
+    all_pages: bool = False
 
     @property
     def title(self):
+        if self.footer_year:
+            return "Обновление года в подвале"
         if self.button_count is not None:
             return f"Добавление кнопок в {self.page}"
+        if self.text_match is not None:
+            return f"Замена текста на {self.page}"
         if self.tag:
             return f"Добавление элемента в {self.page}"
         if self.all_buttons:
@@ -98,6 +119,12 @@ def parse(request, picked_selector="", picked_page=""):
     page = page_suffix[1] if page_suffix else picked_page or "index.html"
     if page_suffix:
         request = request[:page_suffix.start()]
+    if not link and (year := _FOOTER_YEAR.fullmatch(request)):
+        return Edit(page, footer_year=(year[1], year[2]), all_pages=bool(year[3]))
+    if not link and (replacement := _REPLACE_TEXT.fullmatch(request)):
+        category = _TEXT_KINDS.get((replacement[1] or "").lower(), "")
+        if replacement[2] or category:
+            return Edit(page, tag=category, label=replacement[3], text_match=replacement[2] or "")
     if not link and (element := _ADD_TEXT_ELEMENT.fullmatch(request)):
         kind = element[1].lower()
         return Edit(page, tag=_TAGS.get(kind, kind.split()[-1]), label=element[2], destination=element[3] or "")
@@ -120,7 +147,10 @@ def parse(request, picked_selector="", picked_page=""):
 
 class _Elements(_Markup):
     def __init__(self, source):
+        self.source = source
         self.tags = []
+        self.text_nodes = []
+        self.text_scope = []
         self.button_ends = []
         self.body_end = None
         self.html_end = None
@@ -128,6 +158,8 @@ class _Elements(_Markup):
 
     def handle_starttag(self, tag, attrs):
         self.tags.append((tag, dict(attrs), self.position(), self.get_starttag_text()))
+        if tag in _TEXT_SCOPE:
+            self.text_scope.append(tag)
         super().handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag):
@@ -137,7 +169,18 @@ class _Elements(_Markup):
             self.body_end = self.position()
         elif tag == "html":
             self.html_end = self.position()
+        if self.text_scope and self.text_scope[-1] == tag:
+            self.text_scope.pop()
         super().handle_endtag(tag)
+
+    def handle_data(self, data):
+        if not data.strip() or any(tag in {"script", "style", "textarea", "template"} for tag in self.text_scope):
+            return
+        start = self.position()
+        end = self.source.find("<", start)
+        end = len(self.source) if end < 0 else end
+        if html.unescape(self.source[start:end]) == data:
+            self.text_nodes.append((start, end, self.text_scope[-1] if self.text_scope else "", data.strip()))
 
     def content_end(self, source):
         return next((offset for offset in (self.body_end, self.html_end) if offset is not None), len(source))
@@ -159,12 +202,17 @@ def _matches(tags, selector):
 
 def apply(edit, files, color=""):
     page = edit.page
+    if edit.footer_year:
+        pages = [name for name in files if name.lower().endswith((".html", ".htm"))] if edit.all_pages else [page]
+        return replace_footer_year(files, *edit.footer_year, pages=pages)
     if page not in files:
         raise ValueError(f"Страница {page} не найдена. Укажите файл страницы.")
     source = files[page]
     doc = _Elements(source)
     if edit.button_count is not None:
         return {page: _add_buttons(edit, doc, source)}
+    if edit.text_match is not None:
+        return _replace_text(edit, doc, source)
     if edit.tag:
         return {page: _insert_text_element(edit, doc, files)}
     if edit.all_buttons:
@@ -278,6 +326,39 @@ def _insert_text_element(edit, doc, files):
         markup = f"<{edit.tag}>{label}</{edit.tag}>"
     position = doc.content_end(source)
     return source[:position] + "\n" + markup + "\n" + source[position:]
+
+
+def _replace_text(edit, doc, source):
+    tags = _HEADINGS if edit.tag == "heading" else {edit.tag}
+    matches = [
+        (start, end, text) for start, end, tag, text in doc.text_nodes
+        if (not edit.tag or tag in tags) and (not edit.text_match or text == edit.text_match)
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"На {edit.page} не удалось выделить один фрагмент. Напишите его полный текущий текст.")
+    start, end, old = matches[0]
+    if old == edit.label:
+        return {}
+    raw = source[start:end]
+    leading = raw[:len(raw) - len(raw.lstrip())]
+    trailing = raw[len(raw.rstrip()):]
+    return {edit.page: source[:start] + leading + html.escape(edit.label) + trailing + source[end:]}
+
+
+def replace_footer_year(files, old, new, *, pages, copyright_only=False):
+    changes = {}
+    pattern = re.compile((r"(?<=© )" if copyright_only else "") + r"\b" + re.escape(old) + r"\b")
+    for page in pages:
+        if page not in files:
+            raise ValueError(f"Страница {page} не найдена. Укажите файл страницы.")
+        source = files[page]
+        updated = source
+        for start, end, tag, _ in reversed(_Elements(source).text_nodes):
+            if tag == "footer":
+                updated = updated[:start] + pattern.sub(new, source[start:end]) + updated[end:]
+        if updated != source:
+            changes[page] = updated
+    return changes
 
 
 def _apply_color(edit, doc, files, color):
