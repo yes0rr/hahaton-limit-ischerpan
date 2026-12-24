@@ -1828,7 +1828,7 @@
           const txt = document.getElementById("reportMarkdown").value;
           const ok = await copyTextReliable(txt);
           if (ok) toast("Отчёт скопирован", "success");
-          else toast("Не удалось скопировать текст. Скопируйте вручную из поля выше.", "error");
+          else toast("Не удалось скопировать отчёт автоматически. Выделите текст отчёта в этом окне и скопируйте его вручную.", "error");
         };
       },
     });

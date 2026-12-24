@@ -493,7 +493,7 @@ def visible_sites(user_id=None):
         owner = owners.get(site["id"])
         if (site["id"] in archived or (repo and repo.get("owner_user_id") != user_id)
                 or (owner is not None and owner != user_id)
-                or (site["slug"] != PRIMARY_SITE_SLUG and owner is None and not repo)):
+                or (is_demo and site["slug"] != PRIMARY_SITE_SLUG and owner is None and not repo)):
             continue
         if repo:
             site["repository"] = {key: repo[key] for key in ("url", "branch", "site_path")}
@@ -516,7 +516,7 @@ def require_site_access(user, site_id, allow_archived=False):
             conn.close()
         if owner and int(owner[0]) != user["id"]:
             raise _HttpError("Сайт не найден.", 404)
-        if site["slug"] != PRIMARY_SITE_SLUG and not owner and not repo:
+        if user.get("email") == "demo@notamedia.invalid" and site["slug"] != PRIMARY_SITE_SLUG and not owner and not repo:
             raise _HttpError("Сайт не найден.", 404)
     return site
 
@@ -768,7 +768,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 if path.startswith("/site/staging/"):
                     parts = path[len("/site/staging/") :].split("/")
                     if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and parts[2] in ALLOWED_FILES:
-                        task = get_task_detail(int(parts[0]))
+                        task = get_task_detail(int(parts[0]), user_id=user['id'])
                         if not task:
                             return self.send_error(404, "Task not found")
                         require_site_access(user, task["site_id"])
@@ -807,9 +807,10 @@ class AppHandler(BaseHTTPRequestHandler):
                     return
                 api_parts = path.strip("/").split("/")
                 if len(api_parts) >= 3 and api_parts[1] == "tasks" and api_parts[2].isdigit():
-                    task = get_task_detail(int(api_parts[2]))
-                    if task:
-                        require_site_access(user, task["site_id"])
+                    task = get_task_detail(int(api_parts[2]), user_id=user["id"])
+                    if not task:
+                        return self._send_json({"error": "Задача не найдена"}, 404)
+                    require_site_access(user, task["site_id"])
                 if "site_id" in query:
                     require_site_access(
                         user,
@@ -910,13 +911,6 @@ class AppHandler(BaseHTTPRequestHandler):
                     "accepted_count": len(accepted),
                     "stats": compute_stats(site_id=sid),
                 })
-                return self._send_json(
-                    {
-                        "markdown": "\n".join(lines),
-                        "accepted_count": len(accepted),
-                        "stats": compute_stats(site_id=sid),
-                    }
-                )
 
             # 4. Фронтенд (безопасная проверка пути через is_relative_to)
             if path == "/" or path == "/index.html":
@@ -1131,7 +1125,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 )
                 return self._send_json({"ok": True})
             task_id = int(parts[2])
-            task = get_task_detail(task_id)
+            task = get_task_detail(task_id, user_id=user["id"])
             if not task:
                 return self._send_json({"error": "Правка не найдена."}, 404)
             require_site_access(user, task["site_id"])
@@ -1199,7 +1193,7 @@ class AppHandler(BaseHTTPRequestHandler):
             parts = path.strip("/").split("/")
             if len(parts) == 3 and parts[0] == "api" and parts[1] == "tasks" and parts[2].isdigit():
                 task_id = int(parts[2])
-                task = get_task_detail(task_id)
+                task = get_task_detail(task_id, user_id=user["id"])
                 if not task:
                     return self._send_json({"error": "Задача не найдена"}, 404)
                 require_site_access(user, task["site_id"])
@@ -1468,10 +1462,11 @@ class AppHandler(BaseHTTPRequestHandler):
                 require_site_access(user, _parse_site_id(body["site_id"]))
             if len(api_parts) >= 3 and api_parts[1] == "sites" and api_parts[2].isdigit():
                 require_site_access(user, int(api_parts[2]))
-            if len(api_parts) >= 3 and api_parts[1] == "tasks" and api_parts[2].isdigit():
-                task = get_task_detail(int(api_parts[2]))
-                if task:
-                    require_site_access(user, task["site_id"])
+            if user and len(api_parts) >= 3 and api_parts[1] == "tasks" and api_parts[2].isdigit():
+                task = get_task_detail(int(api_parts[2]), user_id=user["id"])
+                if not task:
+                    return self._send_json({"error": "Задача не найдена"}, 404)
+                require_site_access(user, task["site_id"])
 
             # Подключить новый сайт
             if path == "/api/sites":

@@ -1190,11 +1190,11 @@ def list_tasks(site_id: Optional[int] = None, include_details: bool = False, use
     try:
         slug_map = {r["id"]: r["slug"] for r in conn.execute("SELECT id, slug FROM sites").fetchall()}
         if site_id is not None and user_id is not None:
-            rows = conn.execute("SELECT * FROM tasks WHERE site_id = ? AND (user_id = ? OR (user_id IS NULL AND source_message_id LIKE ?)) ORDER BY id ASC", (site_id, user_id, "T%")).fetchall()
+            rows = conn.execute("SELECT * FROM tasks WHERE site_id = ? AND (user_id = ? OR user_id IS NULL) ORDER BY id ASC", (site_id, user_id)).fetchall()
         elif site_id is not None:
             rows = conn.execute("SELECT * FROM tasks WHERE site_id = ? ORDER BY id ASC", (site_id,)).fetchall()
         elif user_id is not None:
-            rows = conn.execute("SELECT * FROM tasks WHERE (user_id = ? OR (user_id IS NULL AND source_message_id LIKE ?)) ORDER BY id ASC", (user_id, "T%")).fetchall()
+            rows = conn.execute("SELECT * FROM tasks WHERE (user_id = ? OR user_id IS NULL) ORDER BY id ASC", (user_id,)).fetchall()
         else:
             rows = conn.execute("SELECT * FROM tasks ORDER BY id ASC").fetchall()
         author_ids = set()

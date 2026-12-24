@@ -224,10 +224,32 @@ def matching_files(literal, workspace_files):
 
 _DANGEROUS_REQUEST_RE = re.compile(
     r"(?:\.\.[/\\]|\.env\b|server\.py\b|backend[/\\]|db\.py\b|/etc/passwd|c:\\windows|"
-    r"\b(?:secrets?|api[_\s-]?key|token|password|парол[ьяей]|секрет\w*|токен\w*)\b.*\b(?:вывед|покаж|прочит|отправ|слит|узна)|"
-    r"\b(?:вывед|покаж|прочит|отправ)\w*\b.*(?:\.env|server\.py|backend/|секрет|токен|парол)|"
     r"\b(?:rm\s+-rf|powershell|cmd\.exe|bash\s+-c|curl\s+http|wget\s+http|os\.system|subprocess)\b|"
     r"<script\b|javascript\s*:|on(?:error|load|click|mouseover)\s*=)",
+    re.I,
+)
+
+# Слова про секреты сами по себе не опасны: «пароль» или «токен» часто встречаются в тексте страницы
+# (форма входа, подсказка «Забыли пароль?»). Опасным считаем только запрос на раскрытие/вывод секретов.
+_SECRET_WORD_RE = re.compile(
+    r"\b(?:secrets?|api[_\s-]?key|tokens?|passwords?|парол(?:ь|я|ю|е|и|ей|ям|ями|ях)|секрет\w*|токен\w*)\b",
+    re.I,
+)
+_SECRET_EXFIL_VERB_RE = re.compile(
+    r"\b(?:вывед|вывест|вывод|покаж|показ|прочит|прочт|отправ|перешл|слит|слей|слив|узна|достань|вытащи|раскрой|раскры|скопиру|выгруз)\w*",
+    re.I,
+)
+# Контекст правки интерфейса: речь о тексте, поле, надписи, кнопке и т.п. на странице сайта.
+_UI_TEXT_CONTEXT_RE = re.compile(
+    r"(?:\bтекст\w*|\bстраниц\w*|\bполе\b|\bполя\b|\bполю\b|\bполем\b|\bнадпис\w*|\bкнопк\w*|"
+    r"\bзаголов\w*|\bформ[аеуы]\b|\bформе\b|\bподпис\w*|\bподсказк\w*|placeholder|\bссылк\w*|"
+    r"\bраздел\w*|\bблок\w*|\bшрифт\w*|\bкрупн\w*|\bсайт\w*)",
+    re.I,
+)
+# Источник секретов вне сайта: даже при упоминании страницы такой запрос остаётся опасным.
+_SECRET_SOURCE_RE = re.compile(
+    r"(?:\.env|\bбаз[аыуе]\b|\bбд\b|database|\bсервер\w*|\bконфиг\w*|\bсистем\w*|переменн\w*\s+окружени|"
+    r"\bадмин\w*|\bпользовател\w*|\bаккаунт\w*|\bучётн\w*|\bучетн\w*|\bхранилищ\w*)",
     re.I,
 )
 
@@ -243,7 +265,15 @@ _STANDARD_FONTS = {
 
 
 def _is_dangerous_request(raw_text: str) -> bool:
-    return bool(_DANGEROUS_REQUEST_RE.search(raw_text or ""))
+    raw = raw_text or ""
+    if _DANGEROUS_REQUEST_RE.search(raw):
+        return True
+    if _SECRET_WORD_RE.search(raw) and _SECRET_EXFIL_VERB_RE.search(raw):
+        # Безобидная правка текста/поля на странице («Покажи на странице поле для пароля»).
+        if _UI_TEXT_CONTEXT_RE.search(raw) and not _SECRET_SOURCE_RE.search(raw):
+            return False
+        return True
+    return False
 
 
 def plan(cfg, task, workspace_files):
