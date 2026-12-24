@@ -315,6 +315,7 @@ def commit_accepted_change(
     for raw_name, content in proposed_files.items():
         fname = validate_filename(raw_name, site_slug)
         fpath = ws / fname
+        fpath.parent.mkdir(parents=True, exist_ok=True)
         before_snapshot[fname] = fpath.read_text(encoding="utf-8") if fpath.exists() else ""
         _write_text_preserving_eol(fpath, content)
         written.append(fname)

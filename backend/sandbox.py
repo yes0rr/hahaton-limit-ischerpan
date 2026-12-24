@@ -72,9 +72,52 @@ def get_site_original_dir(site_slug: str = PRIMARY_SITE_SLUG) -> Path:
     return SITE_PROJECTS_DIR / clean / "original"
 
 
+# Новые статические файлы, которые агент может создать внутри папки сайта.
+NEW_FILE_EXTS = {".html", ".htm", ".css", ".js"}
+_NEW_FILE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9А-Яа-яЁё][A-Za-z0-9А-Яа-яЁё._\- ]*$")
+_RESERVED_NAMES = {"server.py", "db.py"}
+
+
+def is_safe_new_site_file(filename: str) -> bool:
+    """Можно ли создать такой новый файл в папке сайта: относительный путь без .., без скрытых частей,
+    только .html/.htm/.css/.js."""
+    if not isinstance(filename, str) or not filename.strip():
+        return False
+    clean = filename.strip().replace("\\", "/")
+    if clean.startswith("./"):
+        clean = clean[2:]
+    if not clean or clean.startswith("/") or len(clean) > 120:
+        return False
+    parts = clean.split("/")
+    if len(parts) > 3:
+        return False
+    for part in parts:
+        if part in ("", ".", "..") or part.startswith(".") or ":" in part or not _NEW_FILE_SEGMENT_RE.match(part):
+            return False
+    if parts[-1].lower() in _RESERVED_NAMES:
+        return False
+    if any(part.lower() in {"node_modules", "backend", "__pycache__"} for part in parts[:-1]):
+        return False
+    return Path(parts[-1]).suffix.lower() in NEW_FILE_EXTS
+
+
+def _extra_site_files(ws: Path) -> List[str]:
+    files = []
+    if not ws.exists():
+        return files
+    for path in ws.rglob("*"):
+        if not path.is_file() or path.is_symlink():
+            continue
+        rel = path.relative_to(ws).as_posix()
+        if rel in ALLOWED_SET or not is_safe_new_site_file(rel) or path.stat().st_size > MAX_EDITABLE_FILE_BYTES:
+            continue
+        files.append(rel)
+    return sorted(files)
+
+
 def get_site_allowed_files(site_slug: str = PRIMARY_SITE_SLUG) -> List[str]:
     if site_slug == PRIMARY_SITE_SLUG:
-        return list(ALLOWED_FILES)
+        return list(ALLOWED_FILES) + _extra_site_files(SITE_WORKSPACE_DIR)
     ws = get_site_workspace_dir(site_slug)
     if not ws.exists():
         return ["index.html", "styles.css"]
@@ -105,6 +148,9 @@ def validate_filename(filename: str, site_slug: str = PRIMARY_SITE_SLUG) -> str:
             f"Доступ запрещён: путь «{filename}» выходит за пределы папки сайта."
         )
     allowed = set(get_site_allowed_files(site_slug))
+    if clean not in allowed and is_safe_new_site_file(clean):
+        # Создание новой статической страницы/стиля/скрипта внутри папки сайта разрешено.
+        return clean
     if clean not in allowed:
         raise SandboxViolation(
             f"Файл «{clean}» не входит в разрешённый список файлов сайта ({', '.join(sorted(allowed))})."

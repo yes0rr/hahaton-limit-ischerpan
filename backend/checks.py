@@ -2,6 +2,7 @@ import re
 from typing import Any, Dict, List
 
 from .sandbox import PRIMARY_SITE_SLUG, get_site_allowed_files
+from .ollama_agent import _new_page_has_unsafe_script
 
 
 def evaluate_handover_gate(task: Dict[str, Any]) -> Dict[str, Any]:
@@ -20,7 +21,9 @@ def evaluate_handover_gate(task: Dict[str, Any]) -> Dict[str, Any]:
         [str(task.get(k, "") or "") for k in ("source_message", "page", "change", "expected_result")]
         + [str(f) for f in (task.get("files") or [])]
     )
-    if re.search(r"(?:\.\.[/\\]|\.env\b|server\.py\b|backend[/\\]|db\.py\b|/etc/passwd|<script\b|javascript\s*:)", joined_task_text, re.I):
+    from .ollama_agent import strip_benign_script_mentions, _has_dangerous_script
+    gate_text = strip_benign_script_mentions(joined_task_text)
+    if _has_dangerous_script(joined_task_text) or re.search(r"(?:\.\.[/\\]|\.env\b|server\.py\b|backend[/\\]|db\.py\b|/etc/passwd|javascript\s*:)", gate_text, re.I):
         reasons.append("Запрос содержит недопустимые пути (../, .env, server.py, backend/) или небезопасный код (XSS).")
 
     if task.get("status") == "declined":
@@ -202,7 +205,8 @@ def run_auto_checks(
         if f.endswith((".html", ".htm")):
             old_t = (base_files.get(f) or "").casefold()
             new_t = (proposed_files.get(f) or "").casefold()
-            if ("<script" in new_t and new_t.count("<script") > old_t.count("<script")) or (
+            new_page_ok = not old_t.strip() and not _new_page_has_unsafe_script(proposed_files.get(f) or "", base_files)
+            if ("<script" in new_t and new_t.count("<script") > old_t.count("<script") and not new_page_ok) or (
                 re.search(r"(?:javascript\s*:|on(?:error|load|mouseover)\s*=)", new_t)
                 and not re.search(r"(?:javascript\s*:|on(?:error|load|mouseover)\s*=)", old_t)
             ):

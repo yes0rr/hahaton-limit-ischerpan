@@ -139,6 +139,7 @@ from backend.sandbox import (
     read_workspace_files,
     safe_asset,
     validate_filename,
+    is_safe_new_site_file,
 )
 
 FRONTEND_DIR = ROOT_DIR / "frontend"
@@ -2027,7 +2028,10 @@ class AppHandler(BaseHTTPRequestHandler):
                         draft = clarify_task(task, mode=mode, api_override=body.get("api_config"))
                     allowed_here = set(get_site_allowed_files(slug))
                     if draft.get("files"):
-                        draft["files"] = [f for f in draft["files"] if f in allowed_here]
+                        draft["files"] = [
+                            f for f in draft["files"]
+                            if f in allowed_here or is_safe_new_site_file(f)
+                        ]
                     draft["human_confirmed"] = False
                     draft["status"] = "draft"
                     draft["in_chat"] = True
