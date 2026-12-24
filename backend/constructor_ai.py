@@ -1279,7 +1279,7 @@ def _call_llm_raw(
         "stream": False,
         "think": False,
         "format": response_format,
-        "options": {"temperature": temperature, "num_predict": num_predict},
+        "options": {"temperature": temperature, "num_predict": num_predict, "num_ctx": ollama_agent.default_num_ctx()},
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},

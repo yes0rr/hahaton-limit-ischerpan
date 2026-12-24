@@ -1,11 +1,13 @@
 """Structured tasks and exact local edits with a server-configured Ollama model."""
 
 import json
+import os
 import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 from .site_reference import reference_excerpt
 from .sandbox import is_safe_new_site_file
@@ -173,7 +175,44 @@ def format_http_error(error, model_name, url=""):
     return f"Ollama вернула ошибку ({error.code}{reason_part}). Проверьте, что Ollama запущена с моделью {clean_model}."
 
 
-def chat(cfg, schema, system, data, *, predict, context=4096, timeout=165):
+DEFAULT_NUM_CTX = 3072
+
+
+def _env_file_value(key: str) -> str:
+    """Значение ключа из .env в корне проекта (если переменная окружения не задана)."""
+    env_path = Path(__file__).resolve().parent.parent / ".env"
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        if k.strip() == key:
+            return v.strip().strip('"').strip("'")
+    return ""
+
+
+def default_num_ctx() -> int:
+    """Единый размер контекста Ollama для агента и конструктора (OLLAMA_NUM_CTX, по умолчанию 3072).
+
+    Одинаковый num_ctx во всех запросах не даёт Ollama пересоздавать runner модели.
+    """
+    raw = os.environ.get("OLLAMA_NUM_CTX", "")
+    if not str(raw).strip():
+        raw = _env_file_value("OLLAMA_NUM_CTX")
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return DEFAULT_NUM_CTX
+    return value if value > 0 else DEFAULT_NUM_CTX
+
+
+def chat(cfg, schema, system, data, *, predict, context=None, timeout=165):
+    if context is None:
+        context = default_num_ctx()
     url = endpoint(cfg.get("LLM_BASE_URL", ""))
     if not url:
         raise AgentError("Для локального Qwen нужен адрес Ollama на loopback сервера.")

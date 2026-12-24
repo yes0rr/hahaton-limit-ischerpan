@@ -180,7 +180,7 @@ def _call_openai_compat(
         "model": clean_model,
         "stream": False,
         "think": False,
-        "options": {"temperature": 0.1, "num_predict": 900},
+        "options": {"temperature": 0.1, "num_predict": 900, "num_ctx": ollama_agent.default_num_ctx()},
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
