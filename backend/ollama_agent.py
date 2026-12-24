@@ -301,6 +301,19 @@ def plan(cfg, task, workspace_files):
             "expected_result": "", "acceptance_checks": [], "out_of_scope_warning": "",
             "questions": [question], "unresolved_critical_questions": [question],
         }
+    if not answers(task) and re.fullmatch(
+        r"\s*(?:сделай|сделайте)\s+(?:эту\s+)?кнопку\s+заметнее[.!?\s]*",
+        source, re.I,
+    ):
+        questions = [
+            "На какой странице находится кнопка и как она называется?",
+            "Как сделать кнопку заметнее: изменить цвет, размер или оформление?",
+        ]
+        return {
+            "title": "Сделать кнопку заметнее", "page": "", "files": [], "change": source,
+            "expected_result": "", "acceptance_checks": [], "out_of_scope_warning": "",
+            "questions": questions, "unresolved_critical_questions": questions,
+        }
     literals = re.findall(r'«([^»]{2,100})»', source)[:6]
     matches = {literal: matching_files(literal, workspace_files) for literal in literals}
     inventory = {}
@@ -459,6 +472,16 @@ def edit_site(cfg, task, workspace_files, rejection_comment=""):
     if task.get("out_of_scope_warning") or task.get("unresolved_critical_questions"):
         raise AgentError("Сначала разрешите открытые вопросы в карточке.")
     selected = {name: workspace_files[name].replace("\r\n", "\n") for name in targets}
+    request = text(task.get("source_message"), 2200)
+    if re.search(r"замен\w*|поменя\w*", request, re.I):
+        labels = re.findall(r"«([^»]{1,100})»", request)
+        if len(labels) == 2 and labels[0] != labels[1]:
+            content = "\n".join(selected.values())
+            if labels[0] not in content and labels[1] in content:
+                raise AgentError(
+                    f"Текст «{labels[0]}» не найден в выбранных файлах, "
+                    f"а «{labels[1]}» уже есть. Проверьте, применялась ли правка ранее."
+                )
     # Split a large multi-file job by file; for small jobs, keep shared context in one request.
     batches = [selected] if sum(len(value) for value in selected.values()) <= 9300 else [
         {name: content} for name, content in selected.items()
