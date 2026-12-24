@@ -5203,3 +5203,29 @@ summary,
 @media (max-width: 560px) {
   .audit-sort-btn { min-width: 0; }
 }
+
+/* ===== Diff «Показать изменения»: красные удаления и зелёные добавления как в git ===== */
+.diff-pre.diff-colored { padding: 8px 0; }
+.diff-pre .diff-line {
+  display: block;
+  padding: 0 12px 0 9px;
+  border-left: 3px solid transparent;
+  white-space: pre;
+  min-height: 1.45em;
+}
+.diff-pre .diff-add {
+  background: rgba(34, 197, 94, 0.22);
+  border-left-color: #22c55e;
+  color: #86efac;
+}
+.diff-pre .diff-del {
+  background: rgba(239, 68, 68, 0.22);
+  border-left-color: #ef4444;
+  color: #fca5a5;
+}
+.diff-pre .diff-hunk {
+  background: rgba(59, 130, 246, 0.18);
+  border-left-color: #3b82f6;
+  color: #93c5fd;
+}
+.diff-pre .diff-file { color: #cbd5e1; font-weight: 700; }

@@ -2302,6 +2302,23 @@
     return "";
   }
 
+  // Diff в классическом виде git: удалённые строки красные, добавленные — зелёные.
+  function renderDiffHtml(diff) {
+    const text = String(diff || "");
+    if (!text.trim()) return '<pre class="diff-pre">Нет текстового diff</pre>';
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    const html = lines.map((line) => {
+      let cls = "diff-line";
+      if (/^(\+\+\+|---)(\s|$)/.test(line)) cls += " diff-file";
+      else if (line.startsWith("@@")) cls += " diff-hunk";
+      else if (line.startsWith("+")) cls += " diff-add";
+      else if (line.startsWith("-")) cls += " diff-del";
+      return `<span class="${cls}">${esc(line) || " "}</span>`;
+    }).join("");
+    return `<pre class="diff-pre diff-colored">${html}</pre>`;
+  }
+
   function renderAuditRows(logs, showTaskTitle, fallbackTask = null) {
     if (!logs || !logs.length) {
       return '<div class="audit-list" id="auditList"><div style="color:var(--text-muted)">Пока нет записей в журнале.</div></div>';
@@ -4607,7 +4624,7 @@
             </div>
             ${checksHtml ? `<ul class="proposal-checks">${checksHtml}</ul>` : ""}
             ${notesHtml}
-            ${showDiff ? `<pre class="diff-pre">${esc(att.diff || "Нет текстового diff")}</pre>` : ""}
+            ${showDiff ? renderDiffHtml(att.diff) : ""}
           </div>
 
           ${att.decision === "rejected" && att.comment ? `
