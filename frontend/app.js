@@ -365,6 +365,8 @@
     showRejectBox: false,
     rejectComment: "",
     showDiffMap: {},
+    taskListSort: "asc", // asc | desc — порядок списка правок по номеру
+    taskListFilter: "all", // all | accepted | rejected | clarify
     showCardEditorMap: {},
     settingsDraft: null,
   };
@@ -803,7 +805,34 @@
 
   let serverStateSeq = 0;
 
-  async function loadServerState(siteId = null, selectTaskId = null) {
+  // Запоминаем последний открытый сайт и правку (для каждого пользователя отдельно),
+  // чтобы восстановить их после перезагрузки страницы или повторного входа.
+  function lastNavStorageKey() {
+    const uid = state.profile && state.profile.id != null ? String(state.profile.id) : "anon";
+    return "s4s_last_nav_" + uid;
+  }
+
+  function readLastNav() {
+    try {
+      const raw = localStorage.getItem(lastNavStorageKey());
+      const v = raw ? JSON.parse(raw) : null;
+      return v && typeof v === "object" ? v : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveLastNav() {
+    if (!state.profile || state.activeSiteId == null) return;
+    try {
+      localStorage.setItem(lastNavStorageKey(), JSON.stringify({
+        siteId: Number(state.activeSiteId),
+        taskId: state.activeTaskId == null ? null : Number(state.activeTaskId),
+      }));
+    } catch (_) {}
+  }
+
+  async function loadServerState(siteId = null, selectTaskId = null, restoreLast = false) {
     const qs = siteId ? ("?site_id=" + encodeURIComponent(siteId)) : "";
     const seq = ++serverStateSeq;
     const data = await api("/api/state" + qs);
@@ -812,6 +841,19 @@
     state.sites = Array.isArray(data.sites) ? data.sites : [];
     const activeSite = data.active_site || state.sites[0] || null;
     state.activeSiteId = activeSite ? activeSite.id : null;
+    if (restoreLast && !siteId) {
+      const savedNav = readLastNav();
+      const savedSiteId = savedNav && Number(savedNav.siteId);
+      if (savedSiteId && state.sites.some((x) => Number(x.id) === savedSiteId)
+          && Number(state.activeSiteId) !== savedSiteId) {
+        // Последний сайт пользователя отличается от сайта по умолчанию — загружаем его.
+        return loadServerState(savedSiteId, savedNav.taskId ? Number(savedNav.taskId) : null);
+      }
+      if (savedNav && savedNav.taskId && !selectTaskId
+          && (!savedSiteId || Number(state.activeSiteId) === savedSiteId)) {
+        selectTaskId = Number(savedNav.taskId);
+      }
+    }
     state.tasks = Array.isArray(data.tasks) ? data.tasks : [];
     state.stats = data.stats || {};
     state.gitLog = Array.isArray(data.git_log) ? data.git_log : [];
@@ -832,8 +874,8 @@
     }
 
     const chatTasks = state.tasks.filter((t) => t.in_chat);
-    if (selectTaskId && state.tasks.some((t) => t.id === selectTaskId && Number(t.site_id) === Number(state.activeSiteId))) {
-      state.activeTaskId = selectTaskId;
+    if (selectTaskId && state.tasks.some((t) => Number(t.id) === Number(selectTaskId) && Number(t.site_id) === Number(state.activeSiteId))) {
+      state.activeTaskId = Number(selectTaskId);
     } else if (state.activeTaskId && state.tasks.some((t) => t.id === state.activeTaskId)) {
       // keep current
     } else if (chatTasks.length > 0) {
@@ -842,6 +884,7 @@
       state.activeTaskId = null;
     }
     state.previewNonce = Date.now();
+    saveLastNav();
     return true;
   }
 
@@ -2446,13 +2489,18 @@
       const q = normalizeAuditQuery(raw);
       const tokens = q ? q.split(" ").filter(Boolean) : [];
       // «#12» и «12» ищем как номер записи; «C5» — как код задачи.
-      const numMatch = q.match(/^#?(\d+)$/);
+      const hashNumMatch = q.match(/^#(\d+)$/);
+      const numMatch = q.match(/^(\d+)$/);
       let shown = 0;
       items.forEach((el) => {
         const hay = normalizeAuditQuery(el.getAttribute("data-audit-search") || "");
         let ok = true;
         if (tokens.length) {
-          if (numMatch) {
+          if (hashNumMatch) {
+            // «#1» — только запись с номером 1 (не #10, #11 и не совпадения в тексте).
+            const seq = String(el.getAttribute("data-audit-seq") || "");
+            ok = seq === String(Number(hashNumMatch[1]));
+          } else if (numMatch) {
             const seq = String(el.getAttribute("data-audit-seq") || "");
             ok = seq === numMatch[1] || seq.startsWith(numMatch[1]) || hay.includes(numMatch[1]);
           } else {
@@ -5008,7 +5056,7 @@
     }
 
     const task = getActiveTask();
-    const chatTasks = state.tasks.filter((t) => t.in_chat || t.id === state.activeTaskId);
+    const chatTasks = applyTaskListView(state.tasks.filter((t) => t.in_chat || t.id === state.activeTaskId));
     const htmlFiles = state.allowedFiles.filter((f) => /\.(?:html|htm)$/i.test(f));
     const previewFileList = htmlFiles.length ? htmlFiles : state.allowedFiles;
 
@@ -5107,6 +5155,8 @@
               </span>
             </button>
 
+            ${renderTaskListFilters()}
+            ${chatTasks.length ? "" : '<div class="task-filter-empty">Нет правок по этому фильтру</div>'}
             ${tasksListHtml}
 
             <button type="button" class="new-task-btn" id="btnNewTask">+ Новая правка</button>
@@ -5526,7 +5576,7 @@
     if (!state.mobileMenuOpen || !state.profile) return "";
     const site = getActiveSite();
     const inDetail = Boolean(site && state.mobileDrawerMode === "detail");
-    const chatTasks = state.tasks.filter((t) => t.in_chat || t.id === state.activeTaskId);
+    const chatTasks = applyTaskListView(state.tasks.filter((t) => t.in_chat || t.id === state.activeTaskId));
 
     const sitesHtml = state.sites.length
       ? state.sites.map((s2) => `
@@ -5800,7 +5850,42 @@
     return true;
   }
 
+  function taskNeedsClarification(t) {
+    const qs = Array.isArray(t && t.unresolved_critical_questions) ? t.unresolved_critical_questions : [];
+    return qs.length > 0 && ["draft", "confirmed", "rejected"].includes(t.status);
+  }
+
+  function applyTaskListView(list) {
+    const filter = state.taskListFilter || "all";
+    let out = list.filter((t) => {
+      if (filter === "accepted") return t.status === "accepted";
+      if (filter === "rejected") return ["rejected", "declined", "rolled_back"].includes(t.status);
+      if (filter === "clarify") return taskNeedsClarification(t);
+      return true;
+    });
+    out = out.slice().sort((a, b) => Number(a.id) - Number(b.id));
+    if (state.taskListSort === "desc") out.reverse();
+    return out;
+  }
+
+  function renderTaskListFilters() {
+    const desc = state.taskListSort === "desc";
+    const f = state.taskListFilter || "all";
+    const opts = [["all", "Все"], ["accepted", "Принятые"], ["rejected", "Отклонённые"], ["clarify", "На уточнении"]];
+    return `
+      <div class="task-filter-bar" id="taskFilterBar">
+        <button type="button" class="task-filter-sort" id="btnTaskListSort" data-sort="${desc ? "desc" : "asc"}"
+                title="${desc ? "Сначала новые (по убыванию номера). Нажмите, чтобы показать сначала старые" : "Сначала старые (по возрастанию номера). Нажмите, чтобы показать сначала новые"}"
+                aria-label="Порядок правок по номеру">№ ${desc ? "↓" : "↑"}</button>
+        <select class="task-filter-select" id="taskListFilterSel" aria-label="Фильтр правок по статусу">
+          ${opts.map(([v, l]) => `<option value="${v}" ${f === v ? "selected" : ""}>${l}</option>`).join("")}
+        </select>
+      </div>
+    `;
+  }
+
   function render(opts = {}) {
+    saveLastNav();
     document.body.classList.toggle("mobile-drawer-open", Boolean(state.mobileMenuOpen && state.profile));
     const app = document.getElementById("app");
     const savedScroll = captureScrollState();
@@ -5860,7 +5945,7 @@
     state.route = APP_ROUTES.has(requestedHash) ? requestedHash : "workspace";
     setHashRoute(state.route, true);
     try {
-      await loadServerState();
+      await loadServerState(null, null, true);
     } catch (e) {
       if (state.profile) toast(e.message, "error");
     }
@@ -6607,6 +6692,17 @@
         });
       };
     });
+    const btnTaskSort = document.getElementById("btnTaskListSort");
+    if (btnTaskSort) btnTaskSort.onclick = () => {
+      state.taskListSort = state.taskListSort === "desc" ? "asc" : "desc";
+      render({ preserveScroll: true });
+    };
+    const taskFilterSel = document.getElementById("taskListFilterSel");
+    if (taskFilterSel) taskFilterSel.onchange = (e) => {
+      state.taskListFilter = e.target.value || "all";
+      render({ preserveScroll: true });
+    };
+
     document.querySelectorAll("[data-select-task]").forEach((el) => {
       el.onclick = () => {
         state.activeTaskId = Number(el.getAttribute("data-select-task"));
@@ -7361,7 +7457,7 @@
         setProfileFromUser(me.user);
         state.authChecked = true;
         applyHashRoute();
-        await loadServerState();
+        await loadServerState(null, null, true);
       } else {
         state.profile = null;
         state.authChecked = true;
