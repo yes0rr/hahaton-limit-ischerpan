@@ -4551,6 +4551,7 @@
     const rowsHtml = state.sites.map((s) => {
       const filesCount = (s.allowed_files && s.allowed_files.length) || 6;
       const changesText = s.accepted_count > 0 ? "Изменения сегодня" : "Изменений нет";
+      const isPrimarySite = Boolean(s.is_primary) || s.slug === "open-city";
       return `
         <div class="site-row ${s.id === state.activeSiteId ? "active" : ""}" data-open-site="${s.id}">
           <div class="site-row-ico">${ICONS.building}</div>
@@ -4564,7 +4565,7 @@
           <div class="site-row-actions">
             <button type="button" class="btn btn-outline btn-sm" data-rename-site="${s.id}" title="Переименовать сайт">${ICONS.edit}<span>Переименовать</span></button>
             <button type="button" class="btn btn-outline btn-sm" data-site-settings="${s.id}" title="Настроить подключение сайта">${ICONS.settings}<span>Настроить</span></button>
-            <button type="button" class="btn btn-danger-outline btn-sm" data-delete-site="${s.id}">${ICONS.trash}<span>Удалить</span></button>
+            ${isPrimarySite ? '<span class="workcopy-badge" title="Учебный сайт «Центр „Открытый город“» нельзя удалить.">Учебный сайт · удаление запрещено</span>' : `<button type="button" class="btn btn-danger-outline btn-sm" data-delete-site="${s.id}">${ICONS.trash}<span>Удалить</span></button>`}
           </div>
         </div>
       `;
@@ -5610,9 +5611,17 @@
     if (btnApi) btnApi.onclick = openApiModal;
 
     // Workspace rail & tasks
+    function isPrimaryTrainingSite(site) {
+      return Boolean(site && (site.is_primary || site.slug === "open-city"));
+    }
+
     async function removeSite(siteId) {
       const site = state.sites.find((item) => item.id === siteId);
       if (!site) return;
+      if (isPrimaryTrainingSite(site)) {
+        toast("Учебный сайт «Центр „Открытый город“» нельзя удалить.", "error");
+        return;
+      }
       confirmAction({
         title: "Убрать сайт из рабочего пространства",
         message: `Сайт «${site.name}» и его чаты исчезнут из списка. Данные сохранятся в архиве на сервере.`,
@@ -5644,6 +5653,8 @@
       el.oncontextmenu = (event) => {
         event.preventDefault();
         document.getElementById("siteContextMenu")?.remove();
+        const ctxSiteId = Number(el.getAttribute("data-select-site"));
+        if (isPrimaryTrainingSite(state.sites.find((item) => item.id === ctxSiteId))) return;
         const menu = document.createElement("div");
         menu.id = "siteContextMenu";
         menu.className = "picker-menu";

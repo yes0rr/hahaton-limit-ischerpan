@@ -75,7 +75,24 @@ class ResetDemoSiteTest(unittest.TestCase):
             site_slug=sandbox.PRIMARY_SITE_SLUG,
         )
         db.save_constructor_draft(1, user["id"], "index.html", changes=[{"op": "dirty"}])
-        db.archive_site(1, user_id=user["id"])
+        # Скрытие учебного сайта теперь запрещено (archive_site бросает ValueError),
+        # поэтому имитируем старую архивную запись напрямую через служебный обход защиты.
+        try:
+            db.archive_site(1, user_id=user["id"])
+            raise AssertionError("archive_site должен запрещать скрытие учебного сайта")
+        except ValueError:
+            pass
+        conn = db.get_conn()
+        try:
+            with conn:
+                db._set_primary_site_removal_allowed(conn, True)
+                conn.execute(
+                    "INSERT INTO archived_sites (site_id, archived_by, archived_at) VALUES (?, ?, ?)",
+                    (1, user["id"], db.now_str()),
+                )
+                db._set_primary_site_removal_allowed(conn, False)
+        finally:
+            conn.close()
 
         # 3. Запускаем узкий сброс учебного сайта
         res = reset_study_site()

@@ -608,6 +608,127 @@ CREATE INDEX IF NOT EXISTS idx_attempt_files_attempt_id ON attempt_files(attempt
 """
 
 
+
+# ---------------------------------------------------------------------------
+# Защита учебного сайта «Центр „Открытый город“» от удаления и скрытия.
+# «Удаление» сайта в панели реализовано как скрытие (запись в archived_sites),
+# поэтому защита стоит и на DELETE FROM sites, и на INSERT INTO archived_sites.
+# ---------------------------------------------------------------------------
+PRIMARY_SITE_PROTECTED_MESSAGE = "Учебный сайт «Центр „Открытый город“» нельзя удалить."
+_PRIMARY_GUARD_FLAG = "allow_primary_site_removal"
+
+
+def is_primary_site_record(site: Optional[Dict[str, Any]]) -> bool:
+    """True, если запись сайта — основной учебный сайт (is_primary = 1 или slug open-city)."""
+    if not site:
+        return False
+    try:
+        is_primary = int(site.get("is_primary") or 0) == 1
+    except (TypeError, ValueError):
+        is_primary = bool(site.get("is_primary"))
+    return is_primary or str(site.get("slug") or "") == PRIMARY_SITE_SLUG
+
+
+def _install_primary_site_guards(conn: _DBConn) -> None:
+    """Идемпотентно ставит триггеры БД, запрещающие удалить или скрыть учебный сайт."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS db_guard_flags (
+            name TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    if conn.backend == "postgresql":
+        conn.execute(
+            """
+            CREATE OR REPLACE FUNCTION nm_protect_primary_site_delete() RETURNS trigger AS $$
+            BEGIN
+                IF (COALESCE(OLD.is_primary, 0) = 1 OR OLD.slug = 'open-city')
+                   AND COALESCE((SELECT enabled FROM db_guard_flags WHERE name = 'allow_primary_site_removal'), 0) = 0 THEN
+                    RAISE EXCEPTION 'Учебный сайт «Центр „Открытый город“» нельзя удалить.';
+                END IF;
+                RETURN OLD;
+            END;
+            $$ LANGUAGE plpgsql
+            """
+        )
+        conn.execute(
+            """
+            CREATE OR REPLACE FUNCTION nm_protect_primary_site_archive() RETURNS trigger AS $$
+            BEGIN
+                IF EXISTS (
+                       SELECT 1 FROM sites
+                       WHERE id = NEW.site_id AND (COALESCE(is_primary, 0) = 1 OR slug = 'open-city')
+                   )
+                   AND COALESCE((SELECT enabled FROM db_guard_flags WHERE name = 'allow_primary_site_removal'), 0) = 0 THEN
+                    RAISE EXCEPTION 'Учебный сайт «Центр „Открытый город“» нельзя удалить.';
+                END IF;
+                RETURN NEW;
+            END;
+            $$ LANGUAGE plpgsql
+            """
+        )
+        conn.execute("DROP TRIGGER IF EXISTS trg_protect_primary_site_delete ON sites")
+        conn.execute(
+            """
+            CREATE TRIGGER trg_protect_primary_site_delete
+            BEFORE DELETE ON sites
+            FOR EACH ROW EXECUTE FUNCTION nm_protect_primary_site_delete()
+            """
+        )
+        conn.execute("DROP TRIGGER IF EXISTS trg_protect_primary_site_archive ON archived_sites")
+        conn.execute(
+            """
+            CREATE TRIGGER trg_protect_primary_site_archive
+            BEFORE INSERT OR UPDATE ON archived_sites
+            FOR EACH ROW EXECUTE FUNCTION nm_protect_primary_site_archive()
+            """
+        )
+    else:
+        guard_ok = (
+            "NOT EXISTS (SELECT 1 FROM db_guard_flags "
+            "WHERE name = 'allow_primary_site_removal' AND enabled = 1)"
+        )
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS trg_protect_primary_site_delete
+            BEFORE DELETE ON sites
+            FOR EACH ROW
+            WHEN (COALESCE(OLD.is_primary, 0) = 1 OR OLD.slug = 'open-city') AND {guard_ok}
+            BEGIN
+                SELECT RAISE(ABORT, 'Учебный сайт «Центр „Открытый город“» нельзя удалить.');
+            END
+            """
+        )
+        for event, suffix in (("INSERT", "archive"), ("UPDATE", "archive_update")):
+            conn.execute(
+                f"""
+                CREATE TRIGGER IF NOT EXISTS trg_protect_primary_site_{suffix}
+                BEFORE {event} ON archived_sites
+                FOR EACH ROW
+                WHEN EXISTS (
+                    SELECT 1 FROM sites
+                    WHERE id = NEW.site_id AND (COALESCE(is_primary, 0) = 1 OR slug = 'open-city')
+                ) AND {guard_ok}
+                BEGIN
+                    SELECT RAISE(ABORT, 'Учебный сайт «Центр „Открытый город“» нельзя удалить.');
+                END
+                """
+            )
+
+
+def _set_primary_site_removal_allowed(conn: _DBConn, allowed: bool) -> None:
+    """Служебный обход защиты только для полного сброса БД (reset_db)."""
+    conn.execute(
+        """
+        INSERT INTO db_guard_flags (name, enabled) VALUES (?, ?)
+        ON CONFLICT (name) DO UPDATE SET enabled = excluded.enabled
+        """,
+        (_PRIMARY_GUARD_FLAG, 1 if allowed else 0),
+    )
+
+
 def init_db() -> None:
     conn = get_conn()
     try:
@@ -658,6 +779,7 @@ def init_db() -> None:
                 )
             """)
             _backfill_stage1_tables(conn)
+            _install_primary_site_guards(conn)
     finally:
         conn.close()
 
@@ -871,6 +993,7 @@ def reset_db() -> None:
     conn = get_conn()
     try:
         with conn:
+            _set_primary_site_removal_allowed(conn, True)
             if conn.backend == "postgresql":
                 conn.execute("TRUNCATE TABLE attempt_files, task_questions, archived_sites, constructor_drafts, site_audit_log, audit_log, attempts, tasks, sites RESTART IDENTITY CASCADE")
             else:
@@ -890,6 +1013,7 @@ def reset_db() -> None:
                     conn.execute(
                         "DELETE FROM sqlite_sequence WHERE name IN ('sites', 'tasks', 'attempts', 'audit_log', 'task_questions', 'attempt_files')"
                     )
+            _set_primary_site_removal_allowed(conn, False)
     finally:
         conn.close()
     seed_preset_messages()
@@ -905,6 +1029,8 @@ def list_archived_site_ids() -> set:
 
 
 def archive_site(site_id: int, user_id: Optional[int] = None) -> None:
+    if is_primary_site_record(get_site(int(site_id))):
+        raise ValueError(PRIMARY_SITE_PROTECTED_MESSAGE)
     conn = get_conn()
     try:
         with conn:
@@ -916,6 +1042,20 @@ def archive_site(site_id: int, user_id: Optional[int] = None) -> None:
                 """,
                 (int(site_id), user_id, now_str()),
             )
+    finally:
+        conn.close()
+
+
+def delete_site(site_id: int) -> None:
+    """Физически удаляет сайт из таблицы sites. Учебный сайт удалить нельзя."""
+    site_id = int(site_id)
+    if is_primary_site_record(get_site(site_id)):
+        raise ValueError(PRIMARY_SITE_PROTECTED_MESSAGE)
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute("DELETE FROM archived_sites WHERE site_id = ?", (site_id,))
+            conn.execute("DELETE FROM sites WHERE id = ?", (site_id,))
     finally:
         conn.close()
 

@@ -60,6 +60,7 @@ from backend.db import (
     add_audit,
     add_site_audit,
     archive_site,
+    PRIMARY_SITE_PROTECTED_MESSAGE,
     list_archived_site_ids,
     mark_attempt_files_applied,
     mark_task_attempt_files_rolled_back,
@@ -1103,8 +1104,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 target_site = next((site for site in visible_sites(uid) if site["id"] == site_id), None)
                 if not target_site:
                     return self._send_json({"error": "Сайт не найден."}, 404)
-                if user.get("email") == "demo@notamedia.invalid" and target_site["slug"] == PRIMARY_SITE_SLUG:
-                    return self._send_json({"error": "Учебный сайт нельзя удалить из демо."}, 403)
+                if target_site.get("is_primary") or target_site["slug"] == PRIMARY_SITE_SLUG:
+                    return self._send_json({"error": PRIMARY_SITE_PROTECTED_MESSAGE}, 403)
                 conn = get_conn()
                 try:
                     running = conn.execute(
