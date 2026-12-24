@@ -616,6 +616,10 @@ CREATE INDEX IF NOT EXISTS idx_attempt_files_attempt_id ON attempt_files(attempt
 # поэтому защита стоит и на DELETE FROM sites, и на INSERT INTO archived_sites.
 # ---------------------------------------------------------------------------
 PRIMARY_SITE_PROTECTED_MESSAGE = "Учебный сайт «Центр „Открытый город“» нельзя удалить."
+PRIMARY_SITE_METADATA_PROTECTED_MESSAGE = (
+    "Учебный сайт «Центр „Открытый город“» нельзя переименовать или сменить его домен в демо-режиме. "
+    "Войдите в личный аккаунт или создайте свой сайт."
+)
 _PRIMARY_GUARD_FLAG = "allow_primary_site_removal"
 
 

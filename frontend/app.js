@@ -5600,7 +5600,7 @@
           <div class="site-meta">${ICONS.calendar}<span>${changesText}</span></div>
           <span class="workcopy-badge">Рабочая копия</span>
           <div class="site-row-actions">
-            <button type="button" class="btn btn-outline btn-sm" data-rename-site="${s.id}" title="Переименовать сайт">${ICONS.edit}<span>Переименовать</span></button>
+${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-outline btn-sm" data-rename-site="${s.id}" title="Переименовать сайт">${ICONS.edit}<span>Переименовать</span></button>`}
             <button type="button" class="btn btn-outline btn-sm" data-site-settings="${s.id}" title="Настроить подключение сайта">${ICONS.settings}<span>Настроить</span></button>
             ${isPrimarySite ? '<span class="workcopy-badge" title="Учебный сайт «Центр „Открытый город“» нельзя удалить.">Учебный сайт · удаление запрещено</span>' : `<button type="button" class="btn btn-danger-outline btn-sm" data-delete-site="${s.id}">${ICONS.trash}<span>Удалить</span></button>`}
           </div>
@@ -6524,7 +6524,9 @@
     state.route = APP_ROUTES.has(requestedHash) ? requestedHash : "workspace";
     setHashRoute(state.route, true);
     try {
-      await loadServerState(null, null, true);
+      // Демо-аккаунт общий: после «Войти в демо» всегда открываем учебный сайт,
+      // а не последний сайт, сохранённый в этом браузере (например, чужой Git-сайт).
+      await loadServerState(null, null, !isDemoSession());
     } catch (e) {
       if (state.profile) toast(e.message, "error");
     }
@@ -7128,21 +7130,22 @@
         const siteObj = state.sites.find((x) => x.id === sid);
         if (!siteObj) return;
         const repo = siteObj.repository || null;
-        const isPrimary = siteObj.slug === "open-city";
+        const isPrimary = siteObj.slug === "open-city" || Boolean(siteObj.is_primary);
         const demo = isDemoSession();
+        const lockPrimaryMeta = isPrimary && demo;
         openModal({
           title: "Настройка подключения сайта",
           bodyHtml: `
             <div id="siteSettingsError"></div>
             <div class="field">
               <label for="siteSettingsName">Название сайта</label>
-              <input id="siteSettingsName" class="input" type="text" maxlength="120" value="${esc(siteObj.name || "")}" />
+              <input id="siteSettingsName" class="input" type="text" maxlength="120" value="${esc(siteObj.name || "")}"${lockPrimaryMeta ? " disabled" : ""} />
             </div>
             <div class="field">
               <label for="siteSettingsDomain">Домен</label>
-              <input id="siteSettingsDomain" class="input" type="text" maxlength="120" value="${esc(siteObj.domain || "")}" />
+              <input id="siteSettingsDomain" class="input" type="text" maxlength="120" value="${esc(siteObj.domain || "")}"${lockPrimaryMeta ? " disabled" : ""} />
             </div>
-            ${isPrimary ? '<div class="alert-box info">Учебный сайт кейса нельзя переподключить к репозиторию. Можно изменить название и домен.</div>' : `
+            ${isPrimary ? `<div class="alert-box info">Учебный сайт кейса нельзя переподключить к репозиторию.${lockPrimaryMeta ? " Название и домен эталона защищены в демо-режиме." : " Можно изменить название и домен."}</div>` : `
             <div class="field">
               <label for="siteSettingsRepoUrl">HTTPS-ссылка на репозиторий</label>
               <input id="siteSettingsRepoUrl" class="input" placeholder="https://github.com/owner/repository" autocomplete="off" value="${esc(repo ? repo.url || "" : "")}" />
@@ -7190,13 +7193,13 @@
             saveBtn.onclick = async () => {
               const name = (nameInp.value || "").trim();
               errBox.innerHTML = "";
-              if (!name) {
+              if (!name && !lockPrimaryMeta) {
                 errBox.innerHTML = '<div class="alert-box danger">Введите название сайта.</div>';
                 nameInp.classList.add("is-invalid");
                 nameInp.focus();
                 return;
               }
-              const payload = { name, domain: (domainInp.value || "").trim() };
+              const payload = lockPrimaryMeta ? {} : { name, domain: (domainInp.value || "").trim() };
               if (!isPrimary && urlInp) {
                 const url = (urlInp.value || "").trim();
                 const branch = (branchInp.value || "").trim();

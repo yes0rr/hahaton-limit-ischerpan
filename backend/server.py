@@ -62,6 +62,8 @@ from backend.db import (
     add_site_audit,
     archive_site,
     PRIMARY_SITE_PROTECTED_MESSAGE,
+    PRIMARY_SITE_METADATA_PROTECTED_MESSAGE,
+    is_primary_site_record,
     list_archived_site_ids,
     mark_attempt_files_applied,
     mark_task_attempt_files_rolled_back,
@@ -1184,6 +1186,19 @@ class AppHandler(BaseHTTPRequestHandler):
                     body = self._read_json_body()
                     actor = self._actor_label(user)
                     changed = []
+                    # Учебный эталон «Центр „Открытый город“»: демо-аккаунт общий для всех
+                    # посетителей, поэтому гостям нельзя менять его название и домен.
+                    if (
+                        user.get("email") == "demo@notamedia.invalid"
+                        and is_primary_site_record(site_obj)
+                        and ("name" in body or "domain" in body)
+                    ):
+                        req_name = str(body.get("name", "") or "").strip() if "name" in body else None
+                        req_domain = str(body.get("domain", "") or "").strip() if "domain" in body else None
+                        if (req_name is not None and req_name != (site_obj.get("name") or "")) or (
+                            req_domain and req_domain != (site_obj.get("domain") or "")
+                        ):
+                            return self._send_json({"error": PRIMARY_SITE_METADATA_PROTECTED_MESSAGE}, 403)
                     if "name" in body:
                         new_name = str(body.get("name", "")).strip()
                         if not new_name:
