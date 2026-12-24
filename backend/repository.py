@@ -930,6 +930,29 @@ def install_import(slug, temp, info, user_id):
     temp.rename(target)
 
 
+def replace_import(slug, temp, info, user_id):
+    """Заменяет рабочую папку сайта новым импортом репозитория (перенастройка подключения)."""
+    target = SITE_PROJECTS_DIR / slug
+    existing = metadata(slug) if target.exists() else None
+    if existing and existing.get("owner_user_id") is not None:
+        info["owner_user_id"] = int(existing["owner_user_id"])
+    else:
+        info["owner_user_id"] = int(user_id)
+    write_metadata(temp / "repository.json", info)
+    backup = None
+    if target.exists():
+        backup = SITE_PROJECTS_DIR / (".import-reconnect-" + slug + "-" + str(int(time.time() * 1000)))
+        target.rename(backup)
+    try:
+        temp.rename(target)
+    except Exception:
+        if backup is not None and backup.exists() and not target.exists():
+            backup.rename(target)
+        raise
+    if backup is not None and backup.exists():
+        remove_import(backup)
+
+
 def sync(slug, token):
     info = metadata(slug)
     if not info:

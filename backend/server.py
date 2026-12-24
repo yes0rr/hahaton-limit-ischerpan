@@ -69,6 +69,7 @@ from backend.db import (
     create_session,
     create_site,
     rename_site,
+    update_site_domain,
     create_user,
     delete_constructor_draft,
     delete_other_sessions,
@@ -119,7 +120,7 @@ from backend.llm_service import (
     run_reviewer_agent,
 )
 from backend.ollama_agent import AgentError, endpoint as ollama_endpoint
-from backend.repository import RepositoryError, install_import, metadata as repository_metadata, prepare_import, publish, remove_import, sync
+from backend.repository import RepositoryError, install_import, metadata as repository_metadata, prepare_import, publish, remove_import, replace_import, sync
 from backend.site_advice import site_suggestions
 from backend.sandbox import (
     ALLOWED_FILES,
@@ -930,6 +931,9 @@ class AppHandler(BaseHTTPRequestHandler):
             return self._send_json({"error": e.message, **e.extra}, e.status)
         except GitOpError as e:
             return self._send_json({"error": e.message, "conflicts": e.conflicts}, e.status)
+        except SandboxViolation as e:
+            # Например, у сайта нет index.html (пустой репозиторий): раньше это давало HTTP 500.
+            return self._send_json({"error": f"Файл сайта недоступен: {e}"}, 404)
         except Exception:
             return self._send_internal_error()
 
@@ -940,6 +944,72 @@ class AppHandler(BaseHTTPRequestHandler):
             user = self._require_auth()
             if not user:
                 return
+
+            # Переименование и перенастройка подключения сайта: PATCH /api/sites/<id>
+            if path.startswith("/api/sites/"):
+                parts = path.strip("/").split("/")
+                if len(parts) == 3 and parts[2].isdigit():
+                    site_id_int = int(parts[2])
+                    site_obj = require_site_access(user, site_id_int)
+                    if not site_obj:
+                        return self._send_json({"error": "Сайт не найден."}, 404)
+                    body = self._read_json_body()
+                    actor = self._actor_label(user)
+                    changed = []
+                    if "name" in body:
+                        new_name = str(body.get("name", "")).strip()
+                        if not new_name:
+                            return self._send_json({"error": "Введите новое название сайта."}, 400)
+                        if len(new_name) > 120:
+                            return self._send_json({"error": "Название сайта не должно превышать 120 символов."}, 400)
+                        if new_name != site_obj["name"]:
+                            rename_site(site_id_int, new_name)
+                            changed.append("название")
+                    if "domain" in body:
+                        new_domain = str(body.get("domain", "")).strip()
+                        if len(new_domain) > 120:
+                            return self._send_json({"error": "Домен сайта не должен превышать 120 символов."}, 400)
+                        if new_domain and new_domain != (site_obj.get("domain") or ""):
+                            update_site_domain(site_id_int, new_domain)
+                            changed.append("домен")
+                    repo_url = str(body.get("repository_url", "") or "").strip()
+                    if repo_url:
+                        slug = site_obj["slug"]
+                        if slug == PRIMARY_SITE_SLUG:
+                            return self._send_json({"error": "Учебный сайт кейса нельзя переподключить к репозиторию."}, 400)
+                        token = str(body.get("repository_token", "") or "")
+                        if user.get("email") == "demo@notamedia.invalid" and token:
+                            return self._send_json({"error": "Для закрытого репозитория войдите в личный аккаунт: демо общее для посетителей."}, 403)
+                        if any(task["status"] == "in_progress" for task in list_tasks(site_id=site_id_int)):
+                            return self._send_json({"error": "Дождитесь окончания работы агента над этим сайтом и повторите."}, 409)
+                        current = repository_metadata(slug) or {}
+                        branch = str(body.get("branch", "") or "").strip()
+                        site_path = str(body.get("site_path", "") or "").strip()
+                        same = (
+                            current
+                            and not token
+                            and current.get("url") == repo_url
+                            and (not branch or current.get("branch") == branch)
+                            and site_path == (current.get("site_path") or "")
+                        )
+                        if not same:
+                            temp, repo = prepare_import(repo_url, branch, site_path, token)
+                            try:
+                                replace_import(slug, temp, repo, user["id"])
+                            except Exception:
+                                if temp.exists():
+                                    remove_import(temp)
+                                raise
+                            changed.append("репозиторий")
+                    if changed:
+                        add_site_audit(site_id_int, "site_settings_updated", actor, "Обновлены настройки сайта: " + ", ".join(changed) + ".", user_id=user["id"])
+                    updated_site = get_site(site_id_int)
+                    repo_meta = repository_metadata(updated_site["slug"])
+                    if repo_meta:
+                        updated_site["repository"] = {key: repo_meta[key] for key in ("url", "branch", "site_path")}
+                    updated_site["allowed_files"] = get_site_allowed_files(updated_site["slug"])
+                    return self._send_json({"site": updated_site})
+                return self._send_json({"error": "Не найдено."}, 404)
 
             if path == "/api/me":
                 body = self._read_json_body()
@@ -1019,6 +1089,8 @@ class AppHandler(BaseHTTPRequestHandler):
             self.send_error(404, "Not found")
         except _HttpError as e:
             return self._send_json({"error": e.message, **e.extra}, e.status)
+        except RepositoryError as e:
+            return self._send_json(e.to_dict(), e.status)
         except Exception:
             return self._send_internal_error()
 

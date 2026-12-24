@@ -999,6 +999,16 @@ def create_site(name: str, domain: str = "", description: str = "", owner_user_i
         conn.close()
 
 
+def update_site_domain(site_id: int, domain: str) -> Optional[Dict[str, Any]]:
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute("UPDATE sites SET domain = ? WHERE id = ?", ((domain or "").strip()[:120], int(site_id)))
+        return get_site(int(site_id))
+    finally:
+        conn.close()
+
+
 def rename_site(site_id: int, new_name: str) -> Optional[Dict[str, Any]]:
     clean = (new_name or "").strip()[:120]
     if not clean:
@@ -1187,10 +1197,30 @@ def list_tasks(site_id: Optional[int] = None, include_details: bool = False, use
             rows = conn.execute("SELECT * FROM tasks WHERE (user_id = ? OR (user_id IS NULL AND source_message_id LIKE ?)) ORDER BY id ASC", (user_id, "T%")).fetchall()
         else:
             rows = conn.execute("SELECT * FROM tasks ORDER BY id ASC").fetchall()
+        author_ids = set()
+        for r in rows:
+            try:
+                if "user_id" in r.keys() and r["user_id"] is not None:
+                    author_ids.add(int(r["user_id"]))
+            except (KeyError, IndexError, TypeError, ValueError):
+                pass
+        authors = {}
+        if author_ids:
+            placeholders = ",".join(["?"] * len(author_ids))
+            for u in conn.execute(
+                f"SELECT id, name, avatar_data FROM users WHERE id IN ({placeholders})", tuple(sorted(author_ids))
+            ).fetchall():
+                authors[int(u["id"])] = {"id": int(u["id"]), "name": u["name"] or "", "avatar": u["avatar_data"] or ""}
         tasks = []
         for r in rows:
             slug = slug_map.get(r["site_id"] or 1, PRIMARY_SITE_SLUG)
             t = _row_to_task(r, slug)
+            try:
+                uid = r["user_id"] if "user_id" in r.keys() else None
+            except (KeyError, IndexError):
+                uid = None
+            t["user_id"] = int(uid) if uid is not None else None
+            t["author"] = authors.get(int(uid)) if uid is not None else None
             if include_details:
                 att_rows = conn.execute(
                     "SELECT * FROM attempts WHERE task_id = ? ORDER BY number ASC", (t["id"],)
@@ -1235,6 +1265,13 @@ def get_task_detail(task_id: int, user_id: Optional[int] = None) -> Optional[Dic
         srow = conn.execute("SELECT slug FROM sites WHERE id = ?", (row["site_id"] or 1,)).fetchone()
         slug = srow["slug"] if srow else PRIMARY_SITE_SLUG
         task = _row_to_task(row, slug)
+        row_author_id = row["user_id"] if "user_id" in row.keys() else None
+        task["user_id"] = int(row_author_id) if row_author_id is not None else None
+        task["author"] = None
+        if row_author_id is not None:
+            urow = conn.execute("SELECT id, name, avatar_data FROM users WHERE id = ?", (int(row_author_id),)).fetchone()
+            if urow:
+                task["author"] = {"id": int(urow["id"]), "name": urow["name"] or "", "avatar": urow["avatar_data"] or ""}
         att_rows = conn.execute(
             "SELECT * FROM attempts WHERE task_id = ? ORDER BY number ASC", (task_id,)
         ).fetchall()

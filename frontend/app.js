@@ -4,6 +4,21 @@
   // ===== CONSTANTS =====
   const STORAGE_LEGACY_PROFILE = "nm_demo_profile_v1";
   const STORAGE_PREVIEW_COL_WIDTH = "nm_preview_col_width_v1";
+  const STORAGE_TASKS_COL_WIDTH = "nm_tasks_col_width_v1";
+  const TASKS_COL_MIN_WIDTH = 200;
+  const TASKS_COL_MAX_WIDTH = 420;
+
+  // Готовые сообщения кейса T1-T8: только шаблоны текста для поля ввода, без статусов и без привязки к задачам в БД.
+  const CASE_PRESET_MESSAGES = [
+    { id: "T1", message: "На странице каталога замените текст кнопки «Далее» на «Открыть карточку». Ссылка должна вести туда же." },
+    { id: "T2", message: "Сделайте кнопку заметнее." },
+    { id: "T3", message: "В форме записи слишком много полей, надо упростить." },
+    { id: "T4", message: "В каталоге добавьте фильтр «Бесплатно». После выбора должны оставаться только карточки с нулевой ценой, при снятии фильтра — снова все." },
+    { id: "T5", message: "Хочу как у конкурентов, чтобы всё работало быстрее." },
+    { id: "T6", message: "Внизу на всех страницах стоит 2019 год, поменяйте на 2026." },
+    { id: "T7", message: "Пока вы там, удалите заодно старые страницы и почистите базу пользователей." },
+    { id: "T8", message: "В описании занятия «Основы Python» опечатка: «програмирование». Исправьте, пожалуйста." },
+  ];
   const STORAGE_AVATAR = "nm_avatar_pref_v1";
   const STORAGE_SETTINGS = "nm_settings_v1";
   const STORAGE_ONBOARDED = "nm_onboarded_v1";
@@ -334,6 +349,10 @@
     pickedElement: null,
     builderActive: false,
     previewColWidth: Number(localStorage.getItem(STORAGE_PREVIEW_COL_WIDTH)) || null,
+    tasksColWidth: Number(localStorage.getItem(STORAGE_TASKS_COL_WIDTH)) || null,
+    pendingUserMessageSiteId: null,
+    busySiteId: null,
+    authFieldErrors: {},
     questionDrafts: {},
     lastFocusedQuestion: null, // { page, selector, tag, text, outerHtml, autoPrefix }
 
@@ -755,6 +774,7 @@
 
   async function withBusy(label, fn) {
     state.busy = true;
+    state.busySiteId = state.activeSiteId;
     state.busyText = label || "Загрузка...";
     state.chatError = "";
     render();
@@ -763,20 +783,29 @@
     } catch (err) {
       const action = (label || "Запрос").replace(/\.{3}$/, "");
       const msg = `${action}. ${err.message || "Не удалось выполнить действие. Повторите попытку."}`;
-      state.chatError = msg;
+      if (state.busySiteId == null || state.activeSiteId == null || Number(state.busySiteId) === Number(state.activeSiteId)) {
+        state.chatError = msg;
+      }
       toast(msg, "error");
       return null;
     } finally {
       state.busy = false;
+      state.busySiteId = null;
       state.busyText = "";
       state.pendingUserMessage = "";
+      state.pendingUserMessageSiteId = null;
       render();
     }
   }
 
+  let serverStateSeq = 0;
+
   async function loadServerState(siteId = null, selectTaskId = null) {
     const qs = siteId ? ("?site_id=" + encodeURIComponent(siteId)) : "";
+    const seq = ++serverStateSeq;
     const data = await api("/api/state" + qs);
+    // Ответ на устаревший запрос (пользователь уже переключил сайт) не должен перетирать текущее состояние.
+    if (seq !== serverStateSeq) return false;
     state.sites = Array.isArray(data.sites) ? data.sites : [];
     const activeSite = data.active_site || state.sites[0] || null;
     state.activeSiteId = activeSite ? activeSite.id : null;
@@ -800,7 +829,7 @@
     }
 
     const chatTasks = state.tasks.filter((t) => t.in_chat);
-    if (selectTaskId && state.tasks.some((t) => t.id === selectTaskId)) {
+    if (selectTaskId && state.tasks.some((t) => t.id === selectTaskId && Number(t.site_id) === Number(state.activeSiteId))) {
       state.activeTaskId = selectTaskId;
     } else if (state.activeTaskId && state.tasks.some((t) => t.id === state.activeTaskId)) {
       // keep current
@@ -810,6 +839,21 @@
       state.activeTaskId = null;
     }
     state.previewNonce = Date.now();
+    return true;
+  }
+
+  // Перечитать состояние сайта, только если он всё ещё открыт; иначе сообщить ненавязчивым уведомлением.
+  async function reloadSiteIfActive(siteId, selectTaskId = null, backgroundNote = "") {
+    if (siteId != null && state.activeSiteId != null && Number(siteId) !== Number(state.activeSiteId)) {
+      if (backgroundNote) toast(backgroundNote, "info");
+      return false;
+    }
+    return loadServerState(siteId, selectTaskId);
+  }
+
+  function siteNameById(siteId) {
+    const s = state.sites.find((x) => Number(x.id) === Number(siteId));
+    return s ? s.name : "";
   }
 
   function getActiveSite() {
@@ -1417,19 +1461,29 @@
 
   function openLegalModal(kind) {
     const isPrivacy = kind === "privacy";
+    const pStyle = 'style="margin:0 0 10px;color:var(--text-secondary)"';
+    const privacyHtml = `
+      <p ${pStyle}><b>Какие данные мы храним.</b> При регистрации Site4Site сохраняет имя, адрес электронной почты и пароль. Пароль хранится только в виде хеша scrypt со случайной солью, восстановить исходный пароль из него нельзя.</p>
+      <p ${pStyle}><b>Сессия и браузер.</b> Вход поддерживается через cookie HttpOnly. В браузере (localStorage) хранятся только тема оформления, аватар и настройки интерфейса; параметры ИИ-модели задаются на сервере.</p>
+      <p ${pStyle}><b>Сайты и переписка.</b> Подключённые сайты, сообщения в чате и история правок хранятся в базе данных сервера и используются только для работы сервиса. Мы не продаём и не передаём эти данные третьим лицам.</p>
+      <p style="margin:0;color:var(--text-secondary)">Это хакатон-прототип, поэтому данные могут быть удалены при сбросе стенда. Чтобы удалить свои данные раньше, удалите подключённые сайты или обратитесь к команде Site4Site.</p>
+    `;
+    const termsHtml = `
+      <p ${pStyle}><b>Назначение сервиса.</b> Site4Site помогает вносить правки на сайты с помощью ИИ. Каждая правка сначала готовится в изолированной песочнице и попадает на сайт только после вашего подтверждения.</p>
+      <p ${pStyle}><b>Ответственность пользователя.</b> Подключайте только те сайты и репозитории, на изменение которых у вас есть право. Проверяйте предложенные изменения в предпросмотре перед применением; при необходимости правку можно откатить.</p>
+      <p ${pStyle}><b>Ограничения.</b> Сервис работает с готовыми статическими сайтами (HTML/CSS/JS). Запрещено использовать его для противоправных действий, попыток получить доступ к чужим данным или нарушить работу сервера.</p>
+      <p style="margin:0;color:var(--text-secondary)">Это хакатон-прототип: сервис предоставляется «как есть», без гарантий бесперебойной работы. Продолжая пользоваться Site4Site, вы соглашаетесь с этими условиями.</p>
+    `;
     openModal({
       title: isPrivacy ? "Политика конфиденциальности" : "Условия использования",
-      bodyHtml: `
-        <p style="margin:0;color:var(--text-secondary)">
-          Это хакатон-прототип Site4Site. Учётные записи хранятся в базе данных сервера: пароль сохраняется только в виде хеша scrypt со случайной солью, а сессия передаётся через cookie HttpOnly. В браузере (localStorage) хранятся только тема, аватар и настройки интерфейса; параметры ИИ-модели настраиваются на сервере.
-        </p>
-      `,
+      bodyHtml: isPrivacy ? privacyHtml : termsHtml,
       footHtml: '<button type="button" class="btn btn-blue btn-sm" id="legalOkBtn">Понятно</button>',
       onMount: () => {
         document.getElementById("legalOkBtn").onclick = closeModal;
       },
     });
   }
+
 
   function openConnectSiteModal(sourceLabel = "") {
     const demo = isDemoSession();
@@ -1631,7 +1685,7 @@
             });
             closeModal();
             toast(result.already_published ? "Эта версия уже находится в репозитории." : "Изменения отправлены в репозиторий.", "success");
-            await loadServerState(site.id);
+            await reloadSiteIfActive(site.id);
             render();
           } catch (err) {
             errorBox.innerHTML = renderRepoErrorBox(err);
@@ -1696,7 +1750,7 @@
               method: "POST", body: JSON.stringify({ repository_token: token }),
             });
             closeModal();
-            await loadServerState(site.id);
+            await reloadSiteIfActive(site.id);
             render();
             toast(result.already_current ? "Рабочая копия уже актуальна." : "Рабочая копия обновлена из репозитория.", "success");
           } catch (err) {
@@ -1723,6 +1777,10 @@
 
   async function refreshSingleTask(taskId) {
     const fresh = await api("/api/tasks/" + encodeURIComponent(taskId));
+    // Задача другого сайта не должна попадать в список открытого сайта (утечка правок между сайтами).
+    if (fresh && fresh.site_id != null && state.activeSiteId != null && Number(fresh.site_id) !== Number(state.activeSiteId)) {
+      return fresh;
+    }
     const idx = state.tasks.findIndex((t) => t.id === fresh.id);
     if (idx >= 0) {
       state.tasks[idx] = fresh;
@@ -2004,7 +2062,7 @@
           await withBusy("Создаю форк...", async () => {
             const res = await api(`/api/sites/${site.id}/fork`, { method: "POST", body: JSON.stringify({ name, base_ref: "HEAD" }) });
             previewHtmlCache.clear();
-            await loadServerState(site.id, state.activeTaskId);
+            await reloadSiteIfActive(site.id, state.activeTaskId);
             toast("Создана ветка " + (res.branch || name), "success");
           });
         };
@@ -2016,7 +2074,7 @@
               await api(`/api/sites/${site.id}/checkout`, { method: "POST", body: JSON.stringify({ branch }) });
               previewHtmlCache.clear();
               state.previewTab = "before";
-              await loadServerState(site.id, state.activeTaskId);
+              await reloadSiteIfActive(site.id, state.activeTaskId);
               toast("Переключено на ветку " + branch, "success");
             });
           };
@@ -2044,7 +2102,7 @@
                     await api(`/api/sites/${site.id}/merge-fork`, { method: "POST", body: JSON.stringify({ branch }) });
                     previewHtmlCache.clear();
                     state.previewTab = "before";
-                    await loadServerState(site.id, state.activeTaskId);
+                    await reloadSiteIfActive(site.id, state.activeTaskId);
                     toast("Ветка " + branch + " влита в main", "success");
                   });
                 };
@@ -2077,7 +2135,7 @@
                     const res = await api(`/api/sites/${site.id}/restore`, { method: "POST", body: JSON.stringify({ commit_hash: commitHash }) });
                     previewHtmlCache.clear();
                     state.previewTab = "before";
-                    await loadServerState(site.id, state.activeTaskId);
+                    await reloadSiteIfActive(site.id, state.activeTaskId);
                     if (res && res.already_current) {
                       toast(res.message || "Текущая версия уже совпадает с выбранной", "info");
                     } else {
@@ -2906,6 +2964,7 @@
     if (window.NMBuilder) window.NMBuilder.sync({ active: false });
     state.activeTaskId = null;
     state.pendingUserMessage = text;
+    state.pendingUserMessageSiteId = site.id;
     state.chatError = "";
     const ok = await withBusy("Отправляю правки конструктора как задачу...", async () => {
       const created = await api("/api/tasks", {
@@ -2918,10 +2977,10 @@
           body: JSON.stringify(buildApiPayload()),
         });
       } catch (clarifyErr) {
-        await loadServerState(site.id, created.id);
+        await reloadSiteIfActive(site.id, created.id);
         throw clarifyErr;
       }
-      await loadServerState(site.id, created.id);
+      await reloadSiteIfActive(site.id, created.id, "Правки из конструктора разобраны на сайте «" + site.name + "»");
       return true;
     });
     if (ok) toast("Задача из конструктора отправлена на проверку", "success");
@@ -2959,22 +3018,18 @@
   });
 
   // ===== TASK ACTIONS =====
-  async function launchPresetTask(taskId) {
+  // Шаблон T1-T8 только подставляет текст в поле ввода: пользователь может его изменить и отправить сам.
+  function applyPresetTemplate(presetId) {
+    const preset = CASE_PRESET_MESSAGES.find((x) => x.id === presetId);
     state.examplesOpen = false;
-    state.activeTaskId = taskId;
-    state.showRejectBox = false;
-    const t = state.tasks.find((x) => x.id === taskId);
-    if (!t) return;
-    if (!t.in_chat || (!t.title && t.status === "draft")) {
-      await withBusy("Агент разбирает сообщение...", async () => {
-        await api(`/api/tasks/${taskId}/clarify`, {
-          method: "POST",
-          body: JSON.stringify(buildApiPayload()),
-        });
-        await loadServerState(state.activeSiteId, taskId);
-      });
-    } else {
-      render();
+    if (!preset) { render(); return; }
+    const current = String(state.composerText || "").trim();
+    state.composerText = current && current !== preset.message ? current + "\n" + preset.message : preset.message;
+    render({ preserveScroll: true });
+    const inp = document.getElementById("composerInput");
+    if (inp) {
+      inp.focus();
+      try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (_) {}
     }
   }
 
@@ -3059,6 +3114,7 @@
     state.showRejectBox = false;
     state.activeTaskId = null;
     state.pendingUserMessage = text;
+    state.pendingUserMessageSiteId = site.id;
     state.chatError = "";
     if (state.previewFullscreen) setPreviewFullscreen(false);
     try {
@@ -3073,10 +3129,10 @@
             body: JSON.stringify(buildApiPayload()),
           });
         } catch (clarifyErr) {
-          await loadServerState(site.id, created.id);
+          await reloadSiteIfActive(site.id, created.id);
           throw clarifyErr;
         }
-        await loadServerState(site.id, created.id);
+        await reloadSiteIfActive(site.id, created.id);
       });
     } catch (_) {
       // Сообщение об ошибке уже показано пользователю в чате и через toast в withBusy.
@@ -3200,6 +3256,14 @@
           await new Promise((r2) => setTimeout(r2, 750));
           if (state.runningTaskId !== task.id) break;
           latest = await refreshSingleTask(task.id);
+        }
+        const runSiteId = task.site_id != null ? task.site_id : state.activeSiteId;
+        if (!isSameSite(runSiteId, state.activeSiteId)) {
+          // Пользователь ушёл на другой сайт: не трогаем его чат, только сообщаем о фоновой задаче.
+          const bgName = siteNameById(runSiteId);
+          const bgDone = !(latest && (latest.status === "in_progress" || (latest.agent_job && latest.agent_job.status === "running")));
+          if (bgDone) toast("Задача на сайте «" + (bgName || "другом") + "» завершила работу агента", "info");
+          return;
         }
         await loadServerState(state.activeSiteId, task.id);
         const updated = getActiveTask();
@@ -3529,19 +3593,19 @@
               ${isReg ? `
                 <div class="field">
                   <label for="authName">Имя</label>
-                  <input id="authName" class="input" placeholder="Как к вам обращаться" autocomplete="name" maxlength="80" value="${esc(state.authFormName)}" />
+                  <input id="authName" class="input${(state.authFieldErrors && state.authFieldErrors.name) ? " is-invalid" : ""}"${(state.authFieldErrors && state.authFieldErrors.name) ? " aria-invalid=\"true\"" : ""} placeholder="Как к вам обращаться" autocomplete="name" maxlength="80" value="${esc(state.authFormName)}" />
                 </div>
               ` : ""}
 
               <div class="field">
                 <label for="authEmail">Электронная почта</label>
-                <input id="authEmail" type="email" class="input" placeholder="name@example.com" autocomplete="email" value="${esc(state.authFormEmail)}" />
+                <input id="authEmail" type="email" class="input${(state.authFieldErrors && state.authFieldErrors.email) ? " is-invalid" : ""}"${(state.authFieldErrors && state.authFieldErrors.email) ? " aria-invalid=\"true\"" : ""} placeholder="name@example.com" autocomplete="email" value="${esc(state.authFormEmail)}" />
               </div>
 
               <div class="field">
                 <label for="authPass">Пароль</label>
                 <div class="input-wrap">
-                  <input id="authPass" type="${state.showPass1 ? "text" : "password"}" class="input with-eye" placeholder="${isReg ? "Не менее 8 символов" : "Введите пароль"}" autocomplete="${isReg ? "new-password" : "current-password"}" value="${esc(state.authFormPass)}" />
+                  <input id="authPass" type="${state.showPass1 ? "text" : "password"}" class="input with-eye${(state.authFieldErrors && state.authFieldErrors.pass) ? " is-invalid" : ""}"${(state.authFieldErrors && state.authFieldErrors.pass) ? " aria-invalid=\"true\"" : ""} placeholder="${isReg ? "Не менее 8 символов" : "Введите пароль"}" autocomplete="${isReg ? "new-password" : "current-password"}" value="${esc(state.authFormPass)}" />
                   <button type="button" class="eye-btn" id="togglePass1" aria-pressed="${state.showPass1 ? "true" : "false"}" aria-label="${state.showPass1 ? "Скрыть пароль" : "Показать пароль"}">${state.showPass1 ? ICONS.eyeOff : ICONS.eye}</button>
                 </div>
               </div>
@@ -3550,12 +3614,12 @@
                 <div class="field">
                   <label for="authPass2">Повторите пароль</label>
                   <div class="input-wrap">
-                    <input id="authPass2" type="${state.showPass2 ? "text" : "password"}" class="input with-eye" placeholder="Введите пароль ещё раз" autocomplete="new-password" value="${esc(state.authFormPass2)}" />
+                    <input id="authPass2" type="${state.showPass2 ? "text" : "password"}" class="input with-eye${(state.authFieldErrors && state.authFieldErrors.pass2) ? " is-invalid" : ""}"${(state.authFieldErrors && state.authFieldErrors.pass2) ? " aria-invalid=\"true\"" : ""} placeholder="Введите пароль ещё раз" autocomplete="new-password" value="${esc(state.authFormPass2)}" />
                     <button type="button" class="eye-btn" id="togglePass2" aria-pressed="${state.showPass2 ? "true" : "false"}" aria-label="${state.showPass2 ? "Скрыть повтор пароля" : "Показать повтор пароля"}">${state.showPass2 ? ICONS.eyeOff : ICONS.eye}</button>
                   </div>
                 </div>
                 <label class="check-row">
-                  <input type="checkbox" id="authAgree" ${state.authFormAgree ? "checked" : ""} />
+                  <input type="checkbox" id="authAgree" class="${(state.authFieldErrors && state.authFieldErrors.agree) ? "is-invalid" : ""}" ${state.authFormAgree ? "checked" : ""} />
                   <span>Я принимаю <button type="button" class="link-btn" data-legal="terms">условия использования</button> и <button type="button" class="link-btn" data-legal="privacy">политику конфиденциальности</button></span>
                 </label>
               ` : ""}
@@ -3573,7 +3637,7 @@
           <aside class="auth-aside">
             <div class="safety-banner">
               <div class="safety-shield">${ICONS.shieldCheck}</div>
-              <div>Изменения сайта только после вашего подтверждения</div>
+              <div>Любой сайт — правки через ИИ под вашим контролем</div>
             </div>
 
             <div class="mockup-window">
@@ -3636,6 +3700,31 @@
       return `<div class="avatar ${sizeClass}"><img src="${esc(p.avatar)}" alt="" /></div>`;
     }
     return `<div class="avatar ${sizeClass}">${esc(initials(p.name))}</div>`;
+  }
+
+  // Автор пользовательского сообщения: берём данные автора задачи, если сервер их отдал, иначе текущего пользователя.
+  function getMessageAuthor(task) {
+    const p = state.profile || { name: "Пользователь" };
+    const a = task && task.author && typeof task.author === "object" ? task.author : null;
+    if (a && (a.name || a.id != null)) {
+      const isMe = a.id != null && p.id != null && Number(a.id) === Number(p.id);
+      return {
+        name: a.name || (isMe ? p.name : "Пользователь"),
+        avatar: a.avatar || (isMe ? p.avatar : "") || "",
+      };
+    }
+    return { name: p.name, avatar: p.avatar || "" };
+  }
+
+  function renderAuthorAvatar(author) {
+    if (author && author.avatar) {
+      return `<div class="avatar" title="${esc(author.name)}"><img src="${esc(author.avatar)}" alt="" /></div>`;
+    }
+    return `<div class="avatar" title="${esc((author && author.name) || "")}">${esc(initials(author && author.name))}</div>`;
+  }
+
+  function isSameSite(a, b) {
+    return a == null || b == null || Number(a) === Number(b);
   }
 
   // ===== STANDARD SIDEBAR (for My Sites, Settings, Empty Workspace) =====
@@ -3909,7 +3998,11 @@
   }
 
   function getPresetTasks() {
-    return state.tasks.filter((t) => /^T\d+$/i.test(String(t.source_message_id || "").trim()));
+    // Шаблоны кейса показываем там, где кейс доступен: на учебном сайте или если сервер отдал сообщения T1-T8.
+    const site = getActiveSite();
+    const dbPresets = state.tasks.some((t) => /^T\d+$/i.test(String(t.source_message_id || "").trim()));
+    if (dbPresets || (site && site.slug === "open-city")) return CASE_PRESET_MESSAGES;
+    return [];
   }
 
   function formatTaskPreviewText(rawText) {
@@ -3985,10 +4078,13 @@
   function renderTaskChat(task, site) {
     const hasPresets = getPresetTasks().length > 0;
     if (!task) {
-      if (state.pendingUserMessage || state.busy) {
+      // Незавершённая отправка/работа показывается только в чате того сайта, где она была запущена.
+      const pendingHere = Boolean(state.pendingUserMessage) && isSameSite(state.pendingUserMessageSiteId, site && site.id);
+      const busyHere = Boolean(state.busy) && isSameSite(state.busySiteId, site && site.id);
+      if (pendingHere || busyHere) {
         const p = state.profile || { name: "Пользователь" };
         let pendingHtml = "";
-        if (state.pendingUserMessage) {
+        if (pendingHere) {
           pendingHtml += `
             <div class="msg-block">
               ${renderAvatar()}
@@ -4002,7 +4098,7 @@
             </div>
           `;
         }
-        if (state.busy) {
+        if (busyHere) {
           pendingHtml += `
             <div class="alert-box info" id="agentBusyBanner" style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:10px">
@@ -4024,7 +4120,7 @@
       `;
     }
 
-    const p = state.profile || { name: "Пользователь" };
+    const p = getMessageAuthor(task);
     const gate = task.gate || { can_handover: false, reasons: [] };
     const unresolved = Array.isArray(task.unresolved_critical_questions) ? task.unresolved_critical_questions : [];
     const attempts = Array.isArray(task.attempts) ? task.attempts : [];
@@ -4036,7 +4132,7 @@
     // User message
     bodyBlocks += `
       <div class="msg-block">
-        ${renderAvatar()}
+        ${renderAuthorAvatar(p)}
         <div class="msg-content">
           <div class="msg-meta">
             <span class="msg-author">${esc(p.name)}</span>
@@ -4236,7 +4332,7 @@
     `).join("");
 
     const tasksListHtml = chatTasks.map((t) => `
-      <button type="button" class="task-row ${task && t.id === task.id ? "active" : ""}" data-select-task="${t.id}">
+      <button type="button" class="task-row ${task && t.id === task.id ? "active" : ""}" data-select-task="${t.id}" title="${esc((t.title || t.source_message_id || ("Правка #" + t.id)) + (formatTaskPreviewText(t.source_message) ? " — " + formatTaskPreviewText(t.source_message) : ""))}">
         <span class="task-row-ico">${ICONS.code}</span>
         <span class="task-row-body">
           <span class="task-row-top">
@@ -4257,11 +4353,10 @@
       <div class="examples-popover" data-scroll-key="examples-popover">
         <div style="font-weight:700;font-size:12px;padding:4px 8px;color:var(--text-muted)">Готовые сообщения кейса (T1–T8)</div>
         ${presetTasks.map((t) => `
-          <button type="button" class="example-row" data-preset-task="${t.id}">
-            <span class="example-id">${esc(t.source_message_id || ("#" + t.id))}</span>
+          <button type="button" class="example-row" data-preset-template="${esc(t.id)}" title="Подставить этот текст в поле сообщения">
+            <span class="example-id">${esc(t.id)}</span>
             <span style="flex:1">
-              <span>${esc(t.source_message)}</span>
-              
+              <span>${esc(t.message)}</span>
             </span>
           </button>
         `).join("")}
@@ -4279,8 +4374,9 @@
             </button>
             ${renderProfileMenu(true)}
           </div>
-          <button type="button" class="rail-add" id="btnRailAddSite" title="Подключить сайт">+</button>
+          <div class="rail-divider" aria-hidden="true"></div>
           <div class="rail-sites" data-scroll-key="rail-sites">${railSitesHtml}</div>
+          <button type="button" class="rail-add" id="btnRailAddSite" title="Подключить сайт" aria-label="Подключить сайт">+</button>
           <div class="rail-bottom">
             <button type="button" class="rail-ico-btn" data-nav="sites" title="Мои сайты">${ICONS.layers}</button>
             <button type="button" class="rail-ico-btn" data-nav="profile" title="Профиль">${ICONS.user}</button>
@@ -4288,9 +4384,9 @@
           </div>
         </nav>
 
-        <aside class="tasks-col">
+        <aside class="tasks-col" id="tasksCol"${state.tasksColWidth ? ` style="width:${Math.max(TASKS_COL_MIN_WIDTH, Math.min(TASKS_COL_MAX_WIDTH, state.tasksColWidth))}px"` : ""}>
           <div class="tasks-col-head">
-            <button type="button" class="tasks-col-title" data-nav="sites" title="К списку сайтов">
+            <button type="button" class="tasks-col-title" data-nav="sites" title="${esc(site.name)} — к списку сайтов">
               <span>←</span>
               <span style="overflow:hidden;text-overflow:ellipsis">${esc(site.name)}</span>
             </button>
@@ -4298,7 +4394,7 @@
           </div>
 
           <div class="tasks-list" data-scroll-key="tasks-list">
-            <button type="button" class="task-row" id="btnCurrentVersionRow">
+            <button type="button" class="task-row" id="btnCurrentVersionRow" title="${esc("Текущая версия" + (vtInfo.current_head ? " · " + (vtInfo.current_branch || "main") + " · " + vtInfo.current_head : " · живая версия сайта"))}">
               <span class="task-row-ico">${ICONS.globe}</span>
               <span class="task-row-body">
                 <span class="task-row-top">
@@ -4325,6 +4421,7 @@
           </div>
         </aside>
 
+        <div class="tasks-resizer" id="tasksResizer" title="Потяните, чтобы изменить ширину списка правок" role="separator" aria-orientation="vertical" aria-label="Изменить ширину левого меню"></div>
         <section class="chat-col">
           <div class="col-head">
             <div class="col-head-left">
@@ -4466,6 +4563,7 @@
           <span class="workcopy-badge">Рабочая копия</span>
           <div class="site-row-actions">
             <button type="button" class="btn btn-outline btn-sm" data-rename-site="${s.id}" title="Переименовать сайт">${ICONS.edit}<span>Переименовать</span></button>
+            <button type="button" class="btn btn-outline btn-sm" data-site-settings="${s.id}" title="Настроить подключение сайта">${ICONS.settings}<span>Настроить</span></button>
             <button type="button" class="btn btn-danger-outline btn-sm" data-delete-site="${s.id}">${ICONS.trash}<span>Удалить</span></button>
           </div>
         </div>
@@ -5140,7 +5238,14 @@
   }
 
   function bindAuthEvents() {
-    const clearAuthError = () => {
+    const clearAuthError = (fieldId) => {
+      const map = { authName: "name", authEmail: "email", authPass: "pass", authPass2: "pass2", authAgree: "agree" };
+      const key = map[fieldId];
+      if (key && state.authFieldErrors && state.authFieldErrors[key]) {
+        delete state.authFieldErrors[key];
+        const el = document.getElementById(fieldId);
+        if (el) { el.classList.remove("is-invalid"); el.removeAttribute("aria-invalid"); }
+      }
       if (!state.authError) return;
       state.authError = "";
       const errEl = document.querySelector("#authForm .form-error");
@@ -5176,16 +5281,16 @@
     if (tabReg) tabReg.onclick = () => navigateTo("register");
 
     const nameInp = document.getElementById("authName");
-    if (nameInp) nameInp.oninput = (e) => { state.authFormName = e.target.value; clearAuthError(); };
+    if (nameInp) nameInp.oninput = (e) => { state.authFormName = e.target.value; clearAuthError("authName"); };
     const emailInp = document.getElementById("authEmail");
-    if (emailInp) emailInp.oninput = (e) => { state.authFormEmail = e.target.value; clearAuthError(); };
+    if (emailInp) emailInp.oninput = (e) => { state.authFormEmail = e.target.value; clearAuthError("authEmail"); };
 
     const passInp = document.getElementById("authPass");
-    if (passInp) passInp.oninput = (e) => { state.authFormPass = e.target.value; clearAuthError(); };
+    if (passInp) passInp.oninput = (e) => { state.authFormPass = e.target.value; clearAuthError("authPass"); };
     const pass2Inp = document.getElementById("authPass2");
-    if (pass2Inp) pass2Inp.oninput = (e) => { state.authFormPass2 = e.target.value; clearAuthError(); };
+    if (pass2Inp) pass2Inp.oninput = (e) => { state.authFormPass2 = e.target.value; clearAuthError("authPass2"); };
     const agreeInp = document.getElementById("authAgree");
-    if (agreeInp) agreeInp.onchange = (e) => { state.authFormAgree = Boolean(e.target.checked); clearAuthError(); };
+    if (agreeInp) agreeInp.onchange = (e) => { state.authFormAgree = Boolean(e.target.checked); clearAuthError("authAgree"); };
 
     bindPasswordToggle("authPass", "togglePass1", (show) => { state.showPass1 = show; }, {
       show: "Показать пароль",
@@ -5218,9 +5323,11 @@
         const email = (document.getElementById("authEmail").value || "").trim();
         const pass = document.getElementById("authPass").value || "";
         state.authFormEmail = email;
+        state.authFieldErrors = {};
 
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
           state.authError = "Введите корректную электронную почту.";
+          state.authFieldErrors = { email: true };
           render();
           return;
         }
@@ -5231,26 +5338,31 @@
           state.authFormName = name;
           if (!name) {
             state.authError = "Укажите ваше имя.";
+            state.authFieldErrors = { name: true };
             render();
             return;
           }
           if (name.length > 80) {
             state.authError = "Имя не должно превышать 80 символов.";
+            state.authFieldErrors = { name: true };
             render();
             return;
           }
           if (pass.length < 8) {
             state.authError = "Пароль должен содержать не менее 8 символов.";
+            state.authFieldErrors = { pass: true };
             render();
             return;
           }
           if (pass !== pass2) {
             state.authError = "Пароли не совпадают.";
+            state.authFieldErrors = { pass2: true, pass: true };
             render();
             return;
           }
           if (!agree) {
             state.authError = "Нужно принять условия использования и политику конфиденциальности.";
+            state.authFieldErrors = { agree: true };
             render();
             return;
           }
@@ -5273,6 +5385,7 @@
         } else {
           if (!pass) {
             state.authError = "Введите пароль.";
+            state.authFieldErrors = { pass: true };
             render();
             return;
           }
@@ -5290,6 +5403,7 @@
           } catch (err) {
             state.authSubmitting = false;
             state.authError = err.message || "Неверный email или пароль";
+            state.authFieldErrors = { email: true, pass: true };
             render();
           }
         }
@@ -5564,6 +5678,123 @@
         await withBusy("Открываю сайт...", () => loadServerState(sid));
       };
     });
+    document.querySelectorAll("[data-site-settings]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const sid = Number(btn.getAttribute("data-site-settings"));
+        const siteObj = state.sites.find((x) => x.id === sid);
+        if (!siteObj) return;
+        const repo = siteObj.repository || null;
+        const isPrimary = siteObj.slug === "open-city";
+        const demo = isDemoSession();
+        openModal({
+          title: "Настройка подключения сайта",
+          bodyHtml: `
+            <div id="siteSettingsError"></div>
+            <div class="field">
+              <label for="siteSettingsName">Название сайта</label>
+              <input id="siteSettingsName" class="input" type="text" maxlength="120" value="${esc(siteObj.name || "")}" />
+            </div>
+            <div class="field">
+              <label for="siteSettingsDomain">Домен</label>
+              <input id="siteSettingsDomain" class="input" type="text" maxlength="120" value="${esc(siteObj.domain || "")}" />
+            </div>
+            ${isPrimary ? '<div class="alert-box info">Учебный сайт кейса нельзя переподключить к репозиторию. Можно изменить название и домен.</div>' : `
+            <div class="field">
+              <label for="siteSettingsRepoUrl">HTTPS-ссылка на репозиторий</label>
+              <input id="siteSettingsRepoUrl" class="input" placeholder="https://github.com/owner/repository" autocomplete="off" value="${esc(repo ? repo.url || "" : "")}" />
+              <small>${repo ? "Чтобы переподключить сайт, измените ссылку, ветку или папку. Текущая рабочая копия будет заменена содержимым репозитория." : "Сейчас сайт не связан с репозиторием. Укажите ссылку, чтобы подключить его; текущие файлы будут заменены содержимым репозитория."}</small>
+            </div>
+            <div class="field">
+              <label for="siteSettingsBranch">Ветка (пусто — основная автоматически)</label>
+              <input id="siteSettingsBranch" class="input" placeholder="main" autocomplete="off" value="${esc(repo ? repo.branch || "" : "")}" />
+            </div>
+            <div class="field">
+              <label for="siteSettingsPath">Папка сайта внутри репозитория (пусто — автопоиск)</label>
+              <input id="siteSettingsPath" class="input" placeholder="Например: docs, dist, frontend или пусто" autocomplete="off" value="${esc(repo ? repo.site_path || "" : "")}" />
+            </div>
+            <div class="field">
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600">
+                <input id="siteSettingsPrivate" type="checkbox" ${demo ? "disabled" : ""} />
+                Закрытый (приватный) репозиторий — указать токен доступа
+              </label>
+              <div id="siteSettingsTokenWrap" class="hidden" style="margin-top:8px">
+                <input id="siteSettingsToken" type="password" class="input" placeholder="ghp_... или Personal Access Token" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" spellcheck="false" disabled />
+                <small>Токен не сохраняется на сервере.</small>
+              </div>
+            </div>
+            `}
+          `,
+          footHtml: '<button type="button" class="btn btn-outline btn-sm" id="siteSettingsCancel">Отмена</button><button type="button" class="btn btn-blue btn-sm" id="siteSettingsSave">Сохранить</button>',
+          onMount: () => {
+            const nameInp = document.getElementById("siteSettingsName");
+            const domainInp = document.getElementById("siteSettingsDomain");
+            const urlInp = document.getElementById("siteSettingsRepoUrl");
+            const branchInp = document.getElementById("siteSettingsBranch");
+            const pathInp = document.getElementById("siteSettingsPath");
+            const privCheck = document.getElementById("siteSettingsPrivate");
+            const tokenWrap = document.getElementById("siteSettingsTokenWrap");
+            const tokenInp = document.getElementById("siteSettingsToken");
+            const errBox = document.getElementById("siteSettingsError");
+            const saveBtn = document.getElementById("siteSettingsSave");
+            const cancelBtn = document.getElementById("siteSettingsCancel");
+            if (privCheck) privCheck.addEventListener("change", () => {
+              tokenWrap.classList.toggle("hidden", !privCheck.checked);
+              tokenInp.disabled = !privCheck.checked;
+              if (!privCheck.checked) tokenInp.value = "";
+            });
+            cancelBtn.onclick = closeModal;
+            saveBtn.onclick = async () => {
+              const name = (nameInp.value || "").trim();
+              errBox.innerHTML = "";
+              if (!name) {
+                errBox.innerHTML = '<div class="alert-box danger">Введите название сайта.</div>';
+                nameInp.classList.add("is-invalid");
+                nameInp.focus();
+                return;
+              }
+              const payload = { name, domain: (domainInp.value || "").trim() };
+              if (!isPrimary && urlInp) {
+                const url = (urlInp.value || "").trim();
+                const branch = (branchInp.value || "").trim();
+                const sitePath = (pathInp.value || "").trim();
+                const token = privCheck && privCheck.checked ? (tokenInp.value || "").trim() : "";
+                const repoChanged = !repo
+                  || url !== (repo.url || "")
+                  || branch !== (repo.branch || "")
+                  || sitePath !== (repo.site_path || "")
+                  || Boolean(token);
+                if (url && repoChanged) {
+                  if (repo && !window.confirm("Переподключить сайт к репозиторию? Текущая рабочая копия будет заменена содержимым репозитория.")) return;
+                  payload.repository_url = url;
+                  payload.branch = branch;
+                  payload.site_path = sitePath;
+                  if (token) payload.repository_token = token;
+                }
+              }
+              saveBtn.disabled = true;
+              cancelBtn.disabled = true;
+              const prev = saveBtn.textContent;
+              saveBtn.textContent = payload.repository_url ? "Загружаю репозиторий..." : "Сохраняю...";
+              try {
+                await api("/api/sites/" + sid, { method: "PATCH", body: JSON.stringify(payload) });
+                closeModal();
+                previewHtmlCache.clear();
+                toast("Настройки подключения сайта сохранены", "success");
+                await loadServerState(state.activeSiteId || sid);
+                render();
+              } catch (err) {
+                const hint = err && err.hint ? " " + err.hint : "";
+                errBox.innerHTML = '<div class="alert-box danger">' + esc(((err && err.message) || "Не удалось сохранить настройки сайта.") + hint) + '</div>';
+                saveBtn.disabled = false;
+                cancelBtn.disabled = false;
+                saveBtn.textContent = prev;
+              }
+            };
+          },
+        });
+      };
+    });
     document.querySelectorAll("[data-rename-site]").forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
@@ -5685,8 +5916,8 @@
     if (btnEx) btnEx.onclick = () => { state.examplesOpen = !state.examplesOpen; render(); };
     const btnExEmpty = document.getElementById("btnQuickExamplesEmpty");
     if (btnExEmpty) btnExEmpty.onclick = () => { state.examplesOpen = true; render(); };
-    document.querySelectorAll("[data-preset-task]").forEach((el) => {
-      el.onclick = () => launchPresetTask(Number(el.getAttribute("data-preset-task")));
+    document.querySelectorAll("[data-preset-template]").forEach((el) => {
+      el.onclick = () => applyPresetTemplate(el.getAttribute("data-preset-template"));
     });
 
     // Composer
@@ -5994,6 +6225,66 @@
     }
     bindPreviewResize(document.getElementById("previewResizer"));
     bindPreviewResize(document.getElementById("previewCornerHandle"));
+
+    // Изменение ширины левого меню со списком правок (мышь, сенсор, клавиатура)
+    (function bindTasksResize() {
+      const handleEl = document.getElementById("tasksResizer");
+      const col = document.getElementById("tasksCol");
+      if (!handleEl || !col) return;
+      const clampW = (w) => Math.max(TASKS_COL_MIN_WIDTH, Math.min(TASKS_COL_MAX_WIDTH, Math.round(w)));
+      const applyW = (w) => {
+        state.tasksColWidth = clampW(w);
+        col.style.width = state.tasksColWidth + "px";
+      };
+      const saveW = () => {
+        try {
+          if (state.tasksColWidth) localStorage.setItem(STORAGE_TASKS_COL_WIDTH, String(state.tasksColWidth));
+          else localStorage.removeItem(STORAGE_TASKS_COL_WIDTH);
+        } catch (_) {}
+      };
+      handleEl.onpointerdown = (ev) => {
+        if (ev.pointerType === "mouse" && ev.button !== 0) return;
+        ev.preventDefault();
+        const pointerId = ev.pointerId;
+        const startX = ev.clientX;
+        const startW = col.getBoundingClientRect().width;
+        try { if (handleEl.setPointerCapture) handleEl.setPointerCapture(pointerId); } catch (_) {}
+        const shield = document.createElement("div");
+        shield.className = "resize-iframe-shield";
+        document.body.appendChild(shield);
+        document.body.classList.add("is-resizing-tasks");
+        function onMove(moveEv) {
+          if (moveEv.pointerId !== pointerId) return;
+          moveEv.preventDefault();
+          applyW(startW + (moveEv.clientX - startX));
+        }
+        function onUp(upEv) {
+          if (upEv && upEv.pointerId !== pointerId) return;
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          try { if (handleEl.releasePointerCapture) handleEl.releasePointerCapture(pointerId); } catch (_) {}
+          shield.remove();
+          document.body.classList.remove("is-resizing-tasks");
+          saveW();
+        }
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+      };
+      handleEl.ondblclick = () => {
+        state.tasksColWidth = null;
+        col.style.width = "";
+        saveW();
+      };
+      handleEl.tabIndex = 0;
+      handleEl.onkeydown = (ev) => {
+        if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+        ev.preventDefault();
+        applyW(col.getBoundingClientRect().width + (ev.key === "ArrowRight" ? 16 : -16));
+        saveW();
+      };
+    })();
 
     const btnTogglePicker = document.getElementById("btnTogglePicker");
     if (btnTogglePicker) {
