@@ -2584,6 +2584,17 @@
     applySort("desc");
   }
 
+  // В тексте записи журнала есть ссылка на правку вида «#30», «№30», «Task #30»,
+  // номер которой начинается с введённых цифр.
+  function auditTextHasTaskNumberPrefix(hay, digits) {
+    const re = /(?:#|№|\bno\.?\s*)(\d+)/g;
+    let m;
+    while ((m = re.exec(String(hay || ""))) !== null) {
+      if (m[1].startsWith(digits)) return true;
+    }
+    return false;
+  }
+
   function normalizeAuditQuery(q) {
     return String(q || "").toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ").trim();
   }
@@ -2602,7 +2613,8 @@
       const q = normalizeAuditQuery(raw);
       const tokens = q ? q.split(" ").filter(Boolean) : [];
       // «#12» и «12» ищем как номер записи; «C5» — как код задачи.
-      // «4», «#4», «№4» — только запись со сквозным номером 4.
+      // «3», «#3», «№3» — записи, чей сквозной номер начинается с этих цифр: #3, #30, #31…,
+      // а также записи, где номер правки в тексте начинается с них («правка #30», «[Task #31]»).
       const hashNumMatch = q.match(/^[#№]?(\d+)$/);
       let shown = 0;
       items.forEach((el) => {
@@ -2610,9 +2622,9 @@
         let ok = true;
         if (tokens.length) {
           if (hashNumMatch) {
-            // «#1» — только запись с номером 1 (не #10, #11 и не совпадения в тексте).
+            const digits = String(Number(hashNumMatch[1]));
             const seq = String(el.getAttribute("data-audit-seq") || "");
-            ok = seq === String(Number(hashNumMatch[1]));
+            ok = seq.startsWith(digits) || auditTextHasTaskNumberPrefix(hay, digits);
           } else {
             ok = tokens.every((t) => hay.includes(t.replace(/^#/, "")) || hay.includes(t));
           }
@@ -6337,7 +6349,8 @@
     const raw = input ? input.value : (state.taskListQuery || "");
     const q = normalizeTaskQuery(raw);
     const tokens = q ? q.split(" ").filter(Boolean) : [];
-    // «4», «#4», «№4», «№ 4» — только правка со сквозным номером 4 (не время 12:03 и не текст).
+    // «3», «#3», «№3», «№ 3» — правки, чей сквозной номер начинается с этих цифр: #3, #30, #31…
+    // (совпадения по тексту и времени 12:03 по-прежнему не учитываются).
     const numMatch = q.match(/^[#№]?\s*(\d+)$/);
     const rows = Array.from(list.querySelectorAll(".task-row[data-task-seq]"));
     let shown = 0;
@@ -6345,7 +6358,7 @@
       let ok = true;
       if (tokens.length) {
         if (numMatch) {
-          ok = String(el.getAttribute("data-task-seq") || "") === String(Number(numMatch[1]));
+          ok = String(el.getAttribute("data-task-seq") || "").startsWith(String(Number(numMatch[1])));
         } else {
           const hay = normalizeTaskQuery(el.getAttribute("data-task-search") || "");
           ok = tokens.every((t) => hay.includes(t));
