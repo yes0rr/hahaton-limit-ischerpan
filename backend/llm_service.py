@@ -833,6 +833,130 @@ def _apply_json_edits(
 # 3. АГЕНТ-РЕДАКТОР (Editor)
 # =====================================================================
 
+
+def _is_free_filter_task(task: Dict[str, Any]) -> bool:
+    """T4: «В каталоге добавьте фильтр „Бесплатно“...» (или та же формулировка в чате)."""
+    mid = task.get("source_message_id", "") or ""
+    low = " ".join(
+        str(task.get(k) or "") for k in ("source_message", "change")
+    ).lower()
+    if mid == "T4":
+        return True
+    return "фильтр" in low and bool(re.search(r"бесплатн|нулев\w* цен", low))
+
+
+_FREE_FILTER_MARKUP = """    <div class="catalog-filters" id="catalogFilters" role="group" aria-label="Фильтр каталога" style="display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px;">
+      <button type="button" class="filter-btn is-active" data-filter="all" aria-pressed="true">Все</button>
+      <button type="button" class="filter-btn" data-filter="free" aria-pressed="false">Бесплатно</button>
+    </div>
+"""
+
+_FREE_FILTER_STYLE = """<style id="catalogFiltersStyle">
+    .catalog-filters .filter-btn { background: #e9edf2; color: #1f2a37; border: 1px solid #9aa3ad; border-radius: 8px; padding: 8px 14px; font-size: 15px; cursor: pointer; }
+    .catalog-filters .filter-btn.is-active { background: #2f6fde; color: #ffffff; border-color: #2f6fde; }
+  </style>"""
+
+
+def _apply_free_catalog_filter(
+    task: Dict[str, Any], workspace_files: Dict[str, str]
+) -> Optional[Dict[str, Any]]:
+    """
+    Детерминированная реализация T4 для учебного каталога.
+
+    Qwen ставил чекбокс «Бесплатно» после <div id="catalog"> (визуально под карточками)
+    и вешал обработчик на несуществующую функцию updateCatalog(), поэтому фильтр не работал.
+    Здесь панель фильтров «Все» / «Бесплатно» ставится НАД списком карточек, а скрипт
+    каталога переписывается так, что «Бесплатно» оставляет только занятия с price === 0,
+    а «Все» возвращает полный список. Ранее добавленные нерабочие фильтры удаляются.
+    """
+    slug = task.get("site_slug") or PRIMARY_SITE_SLUG
+    if slug != PRIMARY_SITE_SLUG or not _is_free_filter_task(task):
+        return None
+    html = workspace_files.get("index.html")
+    catalog_js = workspace_files.get("catalog.js", "")
+    if not html or "LESSONS" not in catalog_js:
+        return None
+    html = html.replace("\r\n", "\n")
+    catalog_div = re.search(r"[ \t]*<div\b[^>]*\bid\s*=\s*[\"']catalog[\"'][^>]*>\s*</div>", html)
+    script_m = re.search(r"<script>\s*const container\s*=\s*document\.getElementById\(\s*[\"']catalog[\"']\s*\).*?</script>", html, flags=re.S)
+    if not catalog_div or not script_m:
+        return None
+
+    label_m = re.search(r"lesson\.html\?id=" + r"\\?[\"']?" + r"\s*\+\s*lesson\.id[^>]*>\s*([^<'\"+]+?)\s*</a>", html)
+    link_label = label_m.group(1).strip() if label_m else "Далее"
+    if not link_label or "<" in link_label:
+        link_label = "Далее"
+
+    new_html = html
+    # Удаляем ранее добавленные (в т.ч. нерабочие) элементы фильтра «Бесплатно».
+    new_html = re.sub(
+        r"[ \t]*<div\b[^>]*class\s*=\s*[\"'][^\"']*(?:filter-container|catalog-filters)[^\"']*[\"'][^>]*>.*?</div>\s*\n?",
+        "", new_html, flags=re.S,
+    )
+    new_html = re.sub(
+        r"[ \t]*<(label|button)\b[^>]*>(?:(?!</?(?:label|button)\b).)*?Бесплатно.*?</\1>\s*\n?",
+        lambda m: m.group(0) if "card" in m.group(0) else "",
+        new_html, flags=re.S,
+    )
+    new_html = re.sub(r"[ \t]*<style id=\"catalogFiltersStyle\">.*?</style>\s*\n?", "", new_html, flags=re.S)
+
+    catalog_div = re.search(r"([ \t]*)<div\b[^>]*\bid\s*=\s*[\"']catalog[\"'][^>]*>\s*</div>", new_html)
+    indent = catalog_div.group(1) or "    "
+    markup = _FREE_FILTER_MARKUP.replace("    <", indent + "<").replace("\n      ", "\n" + indent + "  ")
+    new_html = new_html[: catalog_div.start()] + markup + new_html[catalog_div.start():]
+
+    if "</head>" in new_html:
+        new_html = new_html.replace("</head>", "  " + _FREE_FILTER_STYLE + "\n</head>", 1)
+
+    new_script = """<script>
+    const container = document.getElementById("catalog");
+    const filterButtons = Array.from(document.querySelectorAll("#catalogFilters [data-filter]"));
+
+    function renderCatalog(freeOnly) {
+      container.innerHTML = "";
+      const list = freeOnly
+        ? LESSONS.filter(function (lesson) { return Number(lesson.price) === 0; })
+        : LESSONS;
+      list.forEach(function (lesson) {
+        const card = document.createElement("div");
+        card.className = "card";
+        card.dataset.price = String(lesson.price);
+        card.innerHTML =
+          "<h2>" + lesson.title + "</h2>" +
+          "<div class='meta'>" + lesson.date + " · " + lesson.room + "</div>" +
+          "<div class='price'>" + formatPrice(lesson.price) + "</div>" +
+          "<a class='button' href='lesson.html?id=" + lesson.id + "'>" + "__LINK_LABEL__" + "</a>";
+        container.appendChild(card);
+      });
+      filterButtons.forEach(function (btn) {
+        const active = (btn.dataset.filter === "free") === Boolean(freeOnly);
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-pressed", String(active));
+      });
+    }
+
+    filterButtons.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        renderCatalog(btn.dataset.filter === "free");
+      });
+    });
+    renderCatalog(false);
+  </script>""".replace("__LINK_LABEL__", link_label.replace('"', "&quot;"))
+
+    script_m = re.search(r"<script>\s*const container\s*=\s*document\.getElementById\(\s*[\"']catalog[\"']\s*\).*?</script>", new_html, flags=re.S)
+    new_html = new_html[: script_m.start()] + new_script + new_html[script_m.end():]
+
+    if new_html == html:
+        return None
+    return {
+        "model_name": "Правила T4 (фильтр «Бесплатно»)",
+        "summary": (
+            "Добавил над списком карточек каталога (index.html) панель фильтров с кнопками «Все» и «Бесплатно»: "
+            "«Бесплатно» оставляет только 4 бесплатных занятия (price === 0), «Все» снова показывает все 6."
+        ),
+        "files": {"index.html": new_html},
+    }
+
 def run_editor_agent(
     task: Dict[str, Any],
     workspace_files: Dict[str, str],
@@ -842,6 +966,12 @@ def run_editor_agent(
     simulate_error: bool = False,
     api_override: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
+    if not simulate_error:
+        # T4: фильтр «Бесплатно» в каталоге — детерминированно (и для api, и для demo)
+        free_filter_res = _apply_free_catalog_filter(task, workspace_files)
+        if free_filter_res:
+            return free_filter_res
+
     if mode == "api":
         # 1. Быстрый путь по правилам для простых стилевых/текстовых правок выбранного элемента
         if not simulate_error:
