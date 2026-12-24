@@ -5229,3 +5229,10 @@ summary,
   color: #93c5fd;
 }
 .diff-pre .diff-file { color: #cbd5e1; font-weight: 700; }
+
+/* ===== «Отчёт»: сворачиваемые задачи, как блоки в журнале ===== */
+.client-report-card.client-report-details { padding: 0; gap: 0; display: block; background: var(--bg-surface); margin-top: 0; }
+.client-report-details > summary.client-report-head { padding: 10px 12px; font-size: 13.5px; color: var(--text-main); }
+.client-report-details > summary .client-report-title { flex: 1 1 auto; min-width: 0; }
+.client-report-details .client-report-body { padding: 10px 14px 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+.client-report-toolbar { display: flex; justify-content: flex-end; margin-bottom: 8px; }

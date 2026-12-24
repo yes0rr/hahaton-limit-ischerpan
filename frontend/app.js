@@ -2043,14 +2043,15 @@
       .map((it, i) => {
         const verify = Array.isArray(it.how_to_verify) ? it.how_to_verify : [];
         const files = Array.isArray(it.changed_files) ? it.changed_files : [];
-        return `<div class="client-report-card">
-          <div class="client-report-head">
-            <div class="client-report-title">${i + 1}. ${esc(it.title || "Обновление сайта")}</div>
-            <div class="client-report-badges">
+        return `<details class="client-report-card audit-card-details client-report-details">
+          <summary class="client-report-head">
+            <span class="client-report-title">${i + 1}. ${esc(it.title || "Обновление сайта")}</span>
+            <span class="client-report-badges">
               ${it.code ? `<span class="client-report-code">${esc(it.code)}</span>` : ""}
               ${it.accepted_at_label ? `<span class="client-report-date">Принято ${esc(it.accepted_at_label)}</span>` : ""}
-            </div>
-          </div>
+            </span>
+          </summary>
+          <div class="client-report-body">
           <div class="client-report-section">
             <div class="client-report-label">Что просили</div>
             <div class="client-report-text">${esc(it.what_requested || "—")}</div>
@@ -2064,7 +2065,8 @@
             <div class="client-report-label">Как проверить</div>
             <ul class="client-report-checks">${(verify.length ? verify : ["Проверьте визуально, что изменение отображается на сайте."]).map((h) => `<li>${esc(h)}</li>`).join("")}</ul>
           </div>
-        </div>`;
+          </div>
+        </details>`;
       })
       .join("")}</div>`;
   }
@@ -2119,6 +2121,7 @@
       </div>`;
 
     const clientHtml = `
+      ${clientItems.length ? '<div class="client-report-toolbar"><button type="button" class="btn btn-outline btn-xs" id="clientReportToggleAll">Развернуть все</button></div>' : ""}
       <div class="client-report-intro">Короткая сводка по принятым задачам${rep.site_name ? ` сайта «${esc(rep.site_name)}»` : ""}: что просили, что сделано и как проверить. Принятых задач: <b>${clientItems.length}</b>.</div>
       ${renderClientReportCards(clientItems)}
       <textarea id="clientReportText" style="display:none" readonly>${esc(clientText)}</textarea>`;
@@ -2129,7 +2132,7 @@
       bodyHtml: `
         <div class="report-tabs" role="tablist">
           <button type="button" class="report-tab" role="tab" data-report-tab="stats">Панель статистики</button>
-          <button type="button" class="report-tab" role="tab" data-report-tab="client">Отчёт для заказчика${clientItems.length ? ` <span class="report-tab-count">${clientItems.length}</span>` : ""}</button>
+          <button type="button" class="report-tab" role="tab" data-report-tab="client">Отчёт${clientItems.length ? ` <span class="report-tab-count">${clientItems.length}</span>` : ""}</button>
         </div>
         <div class="report-tab-pane" data-report-pane="stats">${statsHtml}</div>
         <div class="report-tab-pane" data-report-pane="client">${clientHtml}</div>
@@ -2152,13 +2155,22 @@
           modalRoot.querySelectorAll("[data-report-pane]").forEach((p) => {
             p.style.display = p.getAttribute("data-report-pane") === tab ? "" : "none";
           });
-          if (titleEl) titleEl.textContent = tab === "client" ? "Отчёт для заказчика" : "Панель статистики";
+          if (titleEl) titleEl.textContent = tab === "client" ? "Отчёт" : "Панель статистики";
           copyBtn.style.display = tab === "client" ? "" : "none";
         };
         modalRoot.querySelectorAll("[data-report-tab]").forEach((b) => {
           b.onclick = () => applyTab(b.getAttribute("data-report-tab"));
         });
         applyTab(initialTab === "client" ? "client" : "stats");
+        const toggleAll = document.getElementById("clientReportToggleAll");
+        if (toggleAll) {
+          toggleAll.onclick = () => {
+            const cards = Array.from(modalRoot.querySelectorAll("details.client-report-details"));
+            const expand = cards.some((d) => !d.open);
+            cards.forEach((d) => { d.open = expand; });
+            toggleAll.textContent = expand ? "Свернуть все" : "Развернуть все";
+          };
+        }
         closeBtn.onclick = closeModal;
         copyBtn.onclick = async () => {
           const txt = document.getElementById("clientReportText").value;
