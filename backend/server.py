@@ -1644,7 +1644,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         403,
                     )
                 from shutil import copytree
-                from .sandbox import get_site_original_dir
+                from backend.sandbox import get_site_original_dir
 
                 session_user = self._get_current_user()
                 user = session_user if is_demo_user(session_user) and session_user["email"] != "demo@notamedia.invalid" else None
