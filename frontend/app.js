@@ -2016,7 +2016,60 @@
     return fresh;
   }
 
-  async function openReportModal() {
+  function buildClientReportTextFallback(rep, items) {
+    const lines = [`Отчёт для заказчика — сайт «${rep.site_name || ""}»`, ""];
+    if (!items.length) lines.push("Пока нет принятых задач для отчёта заказчику.");
+    items.forEach((it, i) => {
+      let head = `${i + 1}. ${it.title || "Обновление сайта"}${it.code ? ` (${it.code})` : ""}`;
+      if (it.accepted_at_label) head += ` — принято ${it.accepted_at_label}`;
+      lines.push(head);
+      lines.push(`   Что просили: ${it.what_requested || "—"}`);
+      let done = it.what_done || "Правка выполнена и применена к сайту.";
+      if (Array.isArray(it.changed_files) && it.changed_files.length) done += ` (файлы: ${it.changed_files.join(", ")})`;
+      if (it.commit_short) done += ` [коммит ${it.commit_short}]`;
+      lines.push(`   Что сделано: ${done}`);
+      lines.push("   Как проверить:");
+      (Array.isArray(it.how_to_verify) && it.how_to_verify.length ? it.how_to_verify : ["Проверьте визуально, что изменение отображается на сайте."]).forEach((h) => lines.push(`     • ${h}`));
+      lines.push("");
+    });
+    return lines.join("\n").trim() + "\n";
+  }
+
+  function renderClientReportCards(items) {
+    if (!items.length) {
+      return `<div class="report-empty"><div class="report-empty-title">Пока нет принятых задач для отчёта заказчику.</div><div class="report-empty-sub">Здесь появятся принятые правки: что просили, что сделано и как это проверить.</div></div>`;
+    }
+    return `<div class="client-report-list">${items
+      .map((it, i) => {
+        const verify = Array.isArray(it.how_to_verify) ? it.how_to_verify : [];
+        const files = Array.isArray(it.changed_files) ? it.changed_files : [];
+        return `<div class="client-report-card">
+          <div class="client-report-head">
+            <div class="client-report-title">${i + 1}. ${esc(it.title || "Обновление сайта")}</div>
+            <div class="client-report-badges">
+              ${it.code ? `<span class="client-report-code">${esc(it.code)}</span>` : ""}
+              ${it.accepted_at_label ? `<span class="client-report-date">Принято ${esc(it.accepted_at_label)}</span>` : ""}
+            </div>
+          </div>
+          <div class="client-report-section">
+            <div class="client-report-label">Что просили</div>
+            <div class="client-report-text">${esc(it.what_requested || "—")}</div>
+          </div>
+          <div class="client-report-section">
+            <div class="client-report-label">Что сделано</div>
+            <div class="client-report-text">${esc(it.what_done || "Правка выполнена и применена к сайту.")}</div>
+            ${files.length || it.commit_short ? `<div class="client-report-meta">${files.length ? `Файлы: ${esc(files.join(", "))}` : ""}${files.length && it.commit_short ? " · " : ""}${it.commit_short ? `Коммит <code>${esc(it.commit_short)}</code>` : ""}</div>` : ""}
+          </div>
+          <div class="client-report-section">
+            <div class="client-report-label">Как проверить</div>
+            <ul class="client-report-checks">${(verify.length ? verify : ["Проверьте визуально, что изменение отображается на сайте."]).map((h) => `<li>${esc(h)}</li>`).join("")}</ul>
+          </div>
+        </div>`;
+      })
+      .join("")}</div>`;
+  }
+
+  async function openReportModal(initialTab = "stats") {
     const site = getActiveSite();
     const sid = site ? site.id : 1;
     let rep = { markdown: "Нет данных", accepted_count: 0 };
@@ -2028,33 +2081,99 @@
     }
     if (rep.stats) state.stats = rep.stats;
     const s = rep.stats || state.stats || {};
+    const clientItems = Array.isArray(rep.client_report) ? rep.client_report : [];
+    const clientText = rep.client_report_text || buildClientReportTextFallback(rep, clientItems);
+    const reasons = Array.isArray(s.top_rejection_reasons) ? s.top_rejection_reasons : [];
+    const firstTry = s.accepted_first_try_count ?? s.accepted_first_try ?? 0;
+    const firstTryPct = s.accepted_first_try_percent ?? (s.accepted_count ? Math.round((1000 * firstTry) / s.accepted_count) / 10 : 0);
+    const avgAll = s.avg_attempts_all ?? s.avg_attempts ?? 0;
+    const stoppedClar = s.stopped_on_clarification_count ?? 0;
+    const maxReason = reasons.reduce((m, r) => Math.max(m, Number(r.count) || 0), 0) || 1;
+
+    const statsHtml = `
+      <div class="stats-grid stats-grid-panel">
+        <div class="stat-box stat-box-accent"><div class="stat-val">${esc(firstTry)}<span class="stat-val-sub"> / ${esc(s.accepted_count ?? 0)}</span></div><div class="stat-lbl">Принято с первой попытки</div><div class="stat-note">${esc(firstTryPct)}% принятых задач</div></div>
+        <div class="stat-box stat-box-accent"><div class="stat-val">${esc(avgAll)}</div><div class="stat-lbl">Среднее число попыток</div><div class="stat-note">по задачам, где агент запускался (${esc(s.tasks_with_attempts ?? 0)})</div></div>
+        <div class="stat-box stat-box-accent"><div class="stat-val">${esc(stoppedClar)}</div><div class="stat-lbl">Остановилось на уточнениях</div><div class="stat-note">ждут ответа на вопросы агента</div></div>
+        <div class="stat-box"><div class="stat-val">${esc(s.accepted_count ?? 0)}</div><div class="stat-lbl">Принято правок</div></div>
+        <div class="stat-box"><div class="stat-val">${esc(s.rolled_back_count ?? 0)}</div><div class="stat-lbl">Откачено</div></div>
+        <div class="stat-box"><div class="stat-val">${esc(s.declined_count ?? 0)}</div><div class="stat-lbl">Отклонено задач</div></div>
+      </div>
+      <div class="stats-reasons">
+        <div class="stats-reasons-title">Частые причины отклонения</div>
+        ${
+          reasons.length
+            ? `<ol class="stats-reasons-list">${reasons
+                .map((r) => {
+                  const kinds = Array.isArray(r.kinds) ? r.kinds : [];
+                  const kindLbl = kinds.includes("declined_task") ? (kinds.includes("rejected_attempt") ? "отклонение правки и отказ" : "отказ по задаче") : "отклонение правки";
+                  return `<li class="stats-reason-row">
+                    <div class="stats-reason-text">${esc(r.reason)}<span class="stats-reason-kind">${kindLbl}</span></div>
+                    <div class="stats-reason-bar"><span style="width:${Math.max(6, Math.round((100 * (Number(r.count) || 0)) / maxReason))}%"></span></div>
+                    <div class="stats-reason-count">${esc(r.count)}</div>
+                  </li>`;
+                })
+                .join("")}</ol>`
+            : `<div class="stats-reasons-empty">Пока нет отклонённых правок и отказов — причин отклонения нет.</div>`
+        }
+      </div>`;
+
+    const clientHtml = `
+      <div class="client-report-intro">Короткая сводка по принятым задачам${rep.site_name ? ` сайта «${esc(rep.site_name)}»` : ""}: что просили, что сделано и как проверить. Принятых задач: <b>${clientItems.length}</b>.</div>
+      ${renderClientReportCards(clientItems)}
+      <textarea id="clientReportText" style="display:none" readonly>${esc(clientText)}</textarea>`;
+
     openModal({
-      title: "Отчёт и статистика сайта",
+      title: "Панель статистики",
       wide: true,
       bodyHtml: `
-        <div class="stats-grid">
-          <div class="stat-box"><div class="stat-val">${esc(s.accepted_count ?? 0)}</div><div class="stat-lbl">Принято правок</div></div>
-          <div class="stat-box"><div class="stat-val">${esc(s.stopped_on_clarification ?? 0)}</div><div class="stat-lbl">Остановлено на вопросах</div></div>
-          <div class="stat-box"><div class="stat-val">${esc(s.rolled_back_count ?? 0)}</div><div class="stat-lbl">Откачено</div></div>
-          <div class="stat-box"><div class="stat-val">${esc(s.avg_attempts ?? 0)}</div><div class="stat-lbl">Среднее попыток</div></div>
+        <div class="report-tabs" role="tablist">
+          <button type="button" class="report-tab" role="tab" data-report-tab="stats">Панель статистики</button>
+          <button type="button" class="report-tab" role="tab" data-report-tab="client">Отчёт для заказчика${clientItems.length ? ` <span class="report-tab-count">${clientItems.length}</span>` : ""}</button>
         </div>
-        <div>
-          <div style="font-weight:700;margin-bottom:8px">Отчёт для заказчика</div>
-          ${Array.isArray(rep.items) && rep.items.length ? `<div class="report-list">${rep.items.map((it) => `<div class="report-item-card"><div class="report-item-title">${esc(it.index)}. ${esc(it.title)}</div><div class="report-item-meta"><b>Что сделано:</b> ${esc(it.change || "Правка применена")}</div>${it.files && it.files.length ? `<div class="report-item-meta"><b>Страницы:</b> ${esc(it.files.join(", "))}</div>` : ""}${it.checks && it.checks.length ? `<ul class="report-item-checks">${it.checks.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}</div>`).join("")}</div>` : `<div class="report-item-card">${esc(rep.plain_text || rep.markdown || "Пока нет принятых правок.")}</div>`}
-          <textarea id="reportMarkdown" style="display:none" readonly>${esc(rep.plain_text || rep.markdown || "")}</textarea>
-        </div>
+        <div class="report-tab-pane" data-report-pane="stats">${statsHtml}</div>
+        <div class="report-tab-pane" data-report-pane="client">${clientHtml}</div>
       `,
       footHtml: `
-        <button type="button" class="btn btn-outline btn-sm" id="copyReportBtn">Скопировать</button>
+        <button type="button" class="btn btn-outline btn-sm" id="copyClientReportBtn">Скопировать сводку</button>
         <button type="button" class="btn btn-blue btn-sm" id="closeReportBtn">Закрыть</button>
       `,
       onMount: () => {
-        document.getElementById("closeReportBtn").onclick = closeModal;
-        document.getElementById("copyReportBtn").onclick = async () => {
-          const txt = document.getElementById("reportMarkdown").value;
+        const closeBtn = document.getElementById("closeReportBtn");
+        const modalRoot = closeBtn.closest(".modal-box") || document;
+        const titleEl = modalRoot.querySelector(".modal-head h3");
+        const copyBtn = document.getElementById("copyClientReportBtn");
+        const applyTab = (tab) => {
+          modalRoot.querySelectorAll("[data-report-tab]").forEach((b) => {
+            const on = b.getAttribute("data-report-tab") === tab;
+            b.classList.toggle("active", on);
+            b.setAttribute("aria-selected", on ? "true" : "false");
+          });
+          modalRoot.querySelectorAll("[data-report-pane]").forEach((p) => {
+            p.style.display = p.getAttribute("data-report-pane") === tab ? "" : "none";
+          });
+          if (titleEl) titleEl.textContent = tab === "client" ? "Отчёт для заказчика" : "Панель статистики";
+          copyBtn.style.display = tab === "client" ? "" : "none";
+        };
+        modalRoot.querySelectorAll("[data-report-tab]").forEach((b) => {
+          b.onclick = () => applyTab(b.getAttribute("data-report-tab"));
+        });
+        applyTab(initialTab === "client" ? "client" : "stats");
+        closeBtn.onclick = closeModal;
+        copyBtn.onclick = async () => {
+          const txt = document.getElementById("clientReportText").value;
           const ok = await copyTextReliable(txt);
-          if (ok) toast("Отчёт скопирован", "success");
-          else toast("Не удалось скопировать отчёт автоматически. Выделите текст отчёта в этом окне и скопируйте его вручную.", "error");
+          if (ok) {
+            copyBtn.textContent = "Скопировано";
+            copyBtn.classList.add("is-copied");
+            toast("Сводка для заказчика скопирована", "success");
+            setTimeout(() => {
+              copyBtn.textContent = "Скопировать сводку";
+              copyBtn.classList.remove("is-copied");
+            }, 1800);
+          } else {
+            toast("Не удалось скопировать сводку автоматически. Выделите текст и скопируйте его вручную.", "error");
+          }
         };
       },
     });
@@ -4039,8 +4158,9 @@
           <div class="sidebar-footer">
             <div class="sandbox-pill">${ICONS.lock}<span>Изолированная песочница</span></div>
             <div class="footer-btns">
-              <button type="button" class="btn btn-outline btn-xs" id="btnOpenReport">${ICONS.chart}<span>Отчёт</span></button>
-              <button type="button" class="btn btn-outline btn-xs" id="btnOpenApi">${ICONS.code}<span>API</span></button>
+              <button type="button" class="btn btn-outline btn-xs" id="btnOpenReport" title="Панель статистики">${ICONS.chart}<span>Статистика</span></button>
+              <button type="button" class="btn btn-outline btn-xs" id="btnOpenClientReport" title="Отчёт для заказчика">${ICONS.file || ICONS.list}<span>Заказчику</span></button>
+              <button type="button" class="btn btn-outline btn-xs footer-btn-wide" id="btnOpenApi">${ICONS.code}<span>API</span></button>
             </div>
           </div>
         ` : `
@@ -4735,8 +4855,9 @@
           <div class="tasks-col-foot">
             <div class="sandbox-pill">${ICONS.lock}<span>Изолированная песочница</span></div>
             <div class="footer-btns">
-              <button type="button" class="btn btn-outline btn-xs" id="btnOpenReport">${ICONS.chart}<span>Отчёт</span></button>
-              <button type="button" class="btn btn-outline btn-xs" id="btnOpenApi">${ICONS.code}<span>API</span></button>
+              <button type="button" class="btn btn-outline btn-xs" id="btnOpenReport" title="Панель статистики">${ICONS.chart}<span>Статистика</span></button>
+              <button type="button" class="btn btn-outline btn-xs" id="btnOpenClientReport" title="Отчёт для заказчика">${ICONS.file || ICONS.list}<span>Заказчику</span></button>
+              <button type="button" class="btn btn-outline btn-xs footer-btn-wide" id="btnOpenApi">${ICONS.code}<span>API</span></button>
             </div>
           </div>
         </aside>
@@ -4758,7 +4879,8 @@
               ${task ? `<button type="button" class="btn btn-outline btn-xs" id="btnOpenTaskCard">${ICONS.file || ICONS.list}<span>Карточка</span></button>` : ""}
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenAudit">${ICONS.list}<span>Журнал</span></button>
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenTree">${ICONS.branch}<span>Версии</span></button>
-              <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobQuickReport">${ICONS.chart}<span>Отчёт</span></button>
+              <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobQuickReport" title="Панель статистики">${ICONS.chart}<span>Статистика</span></button>
+              <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobQuickClientReport" title="Отчёт для заказчика">${ICONS.file || ICONS.list}<span>Заказчику</span></button>
               <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobQuickApi">${ICONS.code}<span>API</span></button>
             </div>
           </div>
@@ -5212,7 +5334,8 @@
             <div class="mobile-drawer-actions">
               <button type="button" class="btn btn-outline btn-xs" id="mobOpenAudit">${ICONS.list}<span>Журнал</span></button>
               <button type="button" class="btn btn-outline btn-xs" id="mobOpenTree">${ICONS.branch}<span>Версии</span></button>
-              <button type="button" class="btn btn-outline btn-xs" id="mobOpenReport">${ICONS.chart}<span>Отчёт</span></button>
+              <button type="button" class="btn btn-outline btn-xs" id="mobOpenReport" title="Панель статистики">${ICONS.chart}<span>Статистика</span></button>
+              <button type="button" class="btn btn-outline btn-xs" id="mobOpenClientReport" title="Отчёт для заказчика">${ICONS.file || ICONS.list}<span>Заказчику</span></button>
               <button type="button" class="btn btn-outline btn-xs" id="mobOpenApi">${ICONS.code}<span>API</span></button>
             </div>
 
@@ -5749,6 +5872,25 @@
     }
   }
 
+  // Вынесено из bindAppEvents: вызывается также из applyPickedElement / exitBuilderMode / handleBuilderSendTask.
+  function setPreviewFullscreen(on) {
+    state.previewFullscreen = Boolean(on);
+    const col = document.getElementById("previewCol");
+    const btn = document.getElementById("btnPreviewFullscreen");
+    if (col) {
+      col.classList.toggle("is-fullscreen", state.previewFullscreen);
+      if (state.previewFullscreen) {
+        col.style.width = "";
+      } else if (!state.builderActive && state.previewColWidth) {
+        col.style.width = Math.min(state.previewColWidth, getPreviewMaxWidth()) + "px";
+      }
+    }
+    if (btn) {
+      btn.textContent = state.previewFullscreen ? "Свернуть" : "На весь экран";
+      btn.title = state.previewFullscreen ? "Выйти из полноэкранного режима (Esc)" : "Открыть предпросмотр на весь экран";
+    }
+  }
+
   function bindAppEvents() {
     const openMobDrawer = () => {
       state.profileMenuOpen = false;
@@ -5796,7 +5938,9 @@
       };
     }
     const btnMobQuickRep = document.getElementById("btnMobQuickReport");
-    if (btnMobQuickRep) btnMobQuickRep.onclick = openReportModal;
+    if (btnMobQuickRep) btnMobQuickRep.onclick = () => openReportModal("stats");
+    const btnMobQuickClientRep = document.getElementById("btnMobQuickClientReport");
+    if (btnMobQuickClientRep) btnMobQuickClientRep.onclick = () => openReportModal("client");
     const btnMobQuickApi = document.getElementById("btnMobQuickApi");
     if (btnMobQuickApi) btnMobQuickApi.onclick = openApiModal;
 
@@ -5859,7 +6003,9 @@
     const mobAddSite = document.getElementById("mobAddSiteBtn");
     if (mobAddSite) mobAddSite.onclick = () => { state.mobileMenuOpen = false; render(); openConnectSiteModal(); };
     const mobRep = document.getElementById("mobOpenReport");
-    if (mobRep) mobRep.onclick = () => { state.mobileMenuOpen = false; render(); openReportModal(); };
+    if (mobRep) mobRep.onclick = () => { state.mobileMenuOpen = false; render(); openReportModal("stats"); };
+    const mobClientRep = document.getElementById("mobOpenClientReport");
+    if (mobClientRep) mobClientRep.onclick = () => { state.mobileMenuOpen = false; render(); openReportModal("client"); };
     const mobAud = document.getElementById("mobOpenAudit");
     if (mobAud) mobAud.onclick = () => { state.mobileMenuOpen = false; render(); openAuditModal(getActiveTask()); };
     const mobTree = document.getElementById("mobOpenTree");
@@ -5943,7 +6089,8 @@
 
     // Report & API buttons
     const btnRep = document.getElementById("btnOpenReport");
-    if (btnRep) btnRep.onclick = openReportModal;
+    document.querySelectorAll("#btnOpenReport").forEach((b) => { b.onclick = () => openReportModal("stats"); });
+    document.querySelectorAll("#btnOpenClientReport").forEach((b) => { b.onclick = () => openReportModal("client"); });
     const btnApi = document.getElementById("btnOpenApi");
     if (btnApi) btnApi.onclick = openApiModal;
 
@@ -6266,6 +6413,7 @@
       const atBottom = !feed || (feed.scrollHeight - feed.scrollTop - feed.clientHeight) < 48;
       render({ preserveScroll: true, scrollChatToBottom: atBottom });
     };
+    const btnExEmpty = document.getElementById("btnQuickExamplesEmpty");
     if (btnEx) btnEx.onclick = () => { state.examplesOpen = !state.examplesOpen; rerenderExamplesKeepingChatBottom(); };
     if (btnExEmpty) btnExEmpty.onclick = () => { state.examplesOpen = true; rerenderExamplesKeepingChatBottom(); };
     document.querySelectorAll("[data-preset-template]").forEach((el) => {
@@ -6477,23 +6625,6 @@
     }
 
     // Preview controls
-    function setPreviewFullscreen(on) {
-      state.previewFullscreen = Boolean(on);
-      const col = document.getElementById("previewCol");
-      const btn = document.getElementById("btnPreviewFullscreen");
-      if (col) {
-        col.classList.toggle("is-fullscreen", state.previewFullscreen);
-        if (state.previewFullscreen) {
-          col.style.width = "";
-        } else if (!state.builderActive && state.previewColWidth) {
-          col.style.width = Math.min(state.previewColWidth, getPreviewMaxWidth()) + "px";
-        }
-      }
-      if (btn) {
-        btn.textContent = state.previewFullscreen ? "Свернуть" : "На весь экран";
-        btn.title = state.previewFullscreen ? "Выйти из полноэкранного режима (Esc)" : "Открыть предпросмотр на весь экран";
-      }
-    }
     const btnPreviewFs = document.getElementById("btnPreviewFullscreen");
     if (btnPreviewFs) {
       btnPreviewFs.onclick = () => setPreviewFullscreen(!state.previewFullscreen);

@@ -1,6 +1,7 @@
 import hashlib
 import json
 import mimetypes
+from datetime import datetime
 import os
 import re
 import secrets
@@ -523,6 +524,139 @@ def require_site_access(user, site_id, allow_archived=False):
     return site
 
 
+
+_IMAGE_MARKER_CLEAN_RE = re.compile(r"\[Изображение:\s*(assets/uploads/[^\s|\]]+)(?:\s*\|\s*([^\]]*))?\]", re.I)
+_ATTACH_MARKER_CLEAN_RE = re.compile(r"\[Вложение:\s*([^\]]*)\]", re.I)
+
+
+def _clean_request_text(text) -> str:
+    """Убирает служебные маркеры вложений из текста запроса для отчёта заказчику."""
+    s = str(text or "")
+
+    def _img(m) -> str:
+        name = (m.group(2) or "").strip() or Path(m.group(1)).name
+        return f"(прикреплено изображение: {name})"
+
+    s = _IMAGE_MARKER_CLEAN_RE.sub(_img, s)
+    s = _ATTACH_MARKER_CLEAN_RE.sub(lambda m: f"(вложение: {m.group(1).strip()})", s)
+    s = re.sub(r"[ \t]+", " ", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
+
+def _fmt_report_dt(value) -> str:
+    s = str(value or "").strip()
+    if not s:
+        return ""
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt.strftime("%d.%m.%Y %H:%M")
+    except Exception:
+        return s
+
+
+def build_client_report(tasks: list, site_name: str) -> dict:
+    """«Отчёт для заказчика»: по каждой принятой задаче — что просили, что сделано, как проверить."""
+    accepted = [t for t in tasks if t.get("status") == "accepted"]
+
+    def _sort_key(t: dict):
+        return (str(t.get("updated_at") or t.get("created_at") or ""), int(t.get("id") or 0))
+
+    accepted.sort(key=_sort_key, reverse=True)
+    items: list = []
+    for t in accepted:
+        detail = get_task_detail(int(t["id"])) or t
+        attempts = detail.get("attempts") or []
+        acc_attempts = [a for a in attempts if a.get("decision") == "accepted"]
+        acc_att = acc_attempts[-1] if acc_attempts else (attempts[-1] if attempts else None)
+
+        requested = _clean_request_text(detail.get("source_message")) or (detail.get("title") or "").strip()
+        change = (detail.get("change") or "").strip()
+        summary = (acc_att.get("summary") or "").strip() if acc_att else ""
+        changed_files: list = []
+        if acc_att:
+            for f in list(acc_att.get("changed_files") or []) + list(acc_att.get("diff_files") or []):
+                name = f.get("path") or f.get("file") if isinstance(f, dict) else f
+                name = str(name or "").strip()
+                if name and name not in changed_files:
+                    changed_files.append(name)
+        if not changed_files:
+            changed_files = [str(f) for f in (detail.get("files") or []) if str(f).strip()]
+        commit = (detail.get("accepted_commit_hash") or "").strip()
+        done_parts = []
+        if change:
+            done_parts.append(change)
+        if summary and summary.lower() != change.lower():
+            done_parts.append(summary)
+        if not done_parts:
+            done_parts.append("Правка выполнена и применена к сайту.")
+        what_done = " ".join(done_parts)
+
+        page = (detail.get("page") or "").strip()
+        checks = [str(c).strip() for c in (detail.get("acceptance_checks") or []) if str(c).strip()]
+        expected = (detail.get("expected_result") or "").strip()
+        verify_pages = [page] if page else []
+        for f in changed_files:
+            if f.endswith(".html") and f not in verify_pages:
+                verify_pages.append(f)
+        if not verify_pages:
+            verify_pages = ["index.html"]
+        how_lines = [f"Откройте страницу {', '.join(verify_pages)} в предпросмотре сайта."]
+        if expected:
+            how_lines.append(f"Ожидаемый результат: {expected}")
+        how_lines.extend(checks or ["Проверьте визуально, что изменение отображается на сайте."])
+
+        accepted_at = ""
+        if acc_att and acc_att.get("decided_at"):
+            accepted_at = acc_att.get("decided_at")
+        accepted_at = accepted_at or detail.get("updated_at") or ""
+
+        items.append({
+            "task_id": detail.get("id"),
+            "code": (detail.get("source_message_id") or "").strip() or f"#{detail.get('id')}",
+            "title": (detail.get("title") or "Обновление сайта").strip(),
+            "accepted_at": accepted_at,
+            "accepted_at_label": _fmt_report_dt(accepted_at),
+            "what_requested": requested,
+            "what_done": what_done,
+            "changed_files": changed_files,
+            "commit": commit,
+            "commit_short": commit[:7] if commit else "",
+            "pages": verify_pages,
+            "expected_result": expected,
+            "acceptance_checks": checks,
+            "how_to_verify": how_lines,
+            "attempts_count": len(attempts),
+        })
+
+    lines = [f"Отчёт для заказчика — сайт «{site_name}»", ""]
+    if not items:
+        lines.append("Пока нет принятых задач для отчёта заказчику.")
+    for i, it in enumerate(items, 1):
+        head = f"{i}. {it['title']} ({it['code']})"
+        if it["accepted_at_label"]:
+            head += f" — принято {it['accepted_at_label']}"
+        lines.append(head)
+        lines.append(f"   Что просили: {it['what_requested'] or '—'}")
+        done = it["what_done"]
+        if it["changed_files"]:
+            done += f" (файлы: {', '.join(it['changed_files'])})"
+        if it["commit_short"]:
+            done += f" [коммит {it['commit_short']}]"
+        lines.append(f"   Что сделано: {done}")
+        lines.append("   Как проверить:")
+        for h in it["how_to_verify"]:
+            lines.append(f"     • {h}")
+        lines.append("")
+    text = "\n".join(lines).rstrip() + "\n"
+    return {
+        "site_name": site_name,
+        "client_report": items,
+        "client_report_count": len(items),
+        "client_report_text": text,
+    }
+
+
 class AppHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
@@ -911,14 +1045,26 @@ class AppHandler(BaseHTTPRequestHandler):
                         f"Как проверить:\n{checks_txt}\n"
                     )
                 plain_report = "\n".join(lines)
+                client = build_client_report(tasks, site_name)
                 return self._send_json({
                     "site_name": site_name,
                     "markdown": plain_report,
                     "plain_text": plain_report,
                     "items": items,
                     "accepted_count": len(accepted),
-                    "stats": compute_stats(site_id=sid),
+                    "stats": compute_stats(site_id=sid, user_id=user["id"]),
+                    "client_report": client["client_report"],
+                    "client_report_count": client["client_report_count"],
+                    "client_report_text": client["client_report_text"],
                 })
+
+            if path == "/api/client-report":
+                req_site_id = _parse_site_id(query["site_id"][0], default=1) if "site_id" in query else 1
+                site = get_site(req_site_id) or get_site(1)
+                sid = site["id"] if site else 1
+                site_name = site["name"] if site else "Центр «Открытый город»"
+                tasks = list_tasks(site_id=sid, user_id=user["id"])
+                return self._send_json(build_client_report(tasks, site_name))
 
             # 4. Фронтенд (безопасная проверка пути через is_relative_to)
             if path == "/" or path == "/index.html":

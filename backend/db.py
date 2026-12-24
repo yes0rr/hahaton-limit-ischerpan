@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1811,10 +1812,20 @@ def update_attempt_decision(task_id: int, attempt_num: int, decision: str, comme
         conn.close()
 
 
-def compute_stats(site_id: Optional[int] = None) -> Dict[str, Any]:
+def compute_stats(site_id: Optional[int] = None, user_id: Optional[int] = None) -> Dict[str, Any]:
     conn = get_conn()
     try:
-        if site_id is not None:
+        if site_id is not None and user_id is not None:
+            tasks = conn.execute(
+                "SELECT * FROM tasks WHERE site_id = ? AND (user_id = ? OR user_id IS NULL)", (site_id, user_id)
+            ).fetchall()
+            t_ids = [t["id"] for t in tasks]
+            if t_ids:
+                qmarks = ",".join("?" for _ in t_ids)
+                attempts = conn.execute(f"SELECT * FROM attempts WHERE task_id IN ({qmarks})", t_ids).fetchall()
+            else:
+                attempts = []
+        elif site_id is not None:
             tasks = conn.execute("SELECT * FROM tasks WHERE site_id = ?", (site_id,)).fetchall()
             t_ids = [t["id"] for t in tasks]
             if t_ids:
@@ -1869,6 +1880,85 @@ def compute_stats(site_id: Optional[int] = None) -> Dict[str, Any]:
         "total_attempts": len(attempts),
         "avg_attempts": avg_attempts,
         "rejection_reasons": rejection_comments[:10],
+        **compute_panel_stats(tasks, attempts),
+    }
+
+
+def _stats_json_list(raw: Any) -> List[Any]:
+    try:
+        val = json.loads(raw or "[]")
+        return val if isinstance(val, list) else []
+    except Exception:
+        return []
+
+
+def _normalize_reason(text: Any) -> str:
+    s = re.sub(r"\s+", " ", str(text or "")).strip()
+    s = s.strip(" .!;:,«»\"'").strip()
+    return s
+
+
+def compute_panel_stats(tasks: List[Any], attempts: List[Any]) -> Dict[str, Any]:
+    """Дополнительные метрики «Панели статистики» (считаются по уже выбранным задачам)."""
+    accepted = [t for t in tasks if t["status"] == "accepted"]
+    att_by_task: Dict[int, List[Any]] = {}
+    for a in attempts:
+        att_by_task.setdefault(a["task_id"], []).append(a)
+
+    first_try = 0
+    for t in accepted:
+        t_atts = sorted(att_by_task.get(t["id"], []), key=lambda a: a["number"])
+        if not t_atts:
+            # Правка принята без отдельных попыток агента — считаем первой попыткой.
+            first_try += 1
+            continue
+        accepted_att = [a for a in t_atts if a["decision"] == "accepted"]
+        if accepted_att:
+            if min(a["number"] for a in accepted_att) <= 1:
+                first_try += 1
+        elif len(t_atts) <= 1:
+            first_try += 1
+    first_try_pct = round(100.0 * first_try / len(accepted), 1) if accepted else 0.0
+
+    with_attempts = [len(att_by_task.get(t["id"], [])) for t in tasks if att_by_task.get(t["id"])]
+    avg_attempts_all = round(sum(with_attempts) / len(with_attempts), 2) if with_attempts else 0.0
+
+    reason_counts: Dict[str, Dict[str, Any]] = {}
+
+    def _add_reason(raw: Any, kind: str) -> None:
+        norm = _normalize_reason(raw)
+        if not norm:
+            return
+        key = norm.lower().replace("ё", "е")
+        item = reason_counts.setdefault(key, {"reason": norm, "count": 0, "kinds": []})
+        item["count"] += 1
+        if kind not in item["kinds"]:
+            item["kinds"].append(kind)
+
+    for a in attempts:
+        if a["decision"] == "rejected":
+            _add_reason(a["comment"], "rejected_attempt")
+    for t in tasks:
+        if t["status"] == "declined":
+            reason = (t["out_of_scope_warning"] or "").strip() or (t["review_hint"] or "").strip()
+            _add_reason(reason or "Задача отклонена без указания причины", "declined_task")
+    top_reasons = sorted(reason_counts.values(), key=lambda x: (-x["count"], x["reason"].lower()))[:10]
+
+    stopped = 0
+    stopped_ids: List[int] = []
+    for t in tasks:
+        if t["status"] in ("draft", "confirmed") and _stats_json_list(t["unresolved_critical_questions_json"]):
+            stopped += 1
+            stopped_ids.append(t["id"])
+
+    return {
+        "accepted_first_try_count": first_try,
+        "accepted_first_try_percent": first_try_pct,
+        "avg_attempts_all": avg_attempts_all,
+        "tasks_with_attempts": len(with_attempts),
+        "top_rejection_reasons": top_reasons,
+        "stopped_on_clarification_count": stopped,
+        "stopped_on_clarification_task_ids": stopped_ids,
     }
 
 
