@@ -10,7 +10,7 @@ from backend.ollama_queue import OllamaQueue, QueueCancelled
 
 class MaxConcurrentParsingTest(unittest.TestCase):
     def test_parsing(self):
-        cases = {None: 3, "": 3, "abc": 3, "0": 1, "-5": 1, "2": 2, "4": 4, " 3 ": 3, "2.5": 3}
+        cases = {None: 1, "": 1, "abc": 1, "0": 1, "-5": 1, "2": 2, "4": 4, " 3 ": 3, "2.5": 1}
         for raw, expected in cases.items():
             env = {} if raw is None else {"AGENT_MAX_CONCURRENT": raw}
             with mock.patch.dict(os.environ, env, clear=False):
@@ -176,7 +176,7 @@ class CancelWhileQueuedTest(unittest.TestCase):
                 while not stages and time.monotonic() < deadline:
                     time.sleep(0.02)
                 self.assertTrue(stages, "ожидающая задача не сообщила стадию очереди")
-                self.assertTrue(stages[0].startswith("В очереди к ИИ (позиция 1 из 1, свободно 0 из 3)"), stages[0])
+                self.assertTrue(stages[0].startswith("В очереди к ИИ: позиция 1 из 1"), stages[0])
                 t0 = time.monotonic()
                 cancel.set()
                 th.join(3)
@@ -217,3 +217,115 @@ class CancelWhileQueuedTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DefaultOneSlotTest(unittest.TestCase):
+    def test_default_is_one(self):
+        self.assertEqual(ollama_queue.DEFAULT_MAX_CONCURRENT, 1)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AGENT_MAX_CONCURRENT", None)
+            self.assertEqual(ollama_queue.max_concurrent(), 1)
+
+    def test_env_override_still_works(self):
+        with mock.patch.dict(os.environ, {"AGENT_MAX_CONCURRENT": "3"}):
+            self.assertEqual(ollama_queue.max_concurrent(), 3)
+
+
+def _wait_until(pred, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return pred()
+
+
+class StructuredQueueStateTest(unittest.TestCase):
+    def _start_waiter(self, states, cancel=None, release_after=None):
+        cancel = cancel or threading.Event()
+        got = threading.Event()
+        done = threading.Event()
+
+        def waiter():
+            ollama_queue.bind_job(
+                cancel_check=cancel.is_set,
+                on_queue=lambda info: states.append(dict(info)),
+            )
+            try:
+                with ollama_queue.ollama_slot():
+                    got.set()
+                    if release_after is not None:
+                        release_after.wait(10)
+            except QueueCancelled:
+                states.append({"cancelled": True})
+            finally:
+                ollama_queue.unbind_job()
+                done.set()
+
+        th = threading.Thread(target=waiter, daemon=True)
+        th.start()
+        return th, got, done
+
+    def test_one_runs_others_queue_and_positions_shift(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AGENT_MAX_CONCURRENT", None)
+            release, holders = _hold_slots(1)
+            s2, s3 = [], []
+            r2, r3 = threading.Event(), threading.Event()
+            try:
+                th2, got2, _ = self._start_waiter(s2, release_after=r2)
+                self.assertTrue(_wait_until(lambda: s2 and s2[-1]["queued"]))
+                th3, got3, _ = self._start_waiter(s3, release_after=r3)
+                self.assertTrue(_wait_until(lambda: s3 and s3[-1]["queued"]))
+                self.assertTrue(_wait_until(lambda: s2[-1]["queue_size"] == 2))
+                self.assertEqual((s2[-1]["queue_position"], s2[-1]["queue_size"], s2[-1]["max_concurrent"]), (1, 2, 1))
+                self.assertEqual((s3[-1]["queue_position"], s3[-1]["queue_size"]), (2, 2))
+                self.assertEqual(ollama_queue.QUEUE.snapshot()["active"], 1)
+                self.assertFalse(got2.is_set())
+                self.assertFalse(got3.is_set())
+
+                # Первая (выполняющаяся) задача завершилась: вторая получает слот, третья становится первой.
+                release.set()
+                self.assertTrue(got2.wait(3))
+                self.assertFalse(s2[-1]["queued"])
+                self.assertEqual(s2[-1]["queue_position"], 0)
+                self.assertTrue(_wait_until(lambda: s3[-1]["queued"] and s3[-1]["queue_position"] == 1))
+                self.assertEqual(s3[-1]["queue_size"], 1)
+                self.assertFalse(got3.is_set())
+
+                r2.set()
+                self.assertTrue(got3.wait(3))
+                self.assertFalse(s3[-1]["queued"])
+                r3.set()
+                th2.join(5)
+                th3.join(5)
+            finally:
+                release.set(); r2.set(); r3.set()
+                for t in holders:
+                    t.join(5)
+            self.assertEqual(ollama_queue.QUEUE.snapshot()["active"], 0)
+            self.assertEqual(ollama_queue.QUEUE.snapshot()["waiting"], 0)
+
+    def test_cancel_queued_task_shifts_following(self):
+        with mock.patch.dict(os.environ, {"AGENT_MAX_CONCURRENT": "1"}):
+            release, holders = _hold_slots(1)
+            s2, s3 = [], []
+            c2 = threading.Event()
+            try:
+                th2, got2, done2 = self._start_waiter(s2, cancel=c2)
+                self.assertTrue(_wait_until(lambda: s2 and s2[-1]["queued"]))
+                th3, got3, _ = self._start_waiter(s3)
+                self.assertTrue(_wait_until(lambda: s3 and s3[-1]["queue_position"] == 2))
+                c2.set()
+                self.assertTrue(done2.wait(3))
+                self.assertIn({"cancelled": True}, s2)
+                self.assertFalse(got2.is_set())
+                self.assertTrue(_wait_until(lambda: s3[-1]["queued"] and s3[-1]["queue_position"] == 1 and s3[-1]["queue_size"] == 1))
+            finally:
+                release.set()
+                for t in holders:
+                    t.join(5)
+            th3.join(5)
+            self.assertTrue(got3.is_set())
+            self.assertFalse(s3[-1]["queued"])
+            self.assertEqual(ollama_queue.QUEUE.snapshot()["active"], 0)

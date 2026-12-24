@@ -309,6 +309,29 @@ def _set_agent_job(task_id: int, **kwargs):
         _AGENT_JOBS[task_id] = cur
 
 
+_QUEUE_CLEARED = {"queued": False, "queue_position": 0, "queue_size": 0}
+
+
+def _set_agent_queue_state(task_id: int, info: dict):
+    """Сохраняет структурированное состояние очереди к ИИ в agent_job задачи.
+
+    Обновляет только ещё работающую задачу, чтобы запоздалое уведомление очереди
+    не перезаписало уже остановленную или завершённую задачу.
+    """
+    with _AGENT_JOBS_LOCK:
+        cur = _AGENT_JOBS.get(task_id)
+        if not isinstance(cur, dict) or cur.get("status") != "running":
+            return
+        queued = bool(info.get("queued"))
+        cur["queued"] = queued
+        cur["queue_position"] = int(info.get("queue_position") or 0) if queued else 0
+        cur["queue_size"] = int(info.get("queue_size") or 0) if queued else 0
+        cur["max_concurrent"] = int(info.get("max_concurrent") or ollama_queue.max_concurrent())
+        if queued:
+            cur["stage"] = ollama_queue.queued_stage_text(cur["queue_position"], cur["queue_size"])
+        _AGENT_JOBS[task_id] = cur
+
+
 def _save_attempt_to_db(task: dict, mode: str, model_name: str, summary: str, proposed_files: dict, body: dict, model_input=None) -> dict:
     task_id = task["id"]
     slug = task.get("site_slug", PRIMARY_SITE_SLUG)
@@ -400,6 +423,10 @@ def _execute_agent_job(
         attempt_num=next_num,
         started_at=time.time(),
         finished_at=None,
+        queued=False,
+        queue_position=0,
+        queue_size=0,
+        max_concurrent=ollama_queue.max_concurrent(),
     )
     try:
         if _is_agent_cancelled(task_id, cancel_ev):
@@ -410,6 +437,7 @@ def _execute_agent_job(
             cancel_check=lambda: _is_agent_cancelled(task_id, cancel_ev),
             on_stage=lambda stage: _set_agent_job(task_id, stage=stage),
             refresh_files=lambda: read_workspace_files(site_slug=slug),
+            on_queue=lambda info: _set_agent_queue_state(task_id, info),
         )
         try:
             agent_res = run_editor_agent(
@@ -856,6 +884,9 @@ class AppHandler(BaseHTTPRequestHandler):
         elif job and job.get("status") == "running" and job.get("started_at"):
             job["elapsed_sec"] = max(0, int(time.time() - float(job["started_at"])))
         if job:
+            if job.get("status") != "running" and job.get("queued"):
+                # Завершённая/остановленная задача больше не стоит в очереди.
+                job.update(_QUEUE_CLEARED)
             task["agent_job"] = job
         return task
 
@@ -2133,6 +2164,7 @@ class AppHandler(BaseHTTPRequestHandler):
                             stage="Агент остановлен пользователем",
                             error="",
                             finished_at=time.time(),
+                            **_QUEUE_CLEARED,
                         )
                         add_audit(
                             task_id,
@@ -2188,6 +2220,10 @@ class AppHandler(BaseHTTPRequestHandler):
                             attempt_num=next_num,
                             started_at=time.time(),
                             finished_at=None,
+                            queued=False,
+                            queue_position=0,
+                            queue_size=0,
+                            max_concurrent=ollama_queue.max_concurrent(),
                         )
 
                         def _bg_worker():

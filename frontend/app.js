@@ -4067,6 +4067,7 @@
         const t0 = Date.now();
         const MAX_POLL_SECONDS = 600;
         let hitPollLimit = false;
+        let lastQueueSig = null;
         const updateBusyStatus = (text) => {
           state.busyText = text;
           const busyTextEl = document.getElementById("agentBusyText");
@@ -4086,6 +4087,19 @@
             : 0;
           const sec = Math.max(1, serverSec, Math.round((Date.now() - t0) / 1000));
           noteAgentLiveClock(latest);
+          const qSig = latest && latest.agent_job
+            ? [Boolean(latest.agent_job.queued), latest.agent_job.queue_position || 0, latest.agent_job.queue_size || 0].join(":")
+            : "";
+          if (qSig !== lastQueueSig) {
+            const hadBadge = document.querySelector(`[data-queue-badge="${task.id}"]`);
+            const nowQueued = isAgentJobQueued(latest);
+            lastQueueSig = qSig;
+            if (Boolean(hadBadge) !== nowQueued || (hadBadge && nowQueued)) {
+              // Бейдж «В очереди» в списке слева и в шапке чата должен появиться/исчезнуть/сменить позицию.
+              render({ preserveScroll: true });
+            }
+          }
+          syncAgentQueueUi(task.id);
           updateBusyStatus(agentLiveText(task.id));
           if (sec >= MAX_POLL_SECONDS) {
             hitPollLimit = true;
@@ -5083,7 +5097,7 @@
           <div class="msg-content">
             <div class="msg-meta">
               <span class="msg-author">Чат сайта «${esc(site.name)}»</span>
-              <span class="status-badge ${esc(task.status)}">${esc(statusLabel(task.status))}</span>
+              ${taskStatusBadgeHtml(task)}
             </div>
 
             <div class="gate-card">
@@ -5145,10 +5159,14 @@
     const agentBannerLiveId = state.runningTaskId
       || (task && (task.status === "in_progress" || (task.agent_job && task.agent_job.status === "running")) ? task.id : null);
     if (agentBannerLiveId && task && Number(task.id) === Number(agentBannerLiveId)) noteAgentLiveClock(task);
+    const agentBannerQueued = Boolean(agentBannerLiveId && isAgentJobQueued(
+      (task && Number(task.id) === Number(agentBannerLiveId) ? task : null)
+      || state.tasks.find((x) => Number(x.id) === Number(agentBannerLiveId))
+    ));
     if (state.busy) {
       const stopId = state.runningTaskId || (task && task.status === "in_progress" ? task.id : null);
       bodyBlocks += `
-        <div class="alert-box info" id="agentBusyBanner" style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap">
+        <div class="alert-box info${agentBannerQueued ? " agent-queued" : ""}" id="agentBusyBanner" style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap">
           <div style="display:flex;align-items:center;gap:10px">
             <span class="spinner"></span>
             <span id="agentBusyText"${agentBannerLiveId ? ` data-agent-live="${agentBannerLiveId}"` : ""}>${esc(agentBannerLiveId ? agentLiveText(agentBannerLiveId) : (state.busyText || "Работаю..."))}</span>
@@ -5159,7 +5177,7 @@
     } else if (task && task.status === "in_progress") {
       noteAgentLiveClock(task);
       bodyBlocks += `
-        <div class="alert-box info" id="agentBusyBanner" style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap">
+        <div class="alert-box info${isAgentJobQueued(task) ? " agent-queued" : ""}" id="agentBusyBanner" style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap">
           <div style="display:flex;align-items:center;gap:10px">
             <span class="spinner"></span>
             <span id="agentBusyText" data-agent-live="${task.id}">${esc(agentLiveText(task.id))}</span>
@@ -5240,7 +5258,7 @@
           </span>
           <span class="task-row-sub">
             <span class="task-row-desc">${esc(formatTaskPreviewText(t.source_message))}</span>
-            <span class="status-badge ${esc(t.status)}">${esc(statusLabel(t.status))}</span>
+            ${taskStatusBadgeHtml(t)}
           </span>
         </span>
       </button>
@@ -5750,7 +5768,7 @@
             </span>
             <span class="mob-drawer-meta">
               <span>${esc(shortTime(t.updated_at || t.created_at))}</span>
-              <span class="status-badge ${esc(t.status)}">${esc(statusLabel(t.status))}</span>
+              ${taskStatusBadgeHtml(t)}
             </span>
           </button>
         `).join("")
@@ -6019,6 +6037,45 @@
   let agentLiveTickerId = null;
   let agentLiveLocalStart = null; // { taskId, at } — локальный старт запуска в этой вкладке
 
+  // Задача стоит в очереди к ИИ (ждёт свободный слот Ollama).
+  function isAgentJobQueued(t) {
+    const job = t && t.agent_job;
+    if (!job || job.status !== "running") return false;
+    if (job.queued === true) return true;
+    return job.queued === undefined && /^В очереди/.test(String(job.stage || ""));
+  }
+
+  function agentQueuePosition(job) {
+    let pos = Number(job && job.queue_position) || 0;
+    let total = Number(job && job.queue_size) || 0;
+    if (!pos) {
+      const m = /позиция\s+(\d+)(?:\s+из\s+(\d+))?/i.exec(String((job && job.stage) || ""));
+      if (m) { pos = Number(m[1]); total = Number(m[2] || 0); }
+    }
+    if (!pos) pos = 1;
+    if (total < pos) total = pos;
+    return { pos, total };
+  }
+
+  function agentQueueBadgeText(t) {
+    const { pos } = agentQueuePosition(t && t.agent_job);
+    return "В очереди · #" + pos;
+  }
+
+  function agentQueueDetailText(job) {
+    const { pos, total } = agentQueuePosition(job);
+    return total > 1
+      ? `В очереди на обработку (позиция ${pos} из ${total})`
+      : `В очереди на обработку (позиция ${pos})`;
+  }
+
+  function taskStatusBadgeHtml(t) {
+    if (isAgentJobQueued(t)) {
+      return `<span class="status-badge queued" data-queue-badge="${Number(t.id)}" title="Задача ждёт свободный слот ИИ и запустится автоматически">${esc(agentQueueBadgeText(t))}</span>`;
+    }
+    return `<span class="status-badge ${esc(t.status)}">${esc(statusLabel(t.status))}</span>`;
+  }
+
   function noteAgentLiveClock(task) {
     if (!task || task.id == null) return;
     const id = Number(task.id);
@@ -6086,8 +6143,13 @@
 
   function agentLiveStageText(taskId) {
     const id = Number(taskId);
+    const queuedTask = findTaskById(id);
+    if (queuedTask && isAgentJobQueued(queuedTask)) {
+      // Пока задача реально стоит в очереди, не подменяем статус «прогрессивными» шагами.
+      return agentQueueDetailText(queuedTask.agent_job);
+    }
     const serverStage = agentLiveStageByTask.get(id) || "";
-    if (/^В очереди к ИИ/.test(serverStage)) {
+    if (/^В очереди/.test(serverStage) && !(queuedTask && queuedTask.agent_job && queuedTask.agent_job.queued === false)) {
       return serverStage.replace(/[.…]+$/, "") + "…";
     }
     const rec = agentLiveClock.get(id);
@@ -6106,6 +6168,29 @@
     return agentLiveStageText(taskId) + " · " + formatAgentClock(agentLiveElapsed(taskId));
   }
 
+  function findTaskById(taskId) {
+    const id = Number(taskId);
+    return (state.tasks || []).find((x) => Number(x.id) === id) || null;
+  }
+
+  // Обновляет оформление баннера и бейджи очереди без полной перерисовки.
+  function syncAgentQueueUi(taskId) {
+    const id = Number(taskId);
+    const t = findTaskById(id);
+    const queued = isAgentJobQueued(t);
+    document.querySelectorAll("#agentBusyText[data-agent-live]").forEach((el) => {
+      if (Number(el.getAttribute("data-agent-live")) !== id) return;
+      const banner = el.closest("#agentBusyBanner");
+      if (banner) banner.classList.toggle("agent-queued", queued);
+    });
+    document.querySelectorAll(`[data-queue-badge="${id}"]`).forEach((b) => {
+      if (queued && t) {
+        const txt = agentQueueBadgeText(t);
+        if (b.textContent !== txt) b.textContent = txt;
+      }
+    });
+  }
+
   function tickAgentLive() {
     const els = document.querySelectorAll("#agentBusyText[data-agent-live]");
     if (!els.length) {
@@ -6113,7 +6198,9 @@
       return;
     }
     els.forEach((el) => {
-      const txt = agentLiveText(el.getAttribute("data-agent-live"));
+      const tid = el.getAttribute("data-agent-live");
+      syncAgentQueueUi(tid);
+      const txt = agentLiveText(tid);
       if (el.textContent !== txt) el.textContent = txt;
     });
   }
