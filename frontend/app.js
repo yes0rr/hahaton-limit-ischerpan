@@ -1420,7 +1420,7 @@
       title: isPrivacy ? "Политика конфиденциальности" : "Условия использования",
       bodyHtml: `
         <p style="margin:0;color:var(--text-secondary)">
-          Это хакатон-прототип Notamedia AI. Учётные записи хранятся в базе данных сервера: пароль сохраняется только в виде хеша scrypt со случайной солью, а сессия передаётся через cookie HttpOnly. В браузере (localStorage) хранятся только тема, аватар и настройки интерфейса; ключ API модели хранится в sessionStorage текущей вкладки.
+          Это хакатон-прототип Site4Site. Учётные записи хранятся в базе данных сервера: пароль сохраняется только в виде хеша scrypt со случайной солью, а сессия передаётся через cookie HttpOnly. В браузере (localStorage) хранятся только тема, аватар и настройки интерфейса; ключ API модели хранится в sessionStorage текущей вкладки.
         </p>
       `,
       footHtml: '<button type="button" class="btn btn-blue btn-sm" id="legalOkBtn">Понятно</button>',
@@ -3488,9 +3488,9 @@
       <div class="auth-page" data-scroll-key="auth-page">
         <header class="auth-header">
           <div class="brand">
-            <div class="brand-mark">N</div>
+            <div class="brand-mark">S4S</div>
             <div>
-              <div class="brand-title">Notamedia AI</div>
+              <div class="brand-title">Site4Site</div>
               <div class="brand-sub">Агент правок сайтов</div>
             </div>
           </div>
@@ -3629,9 +3629,9 @@
     return `
       <aside class="sidebar" data-scroll-key="sidebar">
         <div class="brand">
-          <div class="brand-mark sm">N</div>
+          <div class="brand-mark sm">S4S</div>
           <div>
-            <div class="brand-title" style="font-size:15px">Notamedia AI</div>
+            <div class="brand-title" style="font-size:15px">Site4Site</div>
             <div class="brand-sub">Агент правок сайтов</div>
           </div>
         </div>
@@ -3687,8 +3687,8 @@
           <span class="mob-hamb"><i></i><i></i><i></i></span>
         </button>
         <button type="button" class="mob-brand-btn" data-nav="workspace" aria-label="На главную">
-          <span class="mob-brand-mark">N</span>
-          <span class="mob-brand-name">Notamedia AI</span>
+          <span class="mob-brand-mark">S4S</span>
+          <span class="mob-brand-name">Site4Site</span>
         </button>
         <div class="mob-topbar-right">
           ${showPreviewTrigger ? `
@@ -4257,7 +4257,7 @@
       <div class="shell shell-mobile-ready ${state.builderActive ? "builder-open" : ""}" data-scroll-key="shell">
         ${renderMobileTopbar(true)}
         <nav class="site-rail" aria-label="Сайты и навигация">
-          <div class="brand-mark sm">N</div>
+          <div class="brand-mark sm">S4S</div>
           <div class="profile-trigger">
             <button type="button" style="border:none;background:none;padding:0" id="profileTriggerBtn" title="Профиль">
               ${renderAvatar()}
