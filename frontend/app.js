@@ -365,7 +365,8 @@
     showRejectBox: false,
     rejectComment: "",
     showDiffMap: {},
-    taskListView: "all_desc", // all_desc | all_asc | draft | clarify | accepted | rejected
+    taskListView: "all", // тип правок: all | draft | clarify | accepted | rejected
+    taskListOrder: "desc", // desc — сначала новые, asc — сначала старые
     taskListQuery: "", // поиск по списку правок (№ или текст)
     showCardEditorMap: {},
     settingsDraft: null,
@@ -6213,7 +6214,7 @@
   }
 
   function applyTaskListView(list) {
-    const view = state.taskListView || "all_desc";
+    const view = taskListType();
     let out = list.filter((t) => {
       if (view === "accepted") return t.status === "accepted";
       if (view === "rejected") return ["rejected", "declined", "rolled_back"].includes(t.status);
@@ -6222,8 +6223,45 @@
       return true;
     });
     out = out.slice().sort((a, b) => Number(a.id) - Number(b.id));
-    if (view !== "all_asc") out.reverse();
+    if (taskListOrder() !== "asc") out.reverse();
     return out;
+  }
+
+  const TASK_LIST_TYPES = [
+    ["all", "Все"],
+    ["draft", "Черновики"],
+    ["clarify", "На уточнении"],
+    ["accepted", "Принятые"],
+    ["rejected", "Отклонённые"],
+  ];
+
+  function taskListType() {
+    const v = state.taskListView;
+    // Старые значения объединяли тип «Все» с порядком: all_desc / all_asc.
+    if (v === "all_desc" || v === "all_asc") return "all";
+    return TASK_LIST_TYPES.some(([val]) => val === v) ? v : "all";
+  }
+
+  function taskListOrder() {
+    if (state.taskListOrder === "asc" || state.taskListOrder === "desc") return state.taskListOrder;
+    return state.taskListView === "all_asc" ? "asc" : "desc";
+  }
+
+  let taskTypeMenuOpen = false;
+
+  function setTaskTypeMenuOpen(open, focusItem) {
+    taskTypeMenuOpen = !!open;
+    const btn = document.getElementById("taskListFilterBtn");
+    const menu = document.getElementById("taskListFilterMenu");
+    if (btn) btn.setAttribute("aria-expanded", taskTypeMenuOpen ? "true" : "false");
+    if (menu) {
+      menu.hidden = !taskTypeMenuOpen;
+      if (taskTypeMenuOpen && focusItem) {
+        const sel = menu.querySelector('[aria-selected="true"]') || menu.querySelector("[role=option]");
+        if (sel) sel.focus();
+      }
+    }
+    if (!taskTypeMenuOpen && focusItem && btn) btn.focus();
   }
 
   function renderTaskListSearch() {
@@ -6238,20 +6276,31 @@
   }
 
   function renderTaskListFilters() {
-    const v = state.taskListView || "all_desc";
-    const opts = [
-      ["all_desc", "Все (сначала новые)"],
-      ["all_asc", "Все (сначала старые)"],
-      ["draft", "Черновики"],
-      ["clarify", "На уточнении"],
-      ["accepted", "Принятые"],
-      ["rejected", "Отклонённые"],
-    ];
+    const type = taskListType();
+    const order = taskListOrder();
+    const typeLabel = (TASK_LIST_TYPES.find(([val]) => val === type) || TASK_LIST_TYPES[0])[1];
+    const orderTitle = order === "asc"
+      ? "Сначала старые. Нажмите, чтобы показать сначала новые"
+      : "Сначала новые. Нажмите, чтобы показать сначала старые";
+    const orderIcon = `<svg class="task-order-ico" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path class="task-order-up" d="M5 13V3.5M2.5 6 5 3.5 7.5 6"/>
+        <path class="task-order-down" d="M11 3v9.5M8.5 10 11 12.5 13.5 10"/>
+      </svg>`;
     return `
       <div class="task-filter-bar" id="taskFilterBar">
-        <select class="task-filter-select" id="taskListFilterSel" aria-label="Фильтр и порядок правок">
-          ${opts.map(([val, l]) => `<option value="${val}" ${v === val ? "selected" : ""}>${l}</option>`).join("")}
-        </select>
+        <div class="task-type-dd" id="taskTypeDd">
+          <button type="button" class="task-filter-select task-type-dd-btn" id="taskListFilterBtn"
+                  aria-haspopup="listbox" aria-expanded="${taskTypeMenuOpen ? "true" : "false"}"
+                  aria-label="Сортировка по типам правок: ${esc(typeLabel)}" title="Сортировка по ${esc(typeLabel)}">
+            <span class="task-type-dd-label">Сортировка по ${esc(typeLabel)}</span>
+            <svg class="task-type-dd-caret" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg>
+          </button>
+          <div class="task-type-dd-menu" id="taskListFilterMenu" role="listbox" aria-label="Тип правок" ${taskTypeMenuOpen ? "" : "hidden"}>
+            ${TASK_LIST_TYPES.map(([val, l]) => `<button type="button" class="task-type-dd-item${val === type ? " is-active" : ""}" role="option" aria-selected="${val === type ? "true" : "false"}" data-task-type="${val}" tabindex="-1">${l}</button>`).join("")}
+          </div>
+        </div>
+        <button type="button" class="task-filter-sort task-order-btn" id="btnTaskListSort" data-order="${order}"
+                title="${orderTitle}" aria-label="Порядок правок: ${order === "asc" ? "сначала старые" : "сначала новые"}">${orderIcon}</button>
       </div>
     `;
   }
@@ -7104,9 +7153,51 @@
         });
       };
     });
-    const taskFilterSel = document.getElementById("taskListFilterSel");
-    if (taskFilterSel) taskFilterSel.onchange = (e) => {
-      state.taskListView = e.target.value || "all_desc";
+    const taskFilterBtn = document.getElementById("taskListFilterBtn");
+    const taskFilterMenu = document.getElementById("taskListFilterMenu");
+    if (taskFilterBtn && taskFilterMenu) {
+      taskFilterBtn.onclick = (e) => {
+        e.stopPropagation();
+        setTaskTypeMenuOpen(!taskTypeMenuOpen);
+      };
+      taskFilterBtn.onkeydown = (e) => {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          setTaskTypeMenuOpen(true, true);
+        }
+      };
+      taskFilterMenu.querySelectorAll("[data-task-type]").forEach((item) => {
+        item.onclick = (e) => {
+          e.stopPropagation();
+          state.taskListView = item.getAttribute("data-task-type") || "all";
+          state.taskListOrder = taskListOrder();
+          taskTypeMenuOpen = false;
+          render({ preserveScroll: true });
+          const b = document.getElementById("taskListFilterBtn");
+          if (b) b.focus();
+        };
+      });
+      taskFilterMenu.onkeydown = (e) => {
+        const items = Array.from(taskFilterMenu.querySelectorAll("[data-task-type]"));
+        const idx = items.indexOf(document.activeElement);
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const next = e.key === "ArrowDown" ? Math.min(items.length - 1, idx + 1) : Math.max(0, idx - 1);
+          if (items[next]) items[next].focus();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          setTaskTypeMenuOpen(false, true);
+        } else if (e.key === "Tab") {
+          setTaskTypeMenuOpen(false);
+        }
+      };
+    }
+    const btnTaskSort = document.getElementById("btnTaskListSort");
+    if (btnTaskSort) btnTaskSort.onclick = () => {
+      state.taskListOrder = taskListOrder() === "asc" ? "desc" : "asc";
+      state.taskListView = taskListType();
+      taskTypeMenuOpen = false;
       render({ preserveScroll: true });
     };
     const taskSearchInput = document.getElementById("taskListSearchInput");
@@ -7843,6 +7934,20 @@
     if (modalRoot && !modalRoot.classList.contains("hidden")) return;
     closeExamplesFromOutside();
   });
+
+  // Меню типов правок: закрытие по клику снаружи и по Escape.
+  document.addEventListener("click", (e) => {
+    if (taskTypeMenuOpen && !(e.target instanceof Element && e.target.closest("#taskTypeDd"))) {
+      setTaskTypeMenuOpen(false);
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && taskTypeMenuOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      setTaskTypeMenuOpen(false, true);
+    }
+  }, true);
 
   // Close dropdown on outside click
   document.addEventListener("click", (e) => {
