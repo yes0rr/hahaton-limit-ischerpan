@@ -2265,35 +2265,158 @@
     return s;
   }
 
+  function auditTimeValue(l) {
+    const t = Date.parse(String((l && l.created_at) || ""));
+    return Number.isNaN(t) ? null : t;
+  }
+
+  // Сквозная нумерация: самое старое событие получает №1, самое новое — №N.
+  // Порядок определяем по времени (и id при совпадении), независимо от того,
+  // в каком порядке сервер отдал записи.
+  function numberAuditLogs(logs) {
+    const arr = (Array.isArray(logs) ? logs : []).map((l, i) => ({ l, i }));
+    const asc = arr.slice().sort((a, b) => {
+      const ta = auditTimeValue(a.l);
+      const tb = auditTimeValue(b.l);
+      if (ta !== null && tb !== null && ta !== tb) return ta - tb;
+      const ia = Number(a.l && a.l.id);
+      const ib = Number(b.l && b.l.id);
+      if (Number.isFinite(ia) && Number.isFinite(ib) && ia !== ib) return ia - ib;
+      if (ta !== null && tb !== null) return 0;
+      return a.i - b.i;
+    });
+    const seqByIndex = new Map();
+    asc.forEach((e, idx) => seqByIndex.set(e.i, idx + 1));
+    // Показываем новые сверху: №N … №1.
+    return asc.slice().reverse().map((e) => ({ log: e.l, seq: seqByIndex.get(e.i) }));
+  }
+
+  function auditTaskCode(l, fallbackTask) {
+    const direct = (l && (l.task_code || l.source_message_id)) || "";
+    if (direct) return String(direct);
+    if (l && l.task_id && Array.isArray(state.tasks)) {
+      const t = state.tasks.find((x) => Number(x.id) === Number(l.task_id));
+      if (t && t.source_message_id) return String(t.source_message_id);
+    }
+    if (fallbackTask && fallbackTask.source_message_id) return String(fallbackTask.source_message_id);
+    return "";
+  }
+
   function renderAuditRows(logs, showTaskTitle, fallbackTask = null) {
     if (!logs || !logs.length) {
-      return '<div style="color:var(--text-muted)">Пока нет записей в журнале.</div>';
+      return '<div class="audit-list" id="auditList"><div style="color:var(--text-muted)">Пока нет записей в журнале.</div></div>';
     }
     const cardEventTypes = new Set(["card_updated", "task_confirmed", "clarified"]);
-    return logs.map((l) => {
+    const rows = numberAuditLogs(logs).map(({ log: l, seq }) => {
       const snap = (l.details && l.details.card_snapshot)
         ? l.details.card_snapshot
         : (cardEventTypes.has(l.event_type) && fallbackTask && fallbackTask.title ? fallbackTask : null);
+      const label = auditEventLabel(l.event_type);
+      const actor = formatAuditActor(l.actor) || "Система";
+      const message = formatAuditMessage(l.message || "").trim();
+      const taskTitle = showTaskTitle && l.task_title ? String(l.task_title) : "";
+      const taskCode = auditTaskCode(l, fallbackTask);
+      const time = formatAuditTime(l.created_at);
+      const titleText = label + (taskTitle ? " · " + taskTitle : "");
+      const searchText = [
+        "#" + seq, String(seq), "№" + seq,
+        taskCode, taskCode ? "#" + taskCode : "",
+        label, taskTitle, actor, message,
+        fallbackTask && !showTaskTitle ? (fallbackTask.title || "") : "",
+      ].join(" ").toLowerCase();
+      const hasDetails = Boolean(message || snap);
       return `
-      <div class="audit-item">
-        <div class="audit-top">
-          <span>
-            <b>${esc(auditEventLabel(l.event_type))}</b>
-            · ${esc(formatAuditActor(l.actor) || "Система")}
-            ${showTaskTitle && l.task_title ? `<span class="audit-task-tag">${esc(l.task_title)}</span>` : ""}
+      <div class="audit-item audit-item-compact" data-audit-seq="${seq}" data-audit-search="${esc(searchText)}">
+        <div class="audit-line">
+          <span class="audit-num" title="Запись №${seq}">#${seq}</span>
+          <span class="audit-title" title="${esc(titleText)}">
+            <b>${esc(label)}</b>${taskTitle ? `<span class="audit-task-sep">·</span><span class="audit-task-name">${esc(taskTitle)}</span>` : ""}
           </span>
-          <span style="color:var(--text-muted)">${esc(formatAuditTime(l.created_at))}</span>
+          <span class="audit-meta"><span class="audit-actor">${esc(actor)}</span><span class="audit-time">${esc(time)}</span></span>
         </div>
-        <div class="audit-msg">${esc(formatAuditMessage(l.message || ""))}</div>
-        ${snap ? `
-          <details class="audit-card-details">
-            <summary>Развернуть карточку</summary>
-            ${renderCardSnapshotHtml(snap)}
+        ${hasDetails ? `
+          <details class="audit-card-details audit-more">
+            <summary>Подробнее</summary>
+            ${message ? `<div class="audit-msg">${esc(message)}</div>` : ""}
+            ${snap ? `<div class="audit-card-wrap">${renderCardSnapshotHtml(snap)}</div>` : ""}
           </details>
         ` : ""}
       </div>
     `;
     }).join("");
+    return '<div class="audit-list" id="auditList">' + rows + '</div><div class="audit-search-empty" id="auditSearchEmpty" hidden></div>';
+  }
+
+  function renderAuditSearchBar(total) {
+    return `
+      <div class="audit-search-bar" id="auditSearchBar">
+        <div class="audit-search-field">
+          <input type="search" id="auditSearchInput" class="audit-search-input" autocomplete="off" spellcheck="false"
+                 placeholder="Поиск по номеру (#12, C5) или названию…" aria-label="Поиск по журналу">
+          <button type="button" class="audit-search-clear" id="auditSearchClear" aria-label="Очистить поиск" title="Очистить" hidden>×</button>
+        </div>
+        <span class="audit-search-count" id="auditSearchCount">Показано ${total} из ${total}</span>
+      </div>
+    `;
+  }
+
+  function normalizeAuditQuery(q) {
+    return String(q || "").toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ").trim();
+  }
+
+  function bindAuditSearch() {
+    const input = document.getElementById("auditSearchInput");
+    const list = document.getElementById("auditList");
+    if (!input || !list) return;
+    const clearBtn = document.getElementById("auditSearchClear");
+    const countEl = document.getElementById("auditSearchCount");
+    const emptyEl = document.getElementById("auditSearchEmpty");
+    const items = Array.from(list.querySelectorAll(".audit-item[data-audit-search]"));
+    const total = items.length;
+    const apply = () => {
+      const raw = input.value;
+      const q = normalizeAuditQuery(raw);
+      const tokens = q ? q.split(" ").filter(Boolean) : [];
+      // «#12» и «12» ищем как номер записи; «C5» — как код задачи.
+      const numMatch = q.match(/^#?(\d+)$/);
+      let shown = 0;
+      items.forEach((el) => {
+        const hay = normalizeAuditQuery(el.getAttribute("data-audit-search") || "");
+        let ok = true;
+        if (tokens.length) {
+          if (numMatch) {
+            const seq = String(el.getAttribute("data-audit-seq") || "");
+            ok = seq === numMatch[1] || seq.startsWith(numMatch[1]) || hay.includes(numMatch[1]);
+          } else {
+            ok = tokens.every((t) => hay.includes(t.replace(/^#/, "")) || hay.includes(t));
+          }
+        }
+        el.hidden = !ok;
+        if (ok) shown += 1;
+      });
+      if (countEl) countEl.textContent = "Показано " + shown + " из " + total;
+      if (clearBtn) clearBtn.hidden = !raw;
+      if (emptyEl) {
+        emptyEl.hidden = !(total > 0 && shown === 0);
+        emptyEl.textContent = "Ничего не найдено по запросу «" + raw.trim() + "»";
+      }
+    };
+    input.oninput = apply;
+    input.onkeydown = (e) => {
+      if (e.key === "Escape" && input.value) {
+        e.stopPropagation();
+        input.value = "";
+        apply();
+      }
+    };
+    if (clearBtn) {
+      clearBtn.onclick = () => {
+        input.value = "";
+        apply();
+        input.focus();
+      };
+    }
+    apply();
   }
 
   async function openAuditModal(task, forceSiteWide = false) {
@@ -2315,7 +2438,10 @@
         const res = await api("/api/audit?site_id=" + encodeURIComponent(sid));
         const items = Array.isArray(res.items) ? res.items : [];
         const body = document.querySelector("#modalRoot .modal-body");
-        if (body) body.innerHTML = renderAuditRows(items, true);
+        if (body) {
+          body.innerHTML = (items.length ? renderAuditSearchBar(items.length) : "") + renderAuditRows(items, true);
+          bindAuditSearch();
+        }
       } catch (e) {
         const body = document.querySelector("#modalRoot .modal-body");
         if (body) body.innerHTML = '<div class="alert-box danger">Не удалось загрузить журнал: ' + esc(e.message) + '</div>';
@@ -2323,29 +2449,33 @@
       return;
     }
 
-    const logs = Array.isArray(task.audit_log) ? task.audit_log.slice().reverse() : [];
+    const logs = Array.isArray(task.audit_log) ? task.audit_log.slice() : [];
     const summaryHtml = `
-      <div class="audit-summary-box">
-        <div class="audit-summary-meta">
-          <b>Исходное сообщение</b>
-          <span>${esc(formatAuditTime(task.created_at))}</span>
+      <details class="audit-card-details audit-summary-details">
+        <summary>Исходное сообщение и текущая карточка</summary>
+        <div class="audit-summary-box">
+          <div class="audit-summary-meta">
+            <b>Исходное сообщение</b>
+            <span>${esc(formatAuditTime(task.created_at))}</span>
+          </div>
+          <div>${formatSourceMessageHtml(task.source_message || "")}</div>
+          <details class="audit-card-details">
+            <summary>Текущая карточка задачи</summary>
+            ${renderCardSnapshotHtml(task)}
+          </details>
         </div>
-        <div>${formatSourceMessageHtml(task.source_message || "")}</div>
-        <details class="audit-card-details">
-          <summary>Текущая карточка задачи</summary>
-          ${renderCardSnapshotHtml(task)}
-        </details>
-      </div>
+      </details>
     `;
     openModal({
       title: "Журнал событий: " + (task.title || task.source_message_id || ("Задача #" + task.id)),
       wide: true,
-      bodyHtml: summaryHtml + renderAuditRows(logs, false, task),
+      bodyHtml: (logs.length ? renderAuditSearchBar(logs.length) : "") + summaryHtml + renderAuditRows(logs, false, task),
       footHtml: '<button type="button" class="btn btn-outline btn-sm" id="btnAllSiteAudit">Весь журнал сайта</button><button type="button" class="btn btn-blue btn-sm" id="closeAuditBtn">Закрыть</button>',
       onMount: () => {
         document.getElementById("closeAuditBtn").onclick = closeModal;
         const allBtn = document.getElementById("btnAllSiteAudit");
         if (allBtn) allBtn.onclick = () => openAuditModal(null, true);
+        bindAuditSearch();
       },
     });
   }
@@ -4031,7 +4161,7 @@
           <aside class="auth-aside">
             <div class="safety-banner">
               <div class="safety-shield">${ICONS.shieldCheck}</div>
-              <div>Любой сайт — правки через ИИ под вашим контролем</div>
+              <div>Изменения сайта только после вашего подтверждения</div>
             </div>
 
             <div class="mockup-window">
@@ -4040,20 +4170,24 @@
                 <div>
                   <div class="mockup-title">Ваш сайт</div>
                   <div class="mockup-highlight">
-                    <div class="mockup-line"></div>
-                    <div class="mockup-line short"></div>
+                    <div class="mockup-slogan">Попросили. ИИ собрал. Вы одобрили.</div>
                   </div>
-                  <div class="mockup-cta"></div>
+                  <div class="mockup-cta">Принять!</div>
                 </div>
                 <div class="mockup-ai-badge">✦ Правка от ИИ</div>
                 <div class="mockup-art">
-                  <svg viewBox="0 0 180 120" width="100%" height="100%" preserveAspectRatio="none">
-                    <path d="M0 95 L55 48 L95 78 L138 38 L180 80 L180 120 L0 120 Z" fill="#64748b" opacity="0.55"/>
-                    <path d="M0 105 L68 62 L118 92 L156 64 L180 88 L180 120 L0 120 Z" fill="#334155" opacity="0.7"/>
-                  </svg>
+                  <div class="builder-visual" aria-label="Блоки страницы собираются в сайт">
+                    <span class="builder-piece builder-piece-heading"></span>
+                    <span class="builder-piece builder-piece-copy"></span>
+                    <span class="builder-piece builder-piece-photo"></span>
+                    <span class="builder-piece builder-piece-button"></span>
+                    <span class="builder-piece builder-piece-qwen" aria-label="Qwen"><span class="builder-qwen-star">✦</span><span>Qwen</span></span>
+                    <span class="builder-spark builder-spark-one">✦</span>
+                    <span class="builder-spark builder-spark-two">✦</span>
+                  </div>
                 </div>
               </div>
-              <div class="mockup-cards"><div></div><div></div><div></div></div>
+              <div class="mockup-cards"><div>Удобно</div><div>Быстро</div><div>Под контролем</div></div>
             </div>
 
             <ul class="auth-checks">
@@ -5685,7 +5819,31 @@
     };
   }
 
+  // Наклон декоративного окна «Ваш сайт» на экране входа вслед за курсором (только мышь, без reduced-motion).
+  function bindAuthMockupTilt() {
+    const card = document.querySelector(".auth-aside .mockup-window");
+    if (!card || typeof window.matchMedia !== "function") return;
+    const fine = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!fine || reduced) return;
+    card.onpointermove = (e) => {
+      const r = card.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      const x = (e.clientX - r.left) / r.width - 0.5;
+      const y = (e.clientY - r.top) / r.height - 0.5;
+      card.classList.add("is-hovering");
+      card.style.setProperty("--mockup-tilt-x", (-y * 6.5).toFixed(2) + "deg");
+      card.style.setProperty("--mockup-tilt-y", (x * 7.5).toFixed(2) + "deg");
+    };
+    card.onpointerleave = () => {
+      card.classList.remove("is-hovering");
+      card.style.removeProperty("--mockup-tilt-x");
+      card.style.removeProperty("--mockup-tilt-y");
+    };
+  }
+
   function bindAuthEvents() {
+    bindAuthMockupTilt();
     const clearAuthError = (fieldId) => {
       const map = { authName: "name", authEmail: "email", authPass: "pass", authPass2: "pass2", authAgree: "agree" };
       const key = map[fieldId];
