@@ -14,12 +14,11 @@ import math
 import re
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 from backend import ollama_agent
-from backend.llm_service import _call_openai_compat, _extract_json_block, load_env_config, model_config
+from backend.llm_service import _extract_json_block, model_config
 
 # Разрешённые типы блоков для генерации и добавления
 ALLOWED_BLOCK_TYPES = {
@@ -129,10 +128,7 @@ def _contrast_ratio(fg: str, bg: str) -> Optional[float]:
 
 def _can_try_llm(cfg: Dict[str, str]) -> bool:
     """Проверяем, задан ли локальный адрес Ollama."""
-    base = cfg.get("LLM_BASE_URL", "").strip().lower()
-    if "localhost" in base or "127.0.0.1" in base:
-        return True
-    return False
+    return ollama_agent.endpoint(cfg.get("LLM_BASE_URL")) is not None
 
 
 CONSTRUCTOR_HINTS_SCHEMA: Dict[str, Any] = {
@@ -242,56 +238,30 @@ def _try_llm_json(
     cfg = model_config(api_override)
     if not _can_try_llm(cfg):
         return None
-    api_key = cfg.get("LLM_API_KEY", "").strip() or "ollama"
-    base_url = cfg.get("LLM_BASE_URL", "").strip()
-    model = ollama_agent.normalize_model(cfg.get("LLM_MODEL"))
-    # Для локального Ollama используем /api/chat с think=False и строгой JSON-схемой
-    ollama_url = ollama_agent.endpoint(base_url)
-    if ollama_url and ("localhost:11434" in ollama_url or "127.0.0.1:11434" in ollama_url):
-        attempts = [
-            (system_prompt, user_prompt, temperature),
-            (
-                system_prompt + "\nНе повторяй входные данные. Верни только JSON строго по схеме.",
+    for prompt, temp in (
+        (system_prompt, temperature),
+        (system_prompt + "\nНе повторяй входные данные. Верни только JSON строго по схеме.", 0.05),
+    ):
+        try:
+            content = _call_llm_raw(
+                prompt,
                 user_prompt,
-                0.05,
-            ),
-        ]
-        for sys_p, usr_p, temp in attempts:
-            payload = {
-                "model": model,
-                "stream": False,
-                "think": False,
-                "format": response_format,
-                "options": {"temperature": temp, "num_predict": num_predict},
-                "messages": [
-                    {"role": "system", "content": sys_p},
-                    {"role": "user", "content": usr_p},
-                ],
-            }
-            try:
-                req = urllib.request.Request(
-                    ollama_url,
-                    data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    raw = json.loads(resp.read().decode("utf-8"))
-                content = (raw.get("message") or {}).get("content") or ""
-                res = _extract_json_block(content)
-                if _is_valid_json_reply(res, required_keys):
-                    return res
-            except Exception:
-                return None
-        return None
-
-    try:
-        res = _call_openai_compat(system_prompt, user_prompt, api_key, base_url, model, raw_text=False)
-        if _is_valid_json_reply(res, required_keys):
-            return res
-    except Exception:
-        return None
+                cfg,
+                num_predict=num_predict,
+                temperature=temp,
+                timeout=timeout,
+                response_format=response_format,
+            )
+        except (OSError, ValueError, ollama_agent.AgentError):
+            return None
+        try:
+            result = _extract_json_block(content)
+        except ValueError:
+            continue
+        if _is_valid_json_reply(result, required_keys):
+            return result
     return None
+
 
 
 def _sanitize_block(raw: Any) -> Optional[Dict[str, Any]]:
@@ -1176,15 +1146,28 @@ def _is_new_site_request(text: str) -> bool:
     return any(t in low for t in NEW_SITE_TRIGGERS)
 
 
-def _probe_http_alive(url: str, timeout: float = 1.5) -> bool:
+def _ollama_status_reason(url: str, model: str) -> str:
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), ollama_agent.LocalOnlyRedirect()
+    )
     try:
-        req = urllib.request.Request(url, method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return 200 <= resp.status < 500
-    except urllib.error.HTTPError as e:
-        return 200 <= e.code < 500
-    except Exception:
-        return False
+        with opener.open(url, timeout=1.5) as response:
+            payload = json.load(response)
+    except urllib.error.HTTPError as error:
+        return f"Ollama вернула ошибку HTTP {error.code}"
+    except (OSError, ValueError, ollama_agent.AgentError):
+        return "Не удалось получить список моделей Ollama"
+
+    models = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(models, list):
+        return "Ollama вернула неожиданный список моделей"
+    installed = model if ":" in model else f"{model}:latest"
+    if any(
+        isinstance(entry, dict) and installed in (entry.get("model"), entry.get("name"))
+        for entry in models
+    ):
+        return ""
+    return f"Модель {model} не установлена в Ollama"
 
 
 def get_constructor_ai_status(
@@ -1195,65 +1178,29 @@ def get_constructor_ai_status(
     cfg = model_config(api_override)
     base_url = cfg.get("LLM_BASE_URL", "").strip()
     model = ollama_agent.normalize_model(cfg.get("LLM_MODEL"))
-    api_key = cfg.get("LLM_API_KEY", "").strip()
-    cache_key = f"{base_url}|{model}|{bool(api_key)}"
+    cache_key = f"{base_url}|{model}"
     now = time.time()
     if not bypass_cache:
         cached = _AI_STATUS_CACHE.get(cache_key)
         if cached and now - cached[0] < _AI_STATUS_TTL:
             return dict(cached[1])
 
-    if not base_url or not _can_try_llm(cfg):
-        res = {
-            "ok": True,
-            "connected": False,
-            "mode": "template",
-            "provider": "none",
-            "model": model if base_url else "",
-            "label": "ИИ не подключён (режим шаблонов)",
-            "reason": "В .env не задан адрес LLM_BASE_URL или ключ",
-        }
-        _AI_STATUS_CACHE[cache_key] = (now, res)
-        return dict(res)
-
-    low_base = base_url.lower()
-    is_local_ollama = "localhost:11434" in low_base or "127.0.0.1:11434" in low_base
-    is_local_http = "localhost" in low_base or "127.0.0.1" in low_base
-
-    if is_local_ollama:
-        probe_url = ollama_agent.tags_endpoint(base_url) or "http://127.0.0.1:11434/api/tags"
-        alive = _probe_http_alive(probe_url, timeout=1.5)
-        res = {
-            "ok": True,
-            "connected": alive,
-            "mode": "ai" if alive else "template",
-            "provider": "ollama",
-            "model": model,
-            "label": f"ИИ подключён ({model})" if alive else "ИИ не подключён (режим шаблонов)",
-            "reason": "" if alive else "Локальная Ollama не отвечает",
-        }
-    elif is_local_http:
-        probe_url = base_url.rstrip("/") + "/models"
-        alive = _probe_http_alive(probe_url, timeout=1.5)
-        res = {
-            "ok": True,
-            "connected": alive,
-            "mode": "ai" if alive else "template",
-            "provider": "openai_compat",
-            "model": model,
-            "label": f"ИИ подключён ({model})" if alive else "ИИ не подключён (режим шаблонов)",
-            "reason": "" if alive else "Локальный LLM-сервер не отвечает",
-        }
-    else:
-        res = {
-            "ok": True,
-            "connected": False,
-            "mode": "template",
-            "provider": "none",
-            "model": model,
-            "label": "ИИ не подключён (режим шаблонов)",
-            "reason": "Поддерживается только локальная Ollama (http://127.0.0.1:11434)",
-        }
+    probe_url = ollama_agent.tags_endpoint(base_url)
+    reason = (
+        _ollama_status_reason(probe_url, model)
+        if probe_url
+        else "В LLM_BASE_URL нужен локальный адрес Ollama"
+    )
+    connected = not reason
+    res = {
+        "ok": True,
+        "connected": connected,
+        "mode": "ai" if connected else "template",
+        "provider": "ollama" if probe_url else "none",
+        "model": model if base_url else "",
+        "label": f"ИИ подключён ({model})" if connected else "ИИ не подключён (режим шаблонов)",
+        "reason": reason,
+    }
 
     _AI_STATUS_CACHE[cache_key] = (now, res)
     return dict(res)
@@ -1322,83 +1269,38 @@ def _call_llm_raw(
     temperature: float = 0.1,
     timeout: int = 30,
     response_format: Any = "json",
-) -> Optional[str]:
-    base_url = cfg.get("LLM_BASE_URL", "").strip()
-    if not ("localhost" in base_url.lower() or "127.0.0.1" in base_url.lower()):
-        return None
-    model = ollama_agent.normalize_model(cfg.get("LLM_MODEL"))
-    api_key = cfg.get("LLM_API_KEY", "").strip() or "ollama"
+) -> str:
+    url = ollama_agent.endpoint(cfg.get("LLM_BASE_URL"))
+    if not url:
+        raise ollama_agent.AgentError("Для конструктора нужен локальный адрес Ollama.")
 
-    ollama_url = ollama_agent.endpoint(base_url)
-    if ollama_url and ("localhost:11434" in ollama_url or "127.0.0.1:11434" in ollama_url):
-        payload = {
-            "model": model,
-            "stream": False,
-            "think": False,
-            "format": response_format,
-            "options": {"temperature": temperature, "num_predict": num_predict},
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        }
-        req = urllib.request.Request(
-            ollama_url,
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = json.loads(resp.read().decode("utf-8"))
-        return str((raw.get("message") or {}).get("content") or "")
-
-    parts = urllib.parse.urlsplit(base_url)
-    if parts.scheme.lower() == "http" and parts.hostname in {"127.0.0.1", "localhost"}:
-        netloc = f"{parts.hostname}:{parts.port}" if parts.port is not None else parts.hostname
-        endpoint = urllib.parse.urlunsplit(("http", netloc, "/v1/chat/completions", "", ""))
-    else:
-        return None
     payload = {
-        "model": model,
-        "temperature": temperature,
-        "max_tokens": num_predict,
-        "response_format": ({"type": "json_object"} if response_format == "json" else {"type": "json_schema", "json_schema": {"name": "constructor_chat", "schema": response_format}}),
+        "model": ollama_agent.normalize_model(cfg.get("LLM_MODEL")),
+        "stream": False,
+        "think": False,
+        "format": response_format,
+        "options": {"temperature": temperature, "num_predict": num_predict},
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
     }
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {api_key}",
-    }
-    req = urllib.request.Request(
-        endpoint,
+    request = urllib.request.Request(
+        url,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers=headers,
+        headers={"Content-Type": "application/json"},
         method="POST",
     )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        if e.code in (400, 422):
-            payload.pop("response_format", None)
-            req2 = urllib.request.Request(
-                endpoint,
-                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                headers=headers,
-                method="POST",
-            )
-            with urllib.request.urlopen(req2, timeout=timeout) as resp:
-                raw = json.loads(resp.read().decode("utf-8"))
-        else:
-            raise
-    choices = raw.get("choices") or []
-    if not choices:
-        return ""
-    msg = choices[0].get("message") or {}
-    return str(msg.get("content") or "")
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), ollama_agent.LocalOnlyRedirect()
+    )
+    with opener.open(request, timeout=timeout) as response:
+        payload = json.load(response)
+    message = payload.get("message") if isinstance(payload, dict) else None
+    if not isinstance(message, dict):
+        raise ValueError("Ollama вернула ответ без сообщения")
+    return str(message.get("content") or "")
+
 
 
 def _try_llm_json_with_repair(

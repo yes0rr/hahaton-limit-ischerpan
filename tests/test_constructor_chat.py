@@ -15,16 +15,17 @@ import backend.server as srv_mod
 import backend.constructor_ai as cai_mod
 
 
-class _MockOpenAIHandler(BaseHTTPRequestHandler):
+class _MockOllamaHandler(BaseHTTPRequestHandler):
     responses = []
     calls = 0
+    available_models = ["qwen3:4b"]
 
     def log_message(self, format, *args):
         pass
 
     def do_GET(self):
-        if self.path.endswith("/models"):
-            body = json.dumps({"data": [{"id": "qwen3:4b"}]}).encode("utf-8")
+        if self.path == "/api/tags":
+            body = json.dumps({"models": [{"name": model} for model in self.available_models]}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -35,17 +36,19 @@ class _MockOpenAIHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
+        if self.path != "/api/chat":
+            self.send_error(404)
+            return
         length = int(self.headers.get("Content-Length", "0") or "0")
         _ = self.rfile.read(length)
-        idx = _MockOpenAIHandler.calls
-        _MockOpenAIHandler.calls += 1
-        if idx < len(_MockOpenAIHandler.responses):
-            content = _MockOpenAIHandler.responses[idx]
+        idx = _MockOllamaHandler.calls
+        _MockOllamaHandler.calls += 1
+        if idx < len(_MockOllamaHandler.responses):
+            content = _MockOllamaHandler.responses[idx]
         else:
             content = '{"intent":"question","reply":"ok"}'
         body = json.dumps({
-            "id": "chatcmpl-test",
-            "choices": [{"message": {"role": "assistant", "content": content}}],
+            "message": {"role": "assistant", "content": content},
         }, ensure_ascii=False).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -218,15 +221,15 @@ class ConstructorChatAndStopTest(unittest.TestCase):
         self.assertEqual(valid, [])
         self.assertEqual(rejected, len(bad_ops))
 
-    def test_05_mock_openai_server_edit_repair_and_security(self):
-        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockOpenAIHandler)
+    def test_05_ollama_on_custom_port_and_chat_repair(self):
+        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockOllamaHandler)
         mport = mock_srv.server_address[1]
         mt = threading.Thread(target=mock_srv.serve_forever, daemon=True)
         mt.start()
         try:
             cfg = {
                 "LLM_BASE_URL": f"http://127.0.0.1:{mport}/v1",
-                "LLM_API_KEY": "test-key",
+                "LLM_API_KEY": "",
                 "LLM_MODEL": "qwen3:4b",
             }
             cai_mod._AI_STATUS_CACHE.clear()
@@ -236,10 +239,18 @@ class ConstructorChatAndStopTest(unittest.TestCase):
                 self.assertEqual(st, 200)
                 self.assertTrue(sdata["connected"])
                 self.assertEqual(sdata["model"], "qwen3:4b")
+                self.assertEqual(sdata["provider"], "ollama")
+
+                with mock.patch.object(_MockOllamaHandler, "available_models", ["qwen3:8b"]):
+                    st, sdata = self._req("GET", "/api/constructor/status?fresh=1")
+                    self.assertEqual(st, 200)
+                    self.assertFalse(sdata["connected"])
+                    self.assertIn("qwen3:4b", sdata["reason"])
+                cai_mod._AI_STATUS_CACHE.clear()
 
                 # Битый JSON на первой попытке -> успешный ремонт на второй
-                _MockOpenAIHandler.calls = 0
-                _MockOpenAIHandler.responses = [
+                _MockOllamaHandler.calls = 0
+                _MockOllamaHandler.responses = [
                     "not valid json at all {{{",
                     json.dumps({
                         "intent": "edit",
@@ -262,11 +273,11 @@ class ConstructorChatAndStopTest(unittest.TestCase):
                 self.assertFalse(r1["used_fallback"])
                 self.assertEqual(r1["intent"], "edit")
                 self.assertEqual(len(r1["operations"]), 1)
-                self.assertEqual(_MockOpenAIHandler.calls, 2)
+                self.assertEqual(_MockOllamaHandler.calls, 2)
 
                 # Опасная операция от модели отклоняется (400)
-                _MockOpenAIHandler.calls = 0
-                _MockOpenAIHandler.responses = [
+                _MockOllamaHandler.calls = 0
+                _MockOllamaHandler.responses = [
                     json.dumps({
                         "intent": "edit",
                         "reply": "Готово",
@@ -283,8 +294,8 @@ class ConstructorChatAndStopTest(unittest.TestCase):
                 self.assertGreater(r2["rejected_ops"], 0)
 
                 # Если модель вернула intent=generate, сервер вежливо отказывает
-                _MockOpenAIHandler.calls = 0
-                _MockOpenAIHandler.responses = [
+                _MockOllamaHandler.calls = 0
+                _MockOllamaHandler.responses = [
                     json.dumps({"intent": "generate", "reply": "Новый сайт", "blocks": []}, ensure_ascii=False),
                 ]
                 st, r3 = self._req("POST", "/api/constructor/chat", {
