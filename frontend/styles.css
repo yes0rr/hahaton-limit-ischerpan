@@ -5188,8 +5188,8 @@ summary,
 
 /* ===== GB27: кнопки «Статистика» / «Отчёт» внизу колонки задач, плюс в кнопке «Подключить сайт», сортировка журнала ===== */
 .footer-btns { gap: 6px; }
-.footer-btns .btn { padding: 0 4px; gap: 4px; font-size: 11.5px; }
-.footer-btns .btn svg { width: 13px; height: 13px; flex-shrink: 0; }
+.footer-btns .btn { padding: 0 2px; gap: 3px; font-size: 11px; letter-spacing: -0.1px; }
+.footer-btns .btn svg { width: 12px; height: 12px; flex-shrink: 0; }
 .rail-add,
 .site-rail .rail-add {
   display: inline-flex;
