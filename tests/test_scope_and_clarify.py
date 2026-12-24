@@ -151,5 +151,29 @@ class NewPageTest(unittest.TestCase):
         self.assertIn("oboltus.html", result["files"])
 
 
+
+class ReportRegressionTest(unittest.TestCase):
+    def test_css_structure_rejects_early_closing_brace(self):
+        from backend.checks import css_structure_is_valid
+
+        self.assertTrue(css_structure_is_valid('a::before { content: "}"; }'))
+        self.assertFalse(css_structure_is_valid(".card { border: 2px solid green; } color: red;"))
+        self.assertFalse(css_structure_is_valid(".card { border: 2px solid green; }}"))
+
+    def test_new_page_plan_includes_each_navigation_file(self):
+        from backend.ollama_agent import plan
+
+        request = "Создай страницу акции.html с заголовком «Скидки» и ссылкой на неё в меню"
+        files = {"index.html": "<nav></nav>", "signup.html": "<nav></nav>"}
+        result = plan({}, {"source_message": request}, files)
+        self.assertEqual(result["files"], ["акции.html", "index.html", "signup.html"])
+
+    def test_rejects_a_negative_price_before_model_call(self):
+        from backend.ollama_agent import plan
+
+        result = plan({}, {"source_message": "Поменяй цену Эспрессо на -500 ₽"}, {"index.html": ""})
+        self.assertEqual(result["files"], [])
+        self.assertTrue(result["unresolved_critical_questions"])
+
 if __name__ == "__main__":
     unittest.main()

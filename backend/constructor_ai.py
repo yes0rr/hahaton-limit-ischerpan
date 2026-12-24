@@ -2149,6 +2149,10 @@ def handle_constructor_chat(
     if intent == "edit":
         raw_ops = llm_res.get("operations")
         ops, rejected = validate_operations(raw_ops, blocks_summary=blocks_summary, has_selected=has_sel)
+        if not ops and rejected and re.match(r"^(?:поменяй|измени|замени)\s+заголовок\s+на\s", message, re.I):
+            fallback = _fallback_chat(message, selected=selected, blocks_summary=blocks_summary, ai_status=ai_status)
+            if fallback.get("operations"):
+                return fallback
         if not ops and rejected > 0:
             return {
                 "ok": False,

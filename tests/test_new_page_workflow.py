@@ -30,7 +30,7 @@ class NewPageWorkflowTest(unittest.TestCase):
             homepage = '<html><body><a class="button" href="#menu"><span>Посмотреть меню</span> ↗</a></body></html>'
             (workspace / "index.html").write_text(homepage, encoding="utf-8")
             git_ops.ensure_workspace_initialized()
-            db.init_db()
+            db.seed_preset_messages()
             httpd = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), server.AppHandler))
             thread = threading.Thread(target=httpd.serve_forever, daemon=True)
             thread.start()

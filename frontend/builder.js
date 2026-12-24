@@ -36,6 +36,7 @@
   // Внутреннее состояние конструктора
   const bState = {
     active: false,
+    iframeReady: false,
     tab: "block", // block | chat
     siteId: 1,
     pageFile: "index.html",
@@ -1046,6 +1047,12 @@
       "          }",
       "          if (op.attr && typeof op.attr === 'object') {",
       "            if (typeof op.attr.alt === 'string') t.setAttribute('alt', op.attr.alt);",
+      "            if (typeof op.attr.href === 'string') {",
+      "              try {",
+      "                var linkUrl = new URL(op.attr.href, document.baseURI);",
+      "                if (['http:', 'https:', 'mailto:', 'tel:'].indexOf(linkUrl.protocol) >= 0) t.setAttribute('href', op.attr.href);",
+      "              } catch (_) {}",
+      "            }",
       "          }",
       "          lastNode = t;",
       "        } else if (op.op === 'remove' && t && !isUiNode(t)) {",
@@ -1687,13 +1694,18 @@
         const html = buildGeneratedPageHtml(bState.generatedPage.page_title, bState.generatedPage.blocks);
         iframe.removeAttribute("src");
         iframe.setAttribute("data-builder-url", marker);
+        bState.iframeReady = false;
         iframe.srcdoc = buildBuilderInjectedHtml(html, "", TOKEN);
+        renderPanel();
       }
       return;
     }
     if (iframe.getAttribute("data-builder-url") === url && iframe.hasAttribute("srcdoc")) {
       return;
     }
+    bState.iframeReady = false;
+    if (bState.sourceUrl === url && bState.changes.length) bState.replayOnReady = true;
+    renderPanel();
     const baseUrl = new URL(url, window.location.origin).href;
     if (builderHtmlCache.has(url)) {
       const cached = builderHtmlCache.get(url);
@@ -1817,6 +1829,10 @@
       root.innerHTML = "";
       return;
     }
+    if (!bState.iframeReady) {
+      root.innerHTML = '<div class="builder-section"><span class="builder-muted">Загрузка страницы…</span></div>';
+      return;
+    }
     const savedBuilderScroll = captureBuilderScroll(root);
 
     const sel = bState.selected;
@@ -1846,7 +1862,7 @@
       tabBody =
         '<div class="builder-section">' +
         (sel
-          ? '<div class="builder-sel-meta">Выбран блок: <code>' + esc(sel.tag) + '</code> · <span title="' + esc(sel.selector) + '">' + esc(sel.selector.slice(0, 40)) + '</span></div>' +
+          ? '<div class="builder-sel-meta">Выбран блок' + (sel.text ? ': ' + esc(sel.text.slice(0, 60)) : '') + '</div>' +
             '<label class="builder-label" for="bdTextInput">Текст блока</label>' +
             '<textarea id="bdTextInput" class="builder-textarea" rows="3">' + esc(sel.text) + '</textarea>' +
             '<div class="builder-row-actions">' +
@@ -2057,6 +2073,7 @@
     if (btnUndo) btnUndo.onclick = function () {
       if (bState.changes.length) bState.changes.pop();
       postToIframe({ type: "nm-builder:undo" });
+      saveDraftSilent();
     };
 
     const btnReset = root.querySelector("#btnBdReset");
@@ -2320,6 +2337,7 @@
     if (!data || data.token !== TOKEN) return;
 
     if (data.type === "nm-builder:ready") {
+      bState.iframeReady = true;
       bState.blocksSummary = data.blocks || [];
       bState.undoCount = data.undoCount || 0;
       postToIframe({ type: "nm-builder:set-mode", mode: bState.interactionMode });
@@ -2376,6 +2394,7 @@
       const lastSite = bState.siteId;
       const lastPage = bState.pageFile;
       bState.active = !!(opts && opts.active);
+      if (!bState.active) bState.iframeReady = false;
       bState.siteId = (opts && opts.siteId) || 1;
       bState.pageFile = (opts && opts.pageFile) || "index.html";
       if (!bState.active) {
@@ -2395,7 +2414,7 @@
         Object.assign(bState, {
           selected: null, selectedList: [], blocksSummary: [], hints: [], blockHints: [],
           changes: [], undoCount: 0, generatedPage: null, chatMessages: [], replayOnReady: false,
-          sourceUrl: "", originalHtml: "", hintsLoading: false, hintsAiLoading: false,
+          sourceUrl: "", originalHtml: "", hintsLoading: false, hintsAiLoading: false, iframeReady: false,
         });
         bState.dismissedHintIds.clear();
       }

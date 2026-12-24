@@ -2342,7 +2342,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         failed_checks = [
                             item for item in att.get("auto_checks", [])
                             if item.get("status") == "fail"
-                            and item.get("id", "").startswith(("css_structure", "price_integrity:", "preserve_cards:"))
+                            and item.get("id", "").startswith(("css_structure", "price_integrity:", "preserve_cards:", "menu_link:"))
                         ]
                         if failed_checks:
                             return self._send_json({"error": failed_checks[0]["detail"]}, 422)

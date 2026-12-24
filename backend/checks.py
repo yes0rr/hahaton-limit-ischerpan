@@ -1,6 +1,7 @@
 import re
 from typing import Any, Dict, List
 
+from . import page_creation
 from .sandbox import PRIMARY_SITE_SLUG, get_site_allowed_files, is_safe_new_site_file
 from .ollama_agent import _is_dangerous_request, _new_page_has_unsafe_script, requested_price
 
@@ -251,6 +252,27 @@ def run_auto_checks(
             "id": "css_structure", "title": "Структура CSS", "status": "fail" if broken else "pass",
             "detail": f"Незакрытые блоки или свойства вне правил: {', '.join(broken)}." if broken else "Блоки CSS закрыты.",
         })
+
+    source = str(task.get("source_message") or "")
+    if page_creation.menu_link_requested(source):
+        site_after = {**base_files, **proposed_files}
+        for target in changed_files:
+            if target in base_files or not target.lower().endswith((".html", ".htm")):
+                continue
+            missing = page_creation.menu_updates(
+                {name: content for name, content in site_after.items() if name in declared},
+                target, source,
+            )
+            link_exists = any(
+                name != target and name.lower().endswith((".html", ".htm"))
+                and page_creation.links_to(content, name, target)
+                for name, content in site_after.items()
+            )
+            if missing or not link_exists:
+                results.append({
+                    "id": f"menu_link:{target}", "title": "Ссылка на новую страницу",
+                    "status": "fail", "detail": f"Добавьте ссылку на {target} в меню подтверждённых страниц.",
+                })
 
     original_request = str(task.get("source_message") or "")
     confirmed_price = requested_price(str(task.get("change") or ""))
