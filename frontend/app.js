@@ -2263,6 +2263,16 @@
     demo_reset: "Сброс демо-данных",
     site_created: "Подключён новый сайт",
     agent_error: "Ошибка агента",
+    task_deleted: "Задача удалена",
+    agent_failed: "Агент: ошибка выполнения",
+    agent_stopped: "Агент остановлен",
+    agent_interrupted: "Работа агента прервана",
+    constructor_chat_edit: "Конструктор: правка через чат",
+    constructor_chat_question: "Конструктор: вопрос в чате",
+    repository_synced: "Обновлено из Git",
+    repository_published: "Выгружено в Git",
+    site_settings_updated: "Настройки сайта изменены",
+    demo_site_reset: "Сброс демо-сайта",
   };
 
   function auditEventLabel(code) {
