@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import element_edits, ollama_agent, stylesheet_links
+from . import element_edits, ollama_agent, ollama_queue, stylesheet_links
 from .db import DEFAULT_PRESET_MESSAGES
 from .sandbox import ALLOWED_FILES, PRIMARY_SITE_SLUG, ROOT_DIR, get_site_allowed_files, read_workspace_files
 from .uploads import apply_demo_image_insert, image_prompt_note
@@ -196,8 +196,9 @@ def _call_openai_compat(
     )
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(req, timeout=85) as resp:
-            raw = json.loads(resp.read().decode("utf-8"))
+        with ollama_queue.ollama_slot():
+            with opener.open(req, timeout=85) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
     except TimeoutError as e:
         raise ollama_agent.AgentError(
             "Qwen в Ollama не успел ответить за 85 сек. Нажмите «Повторить» или упростите запрос."

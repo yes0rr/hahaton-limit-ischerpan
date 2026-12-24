@@ -124,6 +124,7 @@ from backend.llm_service import (
     run_reviewer_agent,
 )
 from backend.ollama_agent import AgentError, endpoint as ollama_endpoint
+from backend import ollama_queue
 from backend.repository import RepositoryError, install_import, metadata as repository_metadata, prepare_import, publish, remove_import, replace_import, sync
 from backend.site_advice import site_suggestions
 from backend.sandbox import (
@@ -405,16 +406,28 @@ def _execute_agent_job(
             cleanup_staging_attempt(task_id, next_num)
             return get_task_detail(task_id)
         ws_files = read_workspace_files(site_slug=slug)
-        agent_res = run_editor_agent(
-            task=task,
-            workspace_files=ws_files,
-            mode=mode,
-            attempt_number=next_num,
-            rejection_comment=rejection_comment,
-            simulate_error=simulate_error,
-            api_override=body.get("api_config"),
-            background=bool(body.get("async")),
+        ollama_queue.bind_job(
+            cancel_check=lambda: _is_agent_cancelled(task_id, cancel_ev),
+            on_stage=lambda stage: _set_agent_job(task_id, stage=stage),
+            refresh_files=lambda: read_workspace_files(site_slug=slug),
         )
+        try:
+            agent_res = run_editor_agent(
+                task=task,
+                workspace_files=ws_files,
+                mode=mode,
+                attempt_number=next_num,
+                rejection_comment=rejection_comment,
+                simulate_error=simulate_error,
+                api_override=body.get("api_config"),
+                background=bool(body.get("async")),
+            )
+        finally:
+            fresh_after_queue = ollama_queue.refreshed_files()
+            ollama_queue.unbind_job()
+        if isinstance(fresh_after_queue, dict):
+            # Задача ждала в очереди к Ollama: модель работала по файлам, перечитанным после получения слота.
+            ws_files = fresh_after_queue
         if _is_agent_cancelled(task_id, cancel_ev):
             cleanup_staging_attempt(task_id, next_num)
             return get_task_detail(task_id)

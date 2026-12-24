@@ -617,6 +617,34 @@
     }, kind === "error" ? 9000 : 4200);
   }
 
+  // Системные уведомления браузера (работают, когда включены «Напоминания о незавершённых задачах»).
+  function browserNotificationsSupported() {
+    try { return typeof window !== "undefined" && "Notification" in window && typeof window.Notification === "function"; } catch { return false; }
+  }
+
+  function requestBrowserNotifyPermissionIfNeeded() {
+    try {
+      if (!state.settings || !state.settings.notifyPendingTasks) return;
+      if (!browserNotificationsSupported()) return;
+      if (window.Notification.permission !== "default") return;
+      const res = window.Notification.requestPermission();
+      if (res && typeof res.catch === "function") res.catch(() => {});
+    } catch {}
+  }
+
+  function showBrowserNotification(title, body) {
+    try {
+      if (!state.settings || !state.settings.notifyPendingTasks) return;
+      if (!browserNotificationsSupported() || window.Notification.permission !== "granted") return;
+      if (!document.hidden) return;
+      const n = new window.Notification(String(title || "Агент"), { body: String(body || ""), tag: "nm-agent-" + Date.now() });
+      n.onclick = () => {
+        try { window.focus(); } catch {}
+        try { n.close(); } catch {}
+      };
+    } catch {}
+  }
+
   const DEMO_EMAIL = "demo@notamedia.invalid";
   let demoSessionRefreshPromise = null;
 
@@ -3978,6 +4006,8 @@
     state.runningTaskId = task.id;
     agentLiveLocalStart = { taskId: task.id, at: Date.now() };
     agentLiveClock.delete(Number(task.id));
+    agentLiveStageByTask.delete(Number(task.id));
+    requestBrowserNotifyPermissionIfNeeded();
     try {
       await withBusy("Агент готовит правку в песочнице...", async () => {
         if (!task.human_confirmed) {
@@ -4032,6 +4062,7 @@
           const bgName = siteNameById(runSiteId);
           const bgDone = !(latest && (latest.status === "in_progress" || (latest.agent_job && latest.agent_job.status === "running")));
           if (bgDone) toast("Задача на сайте «" + (bgName || "другом") + "» завершила работу агента", "info");
+          if (bgDone) showBrowserNotification("Агент завершил работу", "Задача на сайте «" + (bgName || "другом") + "» завершила работу агента.");
           return;
         }
         await loadServerState(state.activeSiteId, task.id);
@@ -4050,8 +4081,14 @@
           if (state.settings.notifyAgentReady) {
             toast("Агент подготовил предложение, проверьте предпросмотр", "success");
           }
+          showBrowserNotification("Агент подготовил предложение", "Задача «" + (updated.title || updated.source_message || ("#" + updated.id)) + "» ждёт вашей проверки.");
         } else if (updated && updated.agent_job && (updated.agent_job.status === "error" || updated.agent_job.status === "timeout")) {
-          toast(updated.agent_job.error || "Ошибка запуска агента. Нажмите «Повторить».", "error");
+          if (isAgentNoChangeMessage(updated.agent_job.error)) {
+            toast("Изменения не требуются: " + updated.agent_job.error, "info");
+          } else {
+            toast(updated.agent_job.error || "Ошибка запуска агента. Нажмите «Повторить».", "error");
+            showBrowserNotification("Агенту нужно ваше внимание", updated.agent_job.error || "Ошибка запуска агента.");
+          }
         }
       });
     } finally {
@@ -5091,6 +5128,17 @@
           <button type="button" class="btn btn-outline btn-xs" id="btnStopAgent" data-stop-task="${task.id}">Остановить</button>
         </div>
       `;
+    } else if (task && task.agent_job && (task.agent_job.status === "error" || task.agent_job.status === "timeout") && isAgentNoChangeMessage(task.agent_job.error)) {
+      const infoReason = task.agent_job.error || "";
+      const canRetry = task.status === "confirmed" || task.status === "rejected";
+      bodyBlocks += `
+        <div class="alert-box info agent-nochange-banner" id="agentErrorBanner" role="status" style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap">
+          <div>
+            <strong>Изменения не требуются:</strong> ${esc(infoReason)}
+          </div>
+          ${canRetry ? `<button type="button" class="btn btn-outline btn-xs" id="btnRetryAgent" data-retry-task="${task.id}">Уточнить</button>` : ""}
+        </div>
+      `;
     } else if (task && task.agent_job && (task.agent_job.status === "error" || task.agent_job.status === "timeout")) {
       const errReason = task.agent_job.error || "Не удалось завершить запуск агента.";
       const canRetry = task.status === "confirmed" || task.status === "rejected";
@@ -5944,6 +5992,7 @@
       if (Number.isFinite(st) && st > 0) base = Math.max(0, Math.floor(Date.now() / 1000 - st));
     }
     const checking = Boolean(job && /Проверяю/i.test(String(job.stage || "")));
+    if (job && job.stage) agentLiveStageByTask.set(id, String(job.stage));
     let anchorAt = Date.now();
     if (base === null) {
       if (!prev) agentLiveClock.set(id, { base: 0, at: Date.now(), checkingAt: null });
@@ -5985,8 +6034,23 @@
     return (h > 0 ? h + ":" + pad(m) : pad(m)) + ":" + pad(s2);
   }
 
+  // Сообщения «нечего менять»: не ошибка, а спокойное информационное уведомление.
+  function isAgentNoChangeMessage(msg) {
+    const t = String(msg || "");
+    return t.includes("исходный фрагмент уже изменён или отсутствует")
+      || t.includes("Эта правка уже есть на сайте")
+      || t.includes("Агент не внёс изменений в файлы сайта");
+  }
+
+  // Последняя известная стадия фоновой задачи агента (для показа очереди к ИИ).
+  const agentLiveStageByTask = new Map();
+
   function agentLiveStageText(taskId) {
     const id = Number(taskId);
+    const serverStage = agentLiveStageByTask.get(id) || "";
+    if (/^В очереди к ИИ/.test(serverStage)) {
+      return serverStage.replace(/[.…]+$/, "") + "…";
+    }
     const rec = agentLiveClock.get(id);
     if (rec && rec.checkingAt) {
       return Date.now() - rec.checkingAt >= 4000
@@ -6903,6 +6967,7 @@
                 closeModal();
                 toast("Название сайта обновлено", "success");
                 await loadServerState(state.activeSiteId || sid);
+                render();
               } catch (err) {
                 if (errEl) errEl.textContent = err.message || "Не удалось переименовать сайт.";
               }
@@ -7580,7 +7645,18 @@
       const nReady = document.getElementById("setNotifyReady");
       if (nReady) nReady.onchange = (e) => { d.notifyAgentReady = e.target.checked; syncSettingsSaveBar(); };
       const nPend = document.getElementById("setNotifyPending");
-      if (nPend) nPend.onchange = (e) => { d.notifyPendingTasks = e.target.checked; syncSettingsSaveBar(); };
+      if (nPend) nPend.onchange = (e) => {
+        d.notifyPendingTasks = e.target.checked;
+        if (e.target.checked) {
+          try {
+            if (browserNotificationsSupported() && window.Notification.permission === "default") {
+              const res = window.Notification.requestPermission();
+              if (res && typeof res.catch === "function") res.catch(() => {});
+            }
+          } catch {}
+        }
+        syncSettingsSaveBar();
+      };
 
       const btnCancel = document.getElementById("btnCancelSettings");
       if (btnCancel) {

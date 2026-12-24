@@ -10,6 +10,7 @@ import urllib.request
 from .site_reference import reference_excerpt
 from .sandbox import is_safe_new_site_file
 from . import page_creation
+from . import ollama_queue
 
 
 TEXT = {"type": "string"}
@@ -195,8 +196,9 @@ def chat(cfg, schema, system, data, *, predict, context=4096, timeout=165):
     try:
         # The local model endpoint must stay local even when a machine-wide proxy is configured.
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), LocalOnlyRedirect())
-        with opener.open(request, timeout=timeout) as response:
-            result = json.load(response)
+        with ollama_queue.ollama_slot():
+            with opener.open(request, timeout=timeout) as response:
+                result = json.load(response)
         parsed = json.loads(result["message"]["content"])
         if not isinstance(parsed, dict):
             raise ValueError("JSON root must be an object")
@@ -212,6 +214,8 @@ def chat(cfg, schema, system, data, *, predict, context=4096, timeout=165):
         ) from error
     except TimeoutError as error:
         raise AgentConnectionError("Ollama не успела завершить запрос к Qwen. Повторите позже или разбейте правку на части.") from error
+    except ollama_queue.QueueCancelled as error:
+        raise AgentError("Запрос к ИИ отменён во время ожидания в очереди.") from error
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise AgentError("Qwen не вернул готовый ответ. Повторите запрос после прогрева модели.") from error
 
@@ -771,6 +775,19 @@ def _edit_budget(prompt, data, compact):
 
 
 def edit_site(cfg, task, workspace_files, rejection_comment="", *, background=False):
+    # Слот Ollama занимаем на всю подготовку правки: если пришлось ждать в очереди,
+    # после получения слота перечитываем файлы сайта, чтобы не работать по устаревшей копии.
+    try:
+        with ollama_queue.ollama_slot():
+            fresh = ollama_queue.refresh_after_wait()
+            if fresh is not None:
+                workspace_files = fresh
+            return _edit_site_impl(cfg, task, workspace_files, rejection_comment, background=background)
+    except ollama_queue.QueueCancelled as error:
+        raise AgentError("Запрос к ИИ отменён во время ожидания в очереди.") from error
+
+
+def _edit_site_impl(cfg, task, workspace_files, rejection_comment="", *, background=False):
     deadline = time.monotonic() + (540 if background else 165)
     targets = strings(task.get("files"), 12)
     if not targets or any(name not in workspace_files and not is_safe_new_site_file(name) for name in targets):

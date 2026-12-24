@@ -5397,3 +5397,17 @@ textarea.q-answer-input {
 .client-report-intro,
 .client-report-toolbar { flex: 0 0 auto; }
 #downloadClientReportPdfBtn { border-color: var(--blue, #2563eb); color: var(--blue-text, var(--blue, #2563eb)); font-weight: 600; }
+
+/* Спокойное уведомление «Изменения не требуются» (вместо красной ошибки агента) */
+.alert-box.agent-nochange-banner {
+  background: #eff6ff;
+  color: #1e40af;
+  border: 1px solid rgba(37, 99, 235, 0.28);
+}
+.alert-box.agent-nochange-banner strong { color: #1d4ed8; }
+[data-theme="dark"] .alert-box.agent-nochange-banner {
+  background: #0f2138;
+  color: #bfdbfe;
+  border: 1px solid rgba(96, 165, 250, 0.35);
+}
+[data-theme="dark"] .alert-box.agent-nochange-banner strong { color: #93c5fd; }

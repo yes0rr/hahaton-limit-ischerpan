@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
-from backend import ollama_agent
+from backend import ollama_agent, ollama_queue
 from backend.llm_service import _extract_json_block, model_config
 
 # Разрешённые типы блоков для генерации и добавления
@@ -1294,8 +1294,9 @@ def _call_llm_raw(
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}), ollama_agent.LocalOnlyRedirect()
     )
-    with opener.open(request, timeout=timeout) as response:
-        payload = json.load(response)
+    with ollama_queue.ollama_slot():
+        with opener.open(request, timeout=timeout) as response:
+            payload = json.load(response)
     message = payload.get("message") if isinstance(payload, dict) else None
     if not isinstance(message, dict):
         raise ValueError("Ollama вернула ответ без сообщения")
