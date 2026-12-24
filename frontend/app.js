@@ -3034,17 +3034,10 @@
     if (!text && !picked && !attachments.length) return;
     if (attachments.length) {
       const attachLines = attachments.map((a) => {
-        if (a.text) return `[Вложение: ${a.name}]
-${a.text}`;
+        if (a.text) return `[Вложение: ${a.name}]\n${a.text}`;
         return `[Вложение: ${a.name} (${Math.max(1, Math.round((a.size || 0) / 1024))} КБ)]`;
       });
-      text = text ? (text + "
-
-" + attachLines.join("
-
-")) : attachLines.join("
-
-");
+      text = text ? (text + "\n\n" + attachLines.join("\n\n")) : attachLines.join("\n\n");
       state.composerAttachments = [];
     }
     if (picked) {
