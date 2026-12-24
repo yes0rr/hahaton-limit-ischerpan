@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import ollama_agent
+from . import ollama_agent, stylesheet_links
 from .sandbox import ALLOWED_FILES, PRIMARY_SITE_SLUG, ROOT_DIR, get_site_allowed_files, read_workspace_files
 from .uploads import apply_demo_image_insert, image_prompt_note
 
@@ -238,6 +238,24 @@ def clarify_task(
     site_slug = task.get("site_slug") or PRIMARY_SITE_SLUG
     is_primary_site = site_slug == PRIMARY_SITE_SLUG
     site_allowed_files = get_site_allowed_files(site_slug)
+
+    link = stylesheet_links.requested_link(task)
+    if link and not ollama_agent.answers(task):
+        stylesheet, page = link
+        files = read_workspace_files(site_slug=site_slug)
+        missing = [name for name in link if name not in files]
+        questions = [f"Не найден файл «{name}». Какой файл сайта нужно использовать?" for name in missing]
+        return {
+            "title": f"Подключение {stylesheet} к {page}",
+            "page": page,
+            "files": [page] if page in files else [],
+            "change": msg,
+            "expected_result": f"Страница {page} загружает стили из {stylesheet}.",
+            "acceptance_checks": [f"В <head> страницы {page} подключён {stylesheet}."],
+            "out_of_scope_warning": "",
+            "questions": questions,
+            "unresolved_critical_questions": questions,
+        }
 
     if mode == "api":
         cfg = model_config(api_override)
@@ -967,6 +985,23 @@ def run_editor_agent(
     api_override: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     if not simulate_error:
+        link = stylesheet_links.requested_link(task) if not rejection_comment else None
+        if link:
+            stylesheet, page = link
+            declared = set(task.get("files") or [])
+            if page in declared and declared <= {stylesheet, page}:
+                missing = [name for name in link if name not in workspace_files]
+                if missing:
+                    raise ollama_agent.AgentError(f"В текущей версии сайта отсутствует файл {', '.join(missing)}.")
+                try:
+                    updated = stylesheet_links.connect_stylesheet(workspace_files[page], page, stylesheet)
+                except ValueError as error:
+                    raise ollama_agent.AgentError(str(error)) from error
+                return {
+                    "model_name": "Правила (подключение CSS)",
+                    "summary": f"Подключил {stylesheet} в <head> страницы {page}.",
+                    "files": {page: updated},
+                }
         # T4: фильтр «Бесплатно» в каталоге — детерминированно (и для api, и для demo)
         free_filter_res = _apply_free_catalog_filter(task, workspace_files)
         if free_filter_res:
