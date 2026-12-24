@@ -106,7 +106,7 @@ class LlmDefaultsAndDemoFlagTest(unittest.TestCase):
         st_t, task, _ = self._req(
             "POST",
             "/api/tasks",
-            {"source_message": "Сделай кнопку зелёной", "site_id": 1},
+            {"source_message": "Добавь в каталог фильтры по цене и типу занятия", "site_id": 1},
             cookie=cookie,
         )
         self.assertEqual(st_t, 201)

@@ -1252,12 +1252,13 @@
     renderPanel();
   }
 
-  async function fetchProactiveHints() {
+  async function fetchProactiveHints(includeAI = false) {
     if (!hostApi || !bState.active) return;
     hintsAbort = abortIf(hintsAbort);
     const seq = ++hintsSeq;
     const basePayload = {
       kind: "page_review",
+      site_id: bState.siteId,
       blocks_summary: bState.blocksSummary,
       page_title: bState.generatedPage ? bState.generatedPage.page_title : bState.pageFile,
       api_config: hostApi.getApiConfig ? hostApi.getApiConfig() : undefined,
@@ -1287,7 +1288,8 @@
       }
     }
 
-    // Этап 2: запрашиваем советы ИИ только если модель реально подключена
+    // Keep the Ollama queue for explicit requests.
+    if (!includeAI || seq !== hintsSeq || !bState.active) return;
     if (!bState.aiStatus.connected) {
       bState.hintsNote = "Подсказки по правилам, ИИ не подключён";
       renderPanel();
@@ -2029,7 +2031,9 @@
             '<div class="builder-hints-title">Что можно улучшить (' + bState.hints.length + ')</div>' +
             '<div class="builder-hints-head-actions">' +
               '<button type="button" class="builder-link-btn" id="btnBdToggleHints">' + (hintsAreCollapsed ? 'Показать' : 'Свернуть') + '</button>' +
-              '<button type="button" class="builder-link-btn" id="btnBdRefreshHints">Обновить</button>' +
+              '<button type="button" class="builder-link-btn" id="btnBdRefreshHints"' +
+                (bState.hintsLoading || bState.hintsAiLoading ? ' disabled' : '') + '>' +
+                (bState.aiStatus.connected ? 'Спросить ИИ' : 'Обновить') + '</button>' +
             '</div>' +
           '</div>' +
           (hintsAreCollapsed
@@ -2112,8 +2116,8 @@
     const btnRefresh = root.querySelector("#btnBdRefreshHints");
     if (btnRefresh) btnRefresh.onclick = function () {
       bState.dismissedHintIds.clear();
-      postToIframe({ type: "nm-builder:get-summary" });
-      scheduleProactiveHints();
+      if (hintTimer) clearTimeout(hintTimer);
+      fetchProactiveHints(true);
     };
 
     root.querySelectorAll("[data-bd-mode]").forEach(function (btn) {

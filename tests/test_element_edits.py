@@ -131,11 +131,60 @@ class ElementEditsTest(unittest.TestCase):
         self.assertIn("<p>2024</p><footer>© 2027</footer>", result["index.html"])
         self.assertIn("<span>2027</span>", result["about.html"])
 
-    def test_small_model_edits_reuse_planning_context(self):
-        self.assertEqual(ollama_agent._edit_budget("editing", {"new_files": [], "files": {"a.html": "short"}}, True),
-                         (3072, 960))
-        large = {"new_files": [], "files": {"a.html": "x" * 9300}}
-        self.assertEqual(ollama_agent._edit_budget("editing", large, True), (4096, 1600))
+    def test_button_color_handles_ordinary_language_and_semantic_buttons(self):
+        self.files["index.html"] = (
+            '<button>Далее</button><a class="button" href="/signup"><span>Записаться</span></a>'
+            '<input type="submit" value="Сохранить"><a href="/about">О нас</a>'
+        )
+        result = self.run_request("поменяй цвета кнопок на синий")["index.html"]
+        self.assertEqual(result.count("background-color: #2563eb;"), 3)
+        self.assertIn('<a href="/about">О нас</a>', result)
+        result = self.run_request("измени цвет текста кнопки «Записаться» на белый")["index.html"]
+        self.assertEqual(result.count('style="color: #ffffff;"'), 1)
+        self.assertIn('href="/signup"><span>Записаться</span>', result)
+        result = self.run_request("поменяй цвет кнопки Записаться на синий")["index.html"]
+        self.assertEqual(result.count("background-color: #2563eb;"), 1)
+        self.assertIn('href="/signup"><span>Записаться</span>', result)
+
+
+    def test_all_pages_styles_script_generated_buttons_without_touching_js(self):
+        self.files["index.html"] = '<html><head></head><body><script src="catalog.js"></script></body></html>'
+        self.files["catalog.js"] = """const card = '<a class="button" href="/signup">Записаться</a>';"""
+        self.files["about.html"] = '<button>Назад</button>'
+        self.files["empty.html"] = '<p>Здесь нет кнопок</p>'
+        result = self.run_request("перекрась все кнопки в красный на всех страницах")
+        self.assertEqual(set(result), {"index.html", "about.html"})
+        self.assertIn("a.button", result["index.html"])
+        self.assertIn("background-color: #dc2626", result["about.html"])
+
+    def test_unqualified_button_color_asks_one_specific_question(self):
+        task = {"source_message": "поменяй цвета кнопок"}
+        card = llm_service.clarify_task(task, mode="api")
+        self.assertEqual(len(card["questions"]), 1)
+        self.assertIn("Какой цвет", card["questions"][0])
+        task = {"source_message": "покрась кнопку «далее» в синий"}
+        card = llm_service.clarify_task(task, mode="api")
+        self.assertIn("несколько", card["questions"][0])
+
+    def test_uses_answer_for_missing_color_without_calling_model(self):
+        task = {
+            "source_message": "поменяй цвет кнопок",
+            "audit_log": [{"event_type": "question_answered", "details": {"answer": "синий"}}],
+        }
+        card = llm_service.clarify_task(task, mode="api")
+        self.assertEqual(card["files"], ["index.html"])
+        proposed = llm_service.run_editor_agent({**task, **card}, self.files, mode="api")
+        self.assertEqual(proposed["files"]["index.html"].count("background-color: #2563eb;"), 6)
+
+    def test_styles_button_by_id_without_changing_a_shared_stylesheet(self):
+        self.files["index.html"] = (
+            '<link rel="stylesheet" href="styles.css"><a id="signup" class="button" href="/signup">Записаться</a>'
+        )
+        self.files["about.html"] = '<link rel="stylesheet" href="styles.css"><button id="signup">Вернуться</button>'
+        result = self.run_request("в index.html перекрась кнопку с id signup в тёмно зелёный")
+        self.assertEqual(set(result), {"index.html"})
+        self.assertIn('style="background-color: #166534;"', result["index.html"])
+        self.assertIn('href="/signup"', result["index.html"])
 
     def test_eight_presets_have_deterministic_first_response(self):
         root = Path(__file__).resolve().parents[1] / "site_original"

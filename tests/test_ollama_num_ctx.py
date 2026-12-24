@@ -92,20 +92,47 @@ class RequestsUseUnifiedNumCtxTest(unittest.TestCase):
         self.assertEqual(options[0]["num_ctx"], 3072)
 
 
-class EditBudgetUnchangedTest(unittest.TestCase):
-    def test_small_compact_edit_uses_3072(self):
-        self.assertEqual(
-            ollama_agent._edit_budget("editing", {"new_files": [], "files": {"a.html": "short"}}, True), (3072, 960))
+class EditorContextTest(unittest.TestCase):
+    def test_retry_and_new_page_keep_configured_context(self):
+        with mock.patch.dict(os.environ, {"OLLAMA_NUM_CTX": "3584"}):
+            task = {"new_files": [], "files": {"a.html": "short"}}
+            self.assertEqual(ollama_agent._edit_budget(task), (3584, 960))
+            self.assertEqual(ollama_agent._edit_budget(task, retry=True), (3584, 1200))
+            task["new_files"] = ["b.html"]
+            self.assertEqual(ollama_agent._edit_budget(task), (3584, 1600))
 
-    def test_large_compact_edit_still_gets_4096(self):
-        large = {"new_files": [], "files": {"a.html": "x" * 9300}}
-        self.assertEqual(ollama_agent._edit_budget("editing", large, True), (4096, 1600))
+    def test_long_file_excerpts_keep_target_in_middle(self):
+        target = '<article id="hours">Время работы</article>'
+        source = "<head></head>" + "x" * 8000 + target + "y" * 12000 + "</body>"
+        excerpts = ollama_agent._file_excerpt(source, 'Добавь атрибут к #hours', 1600)
+        self.assertTrue(any(target in excerpt for excerpt in excerpts))
+        self.assertLessEqual(sum(map(len, excerpts)), 1600)
+        self.assertTrue(all(excerpt in source for excerpt in excerpts))
 
-    def test_second_attempt_or_new_files_keep_larger_budget(self):
-        self.assertEqual(
-            ollama_agent._edit_budget("editing", {"new_files": [], "files": {"a.html": "short"}}, False), (4096, 1600))
-        self.assertEqual(
-            ollama_agent._edit_budget("editing", {"new_files": ["new.html"], "files": {}}, False), (4096, 2000))
+    def test_invalid_css_is_retried_with_a_specific_error(self):
+        task = {
+            "files": ["styles.css"], "source_message": "Добавь рамку карточке",
+            "attempts": [{"diff": "- color: red;\\n+ color: blue;"}],
+        }
+        original = ".card { color: red; }"
+        edits = [
+            {"edits": [{"file": "styles.css", "old": original, "new": ".card {} color: red;", "count": 1}]},
+            {"edits": [{"file": "styles.css", "old": original, "new": ".card { color: red; border: 1px solid; }", "count": 1}]},
+        ]
+        calls = []
+
+        def fake_chat(cfg, schema, prompt, data, **options):
+            calls.append((dict(data), options))
+            return edits[len(calls) - 1]
+
+        with mock.patch.dict(os.environ, {"OLLAMA_NUM_CTX": "3072"}), mock.patch.object(ollama_agent, "chat", side_effect=fake_chat):
+            result = ollama_agent.edit_site(
+                CFG, task, {"styles.css": original}, rejection_comment="Сохрани цвет"
+            )
+        self.assertIn("border:", result["files"]["styles.css"])
+        self.assertIn("структура CSS", calls[1][0]["previous_error"])
+        self.assertIn("+ color: blue", calls[0][0]["previous_diff"])
+        self.assertEqual([options["context"] for _, options in calls], [3072, 3072])
 
 
 if __name__ == "__main__":

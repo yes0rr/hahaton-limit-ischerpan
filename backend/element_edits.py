@@ -6,16 +6,17 @@ import re
 from dataclasses import dataclass
 from urllib.parse import quote
 
-from .stylesheet_links import _Markup, connect_stylesheet, local_stylesheets, requested_link
+from .stylesheet_links import _Markup, connect_stylesheet, requested_link
 
 
 _NAME = r"[A-Za-z_][A-Za-z0-9_-]*"
 _SELECTOR = re.compile(r"(?:(?P<tag>[a-zA-Z][\w-]*))?(?P<sigil>[#.])(?P<name>" + _NAME + r")")
 _COLOR = re.compile(
-    r"(?:(?:измен\w*|поменяй(?:те)?)\s+цвет(?:а)?|покрась(?:те)?)\s+"
-    r"(?P<tag>кноп\w+|элемент\w+)\s+(?:с\s+)?(?P<attribute>id|class)\s*[=:]?\s*"
+    r"(?:(?:измен\w*|поменяй(?:те)?|замени(?:те)?)\s+(?P<property>цвет(?:а)?(?:\s+(?:текста|фона))?|фон)"
+    r"|покрась(?:те)?|перекрась(?:те)?)\s+"
+    r"(?P<tag>кноп\w+|элемент\w+)\s+(?:с\s+)?(?P<attribute>id|class|классом|идентификатором)\s*[=:]?\s*"
     r"(?P<names>[#.]?" + _NAME + r"(?:\s*(?:,|\bи\b)\s*[#.]?" + _NAME + r")*)"
-    r"\s+(?:на|в)\s+(?P<color>#[0-9a-f]{3}(?:[0-9a-f]{3})?|[а-яё]+|blue|red|green|black|white)",
+    r"\s+(?:на|в)\s+(?P<color>#[0-9a-f]{6}|#[0-9a-f]{3}|(?:(?:т[её]мно|светло)[ -])?[a-zа-яё]+)",
     re.I,
 )
 _ATTR = re.compile(
@@ -24,7 +25,9 @@ _ATTR = re.compile(
     r"(?:\s+(?:элементу\s+)?([#.]" + _NAME + r")|\s+кнопке\s*№?\s*(\d{1,3}))?",
     re.I,
 )
-_PAGE_SUFFIX = re.compile(r"\s+(?:на странице|в)\s+([\w./-]+\.html?)$", re.I)
+_PAGE_TOKEN = r'[«"\x60]?([\w./-]+\.html?)[»"\x60]?'
+_PAGE_SUFFIX = re.compile(r"\s+(?:на странице|в)\s+" + _PAGE_TOKEN + "$", re.I)
+_PAGE_PREFIX = re.compile(r"^(?:на странице|в)\s+" + _PAGE_TOKEN + r"\s*,?\s+", re.I)
 _ATTRIBUTE = re.compile(r'''(?P<name>[^\s=/<>]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?''')
 _ADD_BUTTONS = re.compile(
     r"добавь(?:те)?\s+(?:(?:ещ[её])\s+)?(\d{1,3})\s+кноп(?:ку|ки|ок)"
@@ -34,12 +37,46 @@ _ADD_BUTTONS = re.compile(
     r"(?:\s+с\s+(?:текстом|надписью)\s+[«\"]([^»\"\n]{1,120})[»\"])?",
     re.I,
 )
-_ALL_BUTTONS_COLOR = re.compile(
-    r"(?:измен\w*\s+цвет(?:а)?|поменяй(?:те)?\s+цвет|покрась(?:те)?)\s+"
-    r"(?:всех\s+кнопок|все\s+кнопки)\s+(?:на|в)\s+"
-    r"(#[0-9a-f]{3}(?:[0-9a-f]{3})?|[а-яё]+|blue|red|green|black|white)",
+_BUTTON_COLOR = re.compile(
+    r'(?:пожалуйста,\s*)?(?:'
+    r'(?:измени(?:те)?|поменяй(?:те)?|замени(?:те)?)\s+(?P<property>цвет(?:а)?(?:\s+(?:текста|фона))?|фон)'
+    r'|покрась(?:те)?|перекрась(?:те)?|сделай(?:те)?)\s+'
+    r'(?P<target>(?:(?:всех|все|эту|этой)\s+)?(?:кнопки|кнопку|кнопок))'
+    r'(?:\s+(?:с\s+текстом\s+)?[«"](?P<label>[^»"\n]{1,120})[»"]'
+    r'|\s+(?P<plain_label>[^.!?,«»"\n]{1,90}?)(?=\s+(?:на|в)\s+))?,?\s*'
+    r'(?:(?:(?:на|в)\s+)?(?P<color>#[0-9a-f]{6}|#[0-9a-f]{3}|(?:(?:т[её]мно|светло)[ -])?[a-zа-яё]+))?',
     re.I,
 )
+_DIRECT_COLOR = re.compile(
+    r'(?:покрась(?:те)?|перекрась(?:те)?|(?:поменяй|измени)\s+(?:цвет|фон))\s+'
+    r'(?P<selector>(?:[a-zA-Z][\w-]*)?[.#]' + _NAME + r')'
+    r'\s+(?:на|в)\s+(?P<color>#[0-9a-f]{6}|#[0-9a-f]{3}|(?:(?:т[её]мно|светло)[ -])?[a-zа-яё]+)',
+    re.I,
+)
+_EVERY_PAGE = re.compile(r"\s+на\s+всех\s+страницах(?:\s+сайта)?$", re.I)
+_COLOR_ALIASES = {
+    # Preserve the palette used by existing Russian commands.
+    "красн": "#dc2626", "син": "#2563eb", "зелён": "#16a34a", "зелен": "#16a34a",
+    "бел": "#ffffff", "чёрн": "#111827", "черн": "#111827",
+    "жёлт": "#eab308", "желт": "#eab308", "фиолетов": "#7c3aed",
+    "оранжев": "#ea580c", "сер": "#64748b", "розов": "#db2777",
+    "голуб": "#0284c7", "бирюзов": "#0d9488", "бордов": "#991b1b", "ал": "#dc2626",
+    "тёмно-син": "#1e3a8a", "темно-син": "#1e3a8a",
+    "светло-син": "#93c5fd", "тёмно-зелён": "#166534", "темно-зелен": "#166534",
+    "тёмно-зелен": "#166534", "темно-зелён": "#166534",
+    "светло-зелен": "#86efac", "светло-зелён": "#86efac",
+}
+_NAMED_COLORS = frozenset("blue red green white black yellow orange purple gray grey pink cyan navy teal brown lime gold violet".split())
+
+
+def normalize_color(value):
+    value = value.strip().casefold().replace(" ", "-")
+    if value in _NAMED_COLORS or re.fullmatch(r"#[a-f0-9]{3}(?:[a-f0-9]{3})?", value):
+        return value
+    stem = re.sub(r"(?:ыми|ими|ого|ему|ому|ую|юю|ый|ий|ая|яя|ое|ее|ые|ие|ым|им|ой|ей)$", "", value)
+    return _COLOR_ALIASES.get(stem, "")
+
+
 _ADD_TEXT_ELEMENT = re.compile(
     r"добавь(?:те)?\s+(?:нов(?:ый|ую)\s+)?(абзац|заголовок(?:\s+h[1-6])?|ссылку|кнопку)\s+"
     r"(?:с\s+текстом\s+)?[«\"]([^»\"\n]{1,600})[»\"]"
@@ -76,12 +113,14 @@ class Edit:
     button_count: int | None = None
     id_range: tuple = ()
     label: str = ""
-    all_buttons: bool = False
     tag: str = ""
     destination: str = ""
     text_match: str | None = None
     footer_year: tuple = ()
     all_pages: bool = False
+    button_color: bool = False
+    color_property: str = "background-color"
+    single_button: bool = False
 
     @property
     def title(self):
@@ -93,8 +132,10 @@ class Edit:
             return f"Замена текста на {self.page}"
         if self.tag:
             return f"Добавление элемента в {self.page}"
-        if self.all_buttons:
-            return f"Цвет всех кнопок в {self.page}"
+        if self.button_color:
+            if self.all_pages:
+                return "Цвет кнопок на всех страницах"
+            return f"Цвет кнопок на {self.page}"
         if self.selectors:
             return f"Стили для {', '.join(self.selectors)}"
         return f"Назначение {self.attribute}={self.value}"
@@ -119,6 +160,9 @@ def parse(request, picked_selector="", picked_page=""):
     page = page_suffix[1] if page_suffix else picked_page or "index.html"
     if page_suffix:
         request = request[:page_suffix.start()]
+    elif page_prefix := _PAGE_PREFIX.search(request):
+        page = page_prefix[1]
+        request = request[page_prefix.end():]
     if not link and (year := _FOOTER_YEAR.fullmatch(request)):
         return Edit(page, footer_year=(year[1], year[2]), all_pages=bool(year[3]))
     if not link and (replacement := _REPLACE_TEXT.fullmatch(request)):
@@ -128,17 +172,35 @@ def parse(request, picked_selector="", picked_page=""):
     if not link and (element := _ADD_TEXT_ELEMENT.fullmatch(request)):
         kind = element[1].lower()
         return Edit(page, tag=_TAGS.get(kind, kind.split()[-1]), label=element[2], destination=element[3] or "")
-    if not link and (color := _ALL_BUTTONS_COLOR.fullmatch(request)):
-        return Edit(page, color=color[1], all_buttons=True)
     if color := _COLOR.fullmatch(request):
         chosen = re.split(r"\s*(?:,|\bи\b)\s*", color["names"])
-        prefix = "#" if color["attribute"].lower() == "id" else "."
+        prefix = "#" if color["attribute"].lower() in {"id", "идентификатором"} else "."
         if any(name.startswith(("#", ".")) and not name.startswith(prefix) for name in chosen):
             return None
         tag = "button" if color["tag"].lower().startswith("кноп") else ""
         selectors = tuple(dict.fromkeys(tag + prefix + name.lstrip("#.") for name in chosen))
         stylesheet, page = link or ("", page)
-        return Edit(page, stylesheet, selectors, color["color"])
+        property_name = "color" if "текста" in (color["property"] or "").casefold() else "background-color"
+        return Edit(page, stylesheet, selectors, color["color"], color_property=property_name)
+    every_page = _EVERY_PAGE.search(request)
+    color_request = request[:every_page.start()] if every_page else request
+    if not link and (color := _BUTTON_COLOR.fullmatch(color_request)):
+        target = color["target"].casefold()
+        singular = target.split()[-1] == "кнопку" or target.startswith("эт")
+        singular = singular or (target == "кнопки" and color["property"] is not None)
+        label = (color["label"] or color["plain_label"] or "").strip()
+        selection = picked_selector if not every_page and not label and not target.startswith(("все ", "всех ")) else ""
+        if selection and not _SELECTOR.fullmatch(selection):
+            return None
+        return Edit(
+            page, color=color["color"] or "", button_color=True,
+            selector=selection, label=label, single_button=singular or bool(label or selection),
+            color_property="color" if "текста" in (color["property"] or "").casefold() else "background-color",
+            all_pages=bool(every_page),
+        )
+    if direct := _DIRECT_COLOR.fullmatch(request):
+        stylesheet, page = link or ("", page)
+        return Edit(page, stylesheet, (direct["selector"],), direct["color"])
     if not link and (attr := _ATTR.fullmatch(request)):
         selector = attr[3] or picked_selector
         return Edit(page, attribute=attr[1].lower(), value=attr[2], selector=selector, ordinal=int(attr[4] or 0))
@@ -152,17 +214,27 @@ class _Elements(_Markup):
         self.text_nodes = []
         self.text_scope = []
         self.button_ends = []
+        self.button_labels = {}
+        self.button_label_stack = []
         self.body_end = None
         self.html_end = None
         super().__init__(source)
 
     def handle_starttag(self, tag, attrs):
-        self.tags.append((tag, dict(attrs), self.position(), self.get_starttag_text()))
+        item = (tag, dict(attrs), self.position(), self.get_starttag_text())
+        self.tags.append(item)
+        if _is_button(item):
+            self.button_labels[item[2]] = item[1].get("value") or item[1].get("aria-label") or ""
+            if tag != "input":
+                self.button_label_stack.append((tag, item[2], []))
         if tag in _TEXT_SCOPE:
             self.text_scope.append(tag)
         super().handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag):
+        if self.button_label_stack and self.button_label_stack[-1][0] == tag:
+            _, position, fragments = self.button_label_stack.pop()
+            self.button_labels[position] = "".join(fragments).strip() or self.button_labels[position]
         if tag == "button":
             self.button_ends.append(self.position())
         elif tag == "body":
@@ -174,6 +246,8 @@ class _Elements(_Markup):
         super().handle_endtag(tag)
 
     def handle_data(self, data):
+        if self.button_label_stack and not any(tag in {"script", "style", "template"} for tag in self.text_scope):
+            self.button_label_stack[-1][2].append(data)
         if not data.strip() or any(tag in {"script", "style", "textarea", "template"} for tag in self.text_scope):
             return
         start = self.position()
@@ -205,6 +279,20 @@ def apply(edit, files, color=""):
     if edit.footer_year:
         pages = [name for name in files if name.lower().endswith((".html", ".htm"))] if edit.all_pages else [page]
         return replace_footer_year(files, *edit.footer_year, pages=pages)
+    if edit.button_color and edit.all_pages:
+        pages = [name for name in files if name.lower().endswith((".html", ".htm"))]
+        if edit.single_button:
+            raise ValueError("Укажите одну страницу или попросите изменить все кнопки на всех страницах.")
+        changes = {}
+        matched = False
+        for name in pages:
+            doc = _Elements(files[name])
+            if doc.button_labels or _script_button_template(doc, name, files):
+                matched = True
+                changes.update(_style_buttons(edit, name, doc, files[name], color, files))
+        if not matched:
+            raise ValueError("В HTML сайта не найдены кнопки. Укажите, где они формируются.")
+        return changes
     if page not in files:
         raise ValueError(f"Страница {page} не найдена. Укажите файл страницы.")
     source = files[page]
@@ -215,8 +303,8 @@ def apply(edit, files, color=""):
         return _replace_text(edit, doc, source)
     if edit.tag:
         return {page: _insert_text_element(edit, doc, files)}
-    if edit.all_buttons:
-        return _color_all_buttons(page, doc, source, color)
+    if edit.button_color:
+        return _style_buttons(edit, page, doc, source, color, files)
     if edit.selectors:
         return _apply_color(edit, doc, files, color)
     if edit.ordinal:
@@ -287,25 +375,81 @@ def _add_buttons(edit, doc, source):
     return source[:position] + "\n" + buttons + "\n" + source[position:]
 
 
-def _color_all_buttons(page, doc, source, color):
+def _is_button(item):
+    tag, attrs, _, _ = item
+    classes = (attrs.get("class") or "").split()
+    return (
+        tag == "button"
+        or tag == "input" and (attrs.get("type") or "").lower() in {"button", "submit", "reset"}
+        or tag == "a" and (any(re.fullmatch(r"(?:btn|button)(?:[-_][\w-]+)?", name, re.I) for name in classes))
+        or (attrs.get("role") or "").lower() == "button"
+    )
+
+
+def _button_label(text):
+    return " ".join(text.casefold().split())
+
+
+def _script_button_template(doc, page, files):
+    scripts = re.findall(r"<script\b[^>]*>([\s\S]*?)</script\s*>", doc.source, re.I)
+    for tag, attrs, _, _ in doc.tags:
+        src = attrs.get("src") if tag == "script" else None
+        if src and not src.startswith("/") and ":" not in src:
+            path = posixpath.normpath(posixpath.join(posixpath.dirname(page), src.split("?")[0]))
+            scripts.append(files.get(path, ""))
+    return any(re.search(
+        r"<button\b|<a\b[^>\n]{0,160}\bclass\s*=\s*['\"](?:button|btn)\b", script, re.I
+    ) for script in scripts)
+
+
+def _style_buttons(edit, page, doc, source, color, files):
     if not color:
-        raise ValueError("Укажите стандартный цвет или его HEX-код.")
-    buttons = [
-        item for item in doc.tags
-        if item[0] == "button" or (item[0] == "input" and (item[1].get("type") or "").lower() in {"button", "submit", "reset"})
-    ]
-    if not buttons:
-        raise ValueError(f"В HTML страницы {page} нет кнопок. Укажите, где формируются кнопки, которые нужно перекрасить.")
-    declaration = f"background-color: {color};"
+        raise ValueError("Какой цвет нужен? Напишите его название или HEX-код, например #2563eb.")
+    buttons = [item for item in doc.tags if item[2] in doc.button_labels]
+    if edit.selector:
+        buttons = _matches(buttons, edit.selector)
+    elif edit.label:
+        label = _button_label(edit.label)
+        buttons = [item for item in buttons if _button_label(doc.button_labels[item[2]]) == label]
+    script_buttons = not edit.single_button and _script_button_template(doc, page, files)
+    if not buttons and not script_buttons:
+        raise ValueError(f"На {page} не найдены подходящие кнопки. Укажите подпись, ID или место, где они формируются.")
+    if edit.single_button and len(buttons) != 1:
+        raise ValueError(f"На {page} найдено несколько подходящих кнопок. Укажите точную подпись или уникальный ID.")
+    updated = _set_inline_color(source, buttons, edit.color_property, color)
+    if script_buttons:
+        rule = f'<style data-site4site-button-style="{edit.color_property}">\n'
+        rule += (
+            f'button, input[type="button"], input[type="submit"], input[type="reset"], '
+            f'a.button, a.btn, [role="button"] {{ {edit.color_property}: {color}; }}\n</style>'
+        )
+        marker = re.compile(r'<style data-site4site-button-style="' + edit.color_property + r'">[^<]*</style>')
+        if marker.search(updated):
+            updated = marker.sub(rule, updated, count=1)
+        else:
+            at = _Markup(updated).head_close
+            if at is None:
+                raise ValueError(f"В {page} нужен раздел head, чтобы стилизовать генерируемые кнопки.")
+            updated = updated[:at] + rule + "\n" + updated[at:]
+    return {page: updated} if updated != source else {}
+
+
+def _set_inline_color(source, elements, property_name, color):
     updated = source
-    for _, attrs, start, markup in reversed(buttons):
+    for _, attrs, start, markup in sorted(elements, key=lambda item: item[2], reverse=True):
         previous = (attrs.get("style") or "").rstrip()
+        # A previous inline !important would otherwise win over the new declaration.
+        properties = "background(?:-color)?" if property_name == "background-color" else "color"
+        important = " !important" if re.search(
+            rf"(?:^|;)\s*(?:{properties})\s*:[^;]*!\s*important\b", previous, re.I
+        ) else ""
+        declaration = f"{property_name}: {color}{important};"
         if previous.endswith(declaration):
             continue
         separator = "" if not previous else (" " if previous.endswith(";") else "; ")
         tag = _set_attribute(markup, "style", previous + separator + declaration)
         updated = updated[:start] + tag + updated[start + len(markup):]
-    return {page: updated} if updated != source else {}
+    return updated
 
 
 def _insert_text_element(edit, doc, files):
@@ -363,25 +507,34 @@ def replace_footer_year(files, old, new, *, pages, copyright_only=False):
 
 def _apply_color(edit, doc, files, color):
     page = edit.page
+    selected = {}
     for selector in edit.selectors:
         matches = _matches(doc.tags, selector)
+        if selector.startswith("button") and not matches:
+            matches = _matches([item for item in doc.tags if _is_button(item)], selector[len("button"):])
         if not matches or ("#" in selector and len(matches) != 1):
             raise ValueError(f"Не удалось однозначно найти «{selector}» на {page}. Каким элементам нужно назначить этот идентификатор или класс?")
+        selected.update((item[2], item) for item in matches)
     if not color:
         raise ValueError(f"Укажите цвет «{edit.color}» в формате HEX или назовите стандартный цвет.")
     stylesheet = edit.stylesheet
     source = files[page]
     if not stylesheet:
-        linked = local_stylesheets(doc, page, files)
-        if len(linked) != 1:
-            raise ValueError(f"Укажите файл CSS для {page}. В запросе можно также попросить подключить его к странице.")
-        stylesheet = linked[0]
+        updated = _set_inline_color(source, selected.values(), edit.color_property, color)
+        return {page: updated} if updated != source else {}
     if stylesheet not in files:
         raise ValueError(f"Файл {stylesheet} не найден. Укажите существующий файл CSS.")
     updated = connect_stylesheet(source, page, stylesheet, allow_existing=True) if edit.stylesheet else source
-    rule = ", ".join(edit.selectors) + " {\n  background-color: " + color + ";\n}\n"
+    rule_selectors = []
+    for selector in edit.selectors:
+        if selector.startswith("button") and not _matches(doc.tags, selector):
+            button_targets = _matches([item for item in selected.values() if _is_button(item)], selector[len("button"):])
+            rule_selectors.extend(item[0] + selector[len("button"):] for item in button_targets)
+        else:
+            rule_selectors.append(selector)
+    rule = ", ".join(dict.fromkeys(rule_selectors)) + f" {{\n  {edit.color_property}: {color};\n}}\n"
     css = files[stylesheet]
-    changes = {stylesheet: css.rstrip() + ("\n\n" if css.strip() else "") + rule} if rule not in css else {}
+    changes = {stylesheet: css.rstrip() + ("\n\n" if css.strip() else "") + rule} if not css.rstrip().endswith(rule.rstrip()) else {}
     if updated != source:
         changes[page] = updated
     return changes

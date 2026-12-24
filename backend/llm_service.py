@@ -1,5 +1,6 @@
 import ast
 import json
+from dataclasses import replace
 import os
 import re
 import ssl
@@ -265,10 +266,9 @@ def clarify_task(
     mid = preset or task.get("source_message_id", "")
     site_slug = task.get("site_slug") or PRIMARY_SITE_SLUG
     is_primary_site = site_slug == PRIMARY_SITE_SLUG
-    site_allowed_files = get_site_allowed_files(site_slug)
 
-    edit = _parse_element_edit(task)
-    if edit and not ollama_agent.answers(task):
+    edit = _confirmed_element_edit(task)
+    if edit:
         files = read_workspace_files(site_slug=site_slug)
         try:
             changes = element_edits.apply(edit, files, _element_edit_color(edit))
@@ -474,6 +474,7 @@ def clarify_task(
     # Эвристика для произвольного пользовательского сообщения (учитывает реальные файлы подключённого сайта)
     vague_markers = ["красивее", "лучше", "заметнее", "как у конкурентов", "современнее", "исправьте всё"]
     is_vague = any(w in low for w in vague_markers) or len(msg) < 16
+    site_allowed_files = get_site_allowed_files(site_slug)
     allowed_set = set(site_allowed_files)
     html_files = [f for f in site_allowed_files if f.lower().endswith((".html", ".htm"))]
     css_files = [f for f in site_allowed_files if f.lower().endswith(".css")]
@@ -682,9 +683,21 @@ def _parse_element_edit(task):
     return element_edits.parse(source, selector, page)
 
 
+def _confirmed_element_edit(task):
+    edit = _parse_element_edit(task)
+    history = ollama_agent.answers(task)
+    if not history:
+        return edit
+    if edit and edit.button_color and not _element_edit_color(edit) and len(history) == 1:
+        color = element_edits.normalize_color(history[0]["answer"].rstrip(".!"))
+        if color:
+            return replace(edit, color=color)
+    return None
+
+
 def _element_edit_color(edit):
     color = edit.color.lower()
-    return color if color in {"blue", "red", "green", "white", "black"} else _detect_color(color)[0]
+    return element_edits.normalize_color(color)
 
 
 def _try_fast_selector_edit(
@@ -1061,7 +1074,7 @@ def run_editor_agent(
                 if not changes:
                     raise ollama_agent.AgentError("В подтверждённых файлах исходный фрагмент уже изменён или отсутствует.")
                 return {"model_name": "Правила (учебный сценарий)", "summary": card["title"], "files": changes}
-        edit = _parse_element_edit(task) if not rejection_comment else None
+        edit = _confirmed_element_edit(task) if not rejection_comment else None
         if edit and (task.get("change") or "").strip() == (task.get("source_message") or "").strip():
             try:
                 changes = element_edits.apply(edit, workspace_files, _element_edit_color(edit))

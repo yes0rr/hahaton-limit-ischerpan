@@ -65,7 +65,7 @@ class NewPageWorkflowTest(unittest.TestCase):
             self.assertEqual(task["files"], ["info/hours.html", "index.html"])
             request("PUT", api_task, {"files": task["files"], "human_confirmed": True})
             task = request("POST", f"{api_task}/run-agent", {"mode": "api"})
-            completion.assert_called_once()
+            completion.assert_not_called()
             attempt = task["attempts"][0]
             self.assertEqual(task["status"], "review")
             self.assertTrue(any(f["created"] for f in attempt["diff_files"] if f["filename"] == "info/hours.html"))

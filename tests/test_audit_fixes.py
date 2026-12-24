@@ -61,6 +61,12 @@ class AuditFixesTest(unittest.TestCase):
                 ROOT_DIR / directory, server_root / directory,
                 ignore=shutil.ignore_patterns("__pycache__", "*.db", "*.db-*", "*.sqlite*", ".git"),
             )
+        from backend import db as db_mod
+        from unittest.mock import patch
+
+        db_patch = patch.object(db_mod, "DB_PATH", server_root / "data" / db_mod.DB_PATH.name)
+        db_patch.start()
+        cls.addClassCleanup(db_patch.stop)
         cls.port = int(os.environ.get("TEST_PORT", "18923"))
         cls.base_url = f"http://127.0.0.1:{cls.port}"
         env = os.environ.copy()
@@ -758,12 +764,7 @@ class AuditFixesTest(unittest.TestCase):
 
     def test_21_c_stage1_attempt_files_lifecycle_and_backfill(self):
         import backend.db as db_mod
-        from unittest.mock import patch
 
-        db_path = Path(self.sandbox.name) / "data" / db_mod.DB_PATH.name
-        db_patch = patch.object(db_mod, "DB_PATH", db_path)
-        db_patch.start()
-        self.addCleanup(db_patch.stop)
         self.client.request("POST", "/api/sites/1/checkout", {"branch": "main"})
         t = self._make_and_accept_manual(
             "Stage1 attempt_files тест",
