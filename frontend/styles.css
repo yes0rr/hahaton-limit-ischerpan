@@ -4488,8 +4488,8 @@ input.is-voice-locked {
   caret-color: transparent;
 }
 .composer-bar.is-voice-locked {
-  border-color: #dc2626;
-  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.12);
+  border-color: var(--blue, #0b67f5);
+  box-shadow: 0 0 0 3px rgba(11, 103, 245, 0.16);
 }
 body.voice-composer-locked [data-preset-template],
 body.voice-composer-locked #btnToggleExamples,
