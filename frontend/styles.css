@@ -4575,3 +4575,22 @@ body.voice-composer-locked #btnComposerAttach {
   border-color: #60a5fa;
   color: #ffffff;
 }
+
+/* Загрузка изображений из чата: миниатюры вложений и превью в сообщениях */
+.composer-attach-chip.has-thumb { padding: 3px 8px 3px 3px; border-radius: 10px; }
+.composer-attach-thumb {
+  width: 32px; height: 32px; object-fit: cover; border-radius: 7px;
+  flex-shrink: 0; display: block; background: var(--bg-hover);
+}
+.chat-image-block {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+  margin: 6px 0;
+}
+.chat-image-link { display: inline-block; line-height: 0; border-radius: 10px; overflow: hidden; }
+.chat-image-thumb {
+  display: block; max-width: min(260px, 100%); max-height: 200px;
+  width: auto; height: auto; object-fit: contain;
+  border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.08); cursor: zoom-in;
+}
+.chat-image-name { font-size: 11.5px; opacity: 0.85; word-break: break-all; }

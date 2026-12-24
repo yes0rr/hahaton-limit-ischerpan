@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from . import ollama_agent
 from .sandbox import ALLOWED_FILES, PRIMARY_SITE_SLUG, ROOT_DIR, get_site_allowed_files, read_workspace_files
+from .uploads import apply_demo_image_insert, image_prompt_note
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_OLLAMA_MODEL = ollama_agent.DEFAULT_OLLAMA_MODEL
@@ -540,6 +541,7 @@ def build_editor_prompt(
             f"«{rejection_comment}»\n"
             f"Обязательно учти этот комментарий и исправь ошибку!\n"
         )
+    user_prompt += image_prompt_note(task, task.get("site_slug") or PRIMARY_SITE_SLUG)
     user_prompt += "\nТЕКУЩЕЕ СОДЕРЖИМОЕ ФАЙЛОВ:\n\n" + "\n\n".join(files_block)
     return system_prompt, user_prompt
 
@@ -772,6 +774,7 @@ def build_compact_json_editor_prompt(
     )
     if rejection_comment:
         user_prompt += f"Комментарий к прошлой попытке (обязательно исправь): {rejection_comment}\n"
+    user_prompt += image_prompt_note(task, task.get("site_slug") or PRIMARY_SITE_SLUG)
     user_prompt += "\nФРАГМЕНТЫ ФАЙЛОВ:\n" + "\n\n".join(files_block)
     return system_prompt, user_prompt
 
@@ -852,6 +855,10 @@ def run_editor_agent(
         raise ollama_agent.AgentError(
             "ИИ работает только через локальную Ollama (http://127.0.0.1:11434, модель qwen3:4b)."
         )
+
+    image_res = None if simulate_error else apply_demo_image_insert(task, workspace_files)
+    if image_res:
+        return image_res
 
     # ДЕМО-АГЕНТ (полностью рабочий локальный исполнитель по T1-T8 на демо-сайте и произвольным задачам на любых репозиториях)
     mid = task.get("source_message_id", "")

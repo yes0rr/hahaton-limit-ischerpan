@@ -96,6 +96,7 @@ from backend.db import (
     update_task_fields,
     update_user_profile,
 )
+from backend.uploads import UploadError, MAX_IMAGE_BYTES, save_site_image
 from backend.git_ops import (
     GitOpError,
     commit_accepted_change,
@@ -712,7 +713,7 @@ class AppHandler(BaseHTTPRequestHandler):
         content_type = (self.headers.get("Content-Type") or "application/octet-stream").strip()
         if content_type.lower().startswith("multipart/form-data"):
             try:
-                header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+                header_bytes = ("Content-Type: " + content_type + "\r\nMIME-Version: 1.0\r\n\r\n").encode("latin-1")
                 msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
                 if msg.is_multipart():
                     fallback_part = None
@@ -1330,6 +1331,56 @@ class AppHandler(BaseHTTPRequestHandler):
         except Exception:
             return self._send_internal_error()
 
+    def _handle_site_image_upload(self, user, site_id: int):
+        site_obj = require_site_access(user, site_id)
+        if not site_obj:
+            return self._send_json({"error": "Сайт не найден."}, 404)
+        if self.headers.get("Transfer-Encoding") is not None:
+            return self._send_json({"error": "Передача chunked не поддерживается."}, 400)
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            return self._send_json({"error": "Некорректный заголовок Content-Length."}, 400)
+        if length <= 0:
+            return self._send_json({"error": "Файл изображения не передан."}, 400)
+        if length > MAX_IMAGE_BYTES + 64 * 1024:
+            self.close_connection = True
+            return self._send_json({"error": "Изображение слишком большое (максимум 5 МБ)."}, 413)
+        raw = self.rfile.read(length)
+        content_type = (self.headers.get("Content-Type") or "").strip()
+        filename = ""
+        data = b""
+        if content_type.lower().startswith("multipart/form-data"):
+            try:
+                header_bytes = ("Content-Type: " + content_type + "\r\nMIME-Version: 1.0\r\n\r\n").encode("latin-1")
+                msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw)
+                if msg.is_multipart():
+                    for part in msg.iter_parts():
+                        fname = part.get_filename()
+                        payload = part.get_payload(decode=True)
+                        if fname is not None or part.get_param("name", header="content-disposition") in ("file", "image"):
+                            filename = fname or ""
+                            data = payload or b""
+                            break
+            except Exception:
+                return self._send_json({"error": "Некорректный multipart-запрос."}, 400)
+            if not filename and not data:
+                return self._send_json({"error": "В запросе не найден файл изображения."}, 400)
+        else:
+            filename = unquote(self.headers.get("X-File-Name", "") or "")
+            data = raw
+        try:
+            result = save_site_image(site_obj["slug"], filename, data)
+        except UploadError as exc:
+            return self._send_json({"error": exc.message}, exc.status)
+        add_site_audit(
+            site_id, "image_uploaded", self._actor_label(user),
+            f"Загружено изображение «{result['name']}» → {result['path']}.",
+            {"path": result["path"], "size": result["size"], "commit": result.get("commit", "")},
+            user_id=user["id"],
+        )
+        return self._send_json(result, 201)
+
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
@@ -1460,6 +1511,11 @@ class AppHandler(BaseHTTPRequestHandler):
                     return self._send_json({"error": str(exc)}, 400)
                 except VoiceUnavailableError as exc:
                     return self._send_json({"error": str(exc)}, 503)
+
+            upload_parts = path.strip("/").split("/")
+            if (len(upload_parts) == 4 and upload_parts[0] == "api" and upload_parts[1] == "sites"
+                    and upload_parts[2].isdigit() and upload_parts[3] == "uploads"):
+                return self._handle_site_image_upload(user, int(upload_parts[2]))
 
             actor = self._actor_label(user) if user else "Человек"
             uid = user["id"] if user else None

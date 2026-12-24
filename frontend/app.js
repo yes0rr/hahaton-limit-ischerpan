@@ -731,7 +731,10 @@
     try {
       res = await fetch(url, {
         credentials: "same-origin",
-        headers: Object.assign({ "Content-Type": "application/json" }, fetchOpts.headers || {}),
+        headers: Object.assign(
+          (typeof FormData !== "undefined" && fetchOpts.body instanceof FormData) ? {} : { "Content-Type": "application/json" },
+          fetchOpts.headers || {}
+        ),
         ...fetchOpts,
         signal: controller.signal,
       });
@@ -2208,7 +2211,7 @@
           <b>Исходное сообщение</b>
           <span>${esc(formatAuditTime(task.created_at))}</span>
         </div>
-        <div>${esc(task.source_message || "")}</div>
+        <div>${formatSourceMessageHtml(task.source_message || "")}</div>
         <details class="audit-card-details">
           <summary>Текущая карточка задачи</summary>
           ${renderCardSnapshotHtml(task)}
@@ -3331,12 +3334,40 @@
 
     const attachments = Array.isArray(state.composerAttachments) ? state.composerAttachments.slice() : [];
     if (!text && !picked && !attachments.length) return;
+    const imageAttachments = attachments.filter((a) => a.uploadable && a.file);
+    if (imageAttachments.length) {
+      // Сначала загружаем картинки в папку сайта (assets/uploads/...), и только потом отправляем сообщение.
+      state.busy = true;
+      state.busySiteId = site.id;
+      render();
+      try {
+        for (const a of imageAttachments) {
+          if (a.uploadedPath) continue;
+          const fd = new FormData();
+          fd.append("file", a.file, a.name);
+          const up = await api(`/api/sites/${site.id}/uploads`, { method: "POST", body: fd, timeoutMs: 60000 });
+          if (!up || !isSafeUploadPath(up.path)) throw new Error("Сервер не вернул путь к загруженному изображению.");
+          a.uploadedPath = up.path;
+        }
+      } catch (uploadErr) {
+        state.busy = false;
+        state.busySiteId = null;
+        // Текст и вложения не трогаем, чтобы пользователь мог повторить отправку.
+        state.chatError = "Не удалось загрузить изображение на сервер. " + ((uploadErr && uploadErr.message) || "Повторите попытку.");
+        render();
+        return;
+      }
+      state.busy = false;
+      state.busySiteId = null;
+    }
     if (attachments.length) {
       const attachLines = attachments.map((a) => {
+        if (a.uploadable && a.uploadedPath) return `[Изображение: ${a.uploadedPath} | ${String(a.name).replace(/[\]\r\n]/g, "_")}]`;
         if (a.text) return `[Вложение: ${a.name}]\n${a.text}`;
         return `[Вложение: ${a.name} (${Math.max(1, Math.round((a.size || 0) / 1024))} КБ)]`;
       });
       text = text ? (text + "\n\n" + attachLines.join("\n\n")) : attachLines.join("\n\n");
+      attachments.forEach(revokeAttachmentPreview);
       state.composerAttachments = [];
     }
     if (picked) {
@@ -3794,7 +3825,7 @@
       wide: true,
       bodyHtml: `
         <div style="font-size:12.5px;color:var(--text-muted);margin-bottom:8px">
-          <b>Исходное сообщение:</b> ${esc(task.source_message || "")}
+          <b>Исходное сообщение:</b> ${formatSourceMessageHtml(task.source_message || "")}
         </div>
         ${renderCardEditorHtml(task, "modalCardEditForm", false)}
       `,
@@ -3928,7 +3959,6 @@
     if (!state.profileMenuOpen) return "";
     return `
       <div class="profile-menu ${fromRail ? "from-rail" : ""}">
-        <button type="button" class="menu-item desk-only" data-nav="workspace">${ICONS.home}<span>Обзор</span></button>
         <button type="button" class="menu-item desk-only" data-nav="sites">${ICONS.layers}<span>Мои сайты</span></button>
         <button type="button" class="menu-item" data-nav="profile">${ICONS.user}<span>Профиль</span></button>
         <button type="button" class="menu-item desk-only" data-nav="settings">${ICONS.settings}<span>Настройки</span></button>
@@ -4259,8 +4289,54 @@
     const noHtml = raw.replace(/\n?HTML:\s*<[\s\S]*$/i, "").trim();
     const mInline = noHtml.match(/^Элемент:\s*[^\n]+?на странице\s+([^,\n]+?)(?:,\s*текст:\s*"([^"]*)")?\.\s*([\s\S]*)$/);
     if (mInline && mInline[3].trim()) return mInline[3].trim();
-    const lines = noHtml.split("\n").filter((l) => !/^Элемент:\s*/.test(l.trim()));
+    const lines = noHtml.replace(CHAT_IMAGE_MARKER_RE, "🖼 изображение").split("\n").filter((l) => !/^Элемент:\s*/.test(l.trim()));
     return (lines.join(" ").trim() || noHtml);
+  }
+
+  const CHAT_IMAGE_MARKER_RE = /\[Изображение:\s*(assets\/uploads\/[A-Za-z0-9_\-]+\.(?:png|jpe?g|webp|gif))\s*\|\s*([^\]]*)\]/gi;
+
+  function isUploadableImage(file) {
+    const name = String((file && file.name) || "");
+    return /\.(png|jpe?g|webp|gif)$/i.test(name);
+  }
+
+  function chatImageUrl(relPath, site) {
+    const s = site || getActiveSite();
+    if (!s || !s.slug) return "";
+    return "/site/s/" + encodeURIComponent(s.slug) + "/live/" + String(relPath).split("/").map(encodeURIComponent).join("/");
+  }
+
+  function isSafeUploadPath(relPath) {
+    const p = String(relPath || "");
+    return p.startsWith("assets/uploads/") && !p.includes("..") && /^assets\/uploads\/[A-Za-z0-9_\-]+\.(png|jpe?g|webp|gif)$/i.test(p);
+  }
+
+  function renderChatImageHtml(relPath, name, site) {
+    if (!isSafeUploadPath(relPath)) return esc("[Изображение: " + relPath + (name ? " | " + name : "") + "]");
+    const url = chatImageUrl(relPath, site);
+    if (!url) return esc("[Изображение: " + (name || relPath) + "]");
+    const label = String(name || "").trim() || relPath.split("/").pop();
+    return '<a class="chat-image-link" href="' + esc(url) + '" target="_blank" rel="noopener" title="' + esc(label + " — открыть в полном размере") + '">' +
+      '<img class="chat-image-thumb" src="' + esc(url) + '" alt="' + esc(label) + '" loading="lazy"></a>' +
+      '<span class="chat-image-name">🖼 ' + esc(label) + '</span>';
+  }
+
+  function replaceImageMarkersInEscaped(escapedHtml, site) {
+    return String(escapedHtml || "").replace(CHAT_IMAGE_MARKER_RE, (full, relPath, name) => {
+      const decode = (v) => String(v).replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+      return '<span class="chat-image-block">' + renderChatImageHtml(decode(relPath), decode(name).trim(), site) + "</span>";
+    });
+  }
+
+  function formatSourceMessageHtml(rawText, site) {
+    return replaceImageMarkersInEscaped(esc(String(rawText || "")).replace(/\n/g, "<br/>"), site);
+  }
+
+  function revokeAttachmentPreview(att) {
+    if (att && att.previewUrl && typeof URL !== "undefined" && URL.revokeObjectURL) {
+      try { URL.revokeObjectURL(att.previewUrl); } catch (_) {}
+      att.previewUrl = "";
+    }
   }
 
   function formatUserMessageHtml(rawText) {
@@ -4303,10 +4379,10 @@
     if (elemPage) {
       const shortElem = elemText.length > 72 ? elemText.slice(0, 72) + "…" : elemText;
       const badge = `<div style="font-size:12px;opacity:.85;margin-top:${promptText ? "6px" : "0"}">Элемент на ${esc(elemPage)}${shortElem ? `: «${esc(shortElem)}»` : ""}</div>`;
-      return (promptText ? `<div>${esc(promptText)}</div>` : "") + badge;
+      return (promptText ? `<div>${replaceImageMarkersInEscaped(esc(promptText).replace(/\n/g, "<br/>"))}</div>` : "") + badge;
     }
 
-    return esc(raw).replace(/\n/g, "<br/>");
+    return replaceImageMarkersInEscaped(esc(raw).replace(/\n/g, "<br/>"));
   }
 
   function renderInlineChatError() {
@@ -4711,7 +4787,7 @@
               <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobPickElem">${ICONS.crosshair}<span>Элемент</span></button>
               <span class="composer-mode-badge" style="font-size:11.5px;color:var(--text-muted)" id="modeBadgeText">Режим: ${esc(getModeBadgeText())}</span>
             </div>
-            ${state.composerAttachments && state.composerAttachments.length ? `<div class="composer-attachments">${state.composerAttachments.map((f, idx) => `<span class="composer-attach-chip" title="${esc(f.name)}"><span>📎 ${esc(f.name)}</span><button type="button" class="composer-attach-remove" data-remove-attach="${idx}" aria-label="Удалить вложение">×</button></span>`).join("")}</div>` : ""}
+            ${state.composerAttachments && state.composerAttachments.length ? `<div class="composer-attachments">${state.composerAttachments.map((f, idx) => `<span class="composer-attach-chip${f.previewUrl ? " has-thumb" : ""}" title="${esc(f.name)}">${f.previewUrl ? `<img class="composer-attach-thumb" src="${esc(f.previewUrl)}" alt="${esc(f.name)}">` : ""}<span>${f.previewUrl ? "" : "📎 "}${esc(f.name)}</span><button type="button" class="composer-attach-remove" data-remove-attach="${idx}" aria-label="Удалить вложение">×</button></span>`).join("")}</div>` : ""}
             <form class="composer-bar" id="composerForm">
               <button type="button" class="composer-clip-btn" id="btnComposerAttach" title="Прикрепить файл (текст, код, изображение)" ${state.busy ? "disabled" : ""}>${ICONS.clip}</button><input type="file" id="composerFileInput" multiple accept=".txt,.md,.html,.htm,.css,.js,.json,.csv,.svg,.png,.jpg,.jpeg,.webp" style="display:none" />
               <textarea id="composerInput" rows="1" placeholder="Что изменить?" ${state.busy ? "disabled" : ""}>${esc(state.composerText)}</textarea>
@@ -6280,7 +6356,12 @@
               excerpt = rawTxt.slice(0, 3500);
             } catch (_) { excerpt = ""; }
           }
-          state.composerAttachments.push({ name: f.name, size: f.size, isImage: isImg, text: excerpt });
+          const uploadable = isImg && isUploadableImage(f);
+          let previewUrl = "";
+          if (uploadable && typeof URL !== "undefined" && URL.createObjectURL) {
+            try { previewUrl = URL.createObjectURL(f); } catch (_) { previewUrl = ""; }
+          }
+          state.composerAttachments.push({ name: f.name, size: f.size, isImage: isImg, uploadable, file: uploadable ? f : null, previewUrl, text: excerpt });
         }
         render();
       };
@@ -6289,6 +6370,7 @@
       btn.onclick = () => {
         const idx = Number(btn.getAttribute("data-remove-attach"));
         if (Number.isInteger(idx) && idx >= 0) {
+          revokeAttachmentPreview(state.composerAttachments[idx]);
           state.composerAttachments.splice(idx, 1);
           render();
         }
