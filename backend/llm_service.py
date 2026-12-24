@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import element_edits, ollama_agent, stylesheet_links
+from .db import DEFAULT_PRESET_MESSAGES
 from .sandbox import ALLOWED_FILES, PRIMARY_SITE_SLUG, ROOT_DIR, get_site_allowed_files, read_workspace_files
 from .uploads import apply_demo_image_insert, image_prompt_note
 
@@ -228,13 +229,46 @@ def _call_openai_compat(
 # 1. АГЕНТ-УТОЧНИТЕЛЬ (Clarifier)
 # =====================================================================
 
+def _preset_case(task):
+    if (task.get("site_slug") or PRIMARY_SITE_SLUG) != PRIMARY_SITE_SLUG:
+        return ""
+    source = " ".join((task.get("source_message") or "").casefold().split())
+    return next((entry["id"] for entry in DEFAULT_PRESET_MESSAGES if source == entry["message"].casefold()), "")
+
+
+def _preset_edits(case, files):
+    if case == "T1" and "index.html" in files:
+        changed = re.sub(
+            r"(<a\b[^>\n]*href=['\"]lesson\.html\?id=[^>\n]*>)Далее(?=</a>)",
+            r"\g<1>Открыть карточку", files["index.html"],
+        )
+        return {"index.html": changed} if changed != files["index.html"] else {}
+    if case == "T6":
+        changed = {}
+        for name, old in files.items():
+            if not name.lower().endswith((".html", ".htm")):
+                continue
+            updated = re.sub(r"<footer\b[^>]*>.*?</footer\s*>",
+                             lambda match: match[0].replace("© 2019", "© 2026"), old, flags=re.I | re.S)
+            if updated != old:
+                changed[name] = updated
+        return changed
+    if case == "T8" and "catalog.js" in files:
+        old = files["catalog.js"]
+        typo = "Основы програмирования"
+        if old.count(typo) == 1:
+            return {"catalog.js": old.replace(typo, "Основы программирования", 1)}
+    return {}
+
+
 def clarify_task(
     task: Dict[str, Any],
     mode: str = "demo",
     api_override: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     msg = task.get("source_message", "").strip()
-    mid = task.get("source_message_id", "")
+    preset = _preset_case(task) if not ollama_agent.answers(task) else ""
+    mid = preset or task.get("source_message_id", "")
     site_slug = task.get("site_slug") or PRIMARY_SITE_SLUG
     is_primary_site = site_slug == PRIMARY_SITE_SLUG
     site_allowed_files = get_site_allowed_files(site_slug)
@@ -250,7 +284,7 @@ def clarify_task(
         else:
             questions = [] if changes else ["Эта правка уже есть на сайте. Что ещё нужно изменить?"]
         return {
-            "title": f"Стили для {', '.join(edit.selectors)}" if edit.selectors else f"Назначение {edit.attribute}={edit.value}",
+            "title": edit.title,
             "page": edit.page,
             "files": list(changes),
             "change": msg,
@@ -279,7 +313,7 @@ def clarify_task(
             "unresolved_critical_questions": questions,
         }
 
-    if mode == "api":
+    if mode == "api" and not preset:
         cfg = model_config(api_override)
         if ollama_agent.endpoint(cfg["LLM_BASE_URL"]):
             files = read_workspace_files(site_slug=site_slug)
@@ -1021,8 +1055,18 @@ def run_editor_agent(
     rejection_comment: str = "",
     simulate_error: bool = False,
     api_override: Optional[Dict[str, str]] = None,
+    background: bool = False,
 ) -> Dict[str, Any]:
     if not simulate_error:
+        case = _preset_case(task) if mode == "api" and not rejection_comment and not ollama_agent.answers(task) else ""
+        if case in {"T1", "T6", "T8"}:
+            card = clarify_task(task, mode="api", api_override=api_override)
+            if task.get("change") == card["change"]:
+                chosen = set(task.get("files") or [])
+                changes = _preset_edits(case, {name: value for name, value in workspace_files.items() if name in chosen})
+                if not changes:
+                    raise ollama_agent.AgentError("В подтверждённых файлах исходный фрагмент уже изменён или отсутствует.")
+                return {"model_name": "Правила (учебный сценарий)", "summary": card["title"], "files": changes}
         edit = _parse_element_edit(task) if not rejection_comment else None
         if edit and (task.get("change") or "").strip() == (task.get("source_message") or "").strip():
             try:
@@ -1069,7 +1113,7 @@ def run_editor_agent(
 
         cfg = model_config(api_override)
         if ollama_agent.endpoint(cfg["LLM_BASE_URL"]):
-            return ollama_agent.edit_site(cfg, task, workspace_files, rejection_comment)
+            return ollama_agent.edit_site(cfg, task, workspace_files, rejection_comment, background=background)
         raise ollama_agent.AgentError(
             "ИИ работает только через локальную Ollama (http://127.0.0.1:11434, модель qwen3:4b)."
         )

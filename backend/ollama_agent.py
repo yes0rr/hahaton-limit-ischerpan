@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -92,6 +93,10 @@ class AgentError(RuntimeError):
     """The model failed to produce a usable answer for this task."""
 
 
+class AgentConnectionError(AgentError):
+    """Ollama could not complete the request at the transport layer."""
+
+
 def normalize_model(model):
     clean = model.strip().lower() if isinstance(model, str) else ""
     if not clean or clean.startswith(_NON_OLLAMA_MODEL_PREFIXES):
@@ -167,7 +172,7 @@ def format_http_error(error, model_name, url=""):
     return f"Ollama вернула ошибку ({error.code}{reason_part}). Проверьте, что Ollama запущена с моделью {clean_model}."
 
 
-def chat(cfg, schema, system, data, *, predict, context=4096):
+def chat(cfg, schema, system, data, *, predict, context=4096, timeout=165):
     url = endpoint(cfg.get("LLM_BASE_URL", ""))
     if not url:
         raise AgentError("Для локального Qwen нужен адрес Ollama на loopback сервера.")
@@ -190,23 +195,23 @@ def chat(cfg, schema, system, data, *, predict, context=4096):
     try:
         # The local model endpoint must stay local even when a machine-wide proxy is configured.
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), LocalOnlyRedirect())
-        with opener.open(request, timeout=165) as response:
+        with opener.open(request, timeout=timeout) as response:
             result = json.load(response)
         parsed = json.loads(result["message"]["content"])
         if not isinstance(parsed, dict):
             raise ValueError("JSON root must be an object")
         return parsed
     except urllib.error.HTTPError as error:
-        raise AgentError(format_http_error(error, model_name, url)) from error
+        raise AgentConnectionError(format_http_error(error, model_name, url)) from error
     except urllib.error.URLError as error:
         reason = str(getattr(error, "reason", error)).lower()
         if "timed out" in reason or "timeout" in reason:
-            raise AgentError("Qwen в Ollama не успел ответить. Повторите запрос после прогрева модели.") from error
-        raise AgentError(
+            raise AgentConnectionError("Ollama не успела завершить запрос к Qwen. Повторите позже или разбейте правку на части.") from error
+        raise AgentConnectionError(
             "Локальная Ollama (http://127.0.0.1:11434) недоступна. Запустите Ollama с моделью qwen3:4b и повторите запрос."
         ) from error
     except TimeoutError as error:
-        raise AgentError("Qwen в Ollama не успел ответить. Повторите запрос после прогрева модели.") from error
+        raise AgentConnectionError("Ollama не успела завершить запрос к Qwen. Повторите позже или разбейте правку на части.") from error
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise AgentError("Qwen не вернул готовый ответ. Повторите запрос после прогрева модели.") from error
 
@@ -756,7 +761,8 @@ def apply_edits(edits, workspace_files, targets):
     return {name: content for name, content in updated.items() if content != original[name]}
 
 
-def edit_site(cfg, task, workspace_files, rejection_comment=""):
+def edit_site(cfg, task, workspace_files, rejection_comment="", *, background=False):
+    deadline = time.monotonic() + (540 if background else 165)
     targets = strings(task.get("files"), 12)
     if not targets or any(name not in workspace_files and not is_safe_new_site_file(name) for name in targets):
         raise AgentError("В карточке нужно подтвердить существующие файлы для правки.")
@@ -854,9 +860,16 @@ def edit_site(cfg, task, workspace_files, rejection_comment=""):
                 "Если присутствует grid_instruction, используй указанный маркер."
             )
         for attempt in range(2):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AgentConnectionError("Время подготовки правки истекло. Попробуйте разбить запрос на части.")
             try:
                 predict = 750 if menu_update else (2000 if data["new_files"] else 1600)
-                raw = chat(cfg, EDIT_SCHEMA, prompt, data, predict=predict, context=3072 if menu_update else 4096)
+                raw = chat(
+                    cfg, EDIT_SCHEMA, prompt, data, predict=predict,
+                    context=3072 if menu_update else 4096,
+                    timeout=min(remaining, 240 if background else 165),
+                )
                 changed = apply_edits(raw.get("edits"), workspace_files, group)
                 missing = [name for name in data["new_files"] if name not in changed]
                 if missing:
@@ -873,6 +886,8 @@ def edit_site(cfg, task, workspace_files, rejection_comment=""):
                 if not changed:
                     raise AgentError("Предложенные операции не меняют сайт.")
                 break
+            except AgentConnectionError:
+                raise
             except AgentError as error:
                 if attempt:
                     raise

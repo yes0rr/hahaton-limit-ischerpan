@@ -413,6 +413,7 @@ def _execute_agent_job(
             rejection_comment=rejection_comment,
             simulate_error=simulate_error,
             api_override=body.get("api_config"),
+            background=bool(body.get("async")),
         )
         if _is_agent_cancelled(task_id, cancel_ev):
             cleanup_staging_attempt(task_id, next_num)

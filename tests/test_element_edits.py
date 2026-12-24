@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from backend import llm_service, ollama_agent
@@ -60,3 +61,70 @@ class ElementEditsTest(unittest.TestCase):
             self.files, ["styles.css"],
         )
         self.assertEqual(result["styles.css"], "#btn1 { color: blue; }")
+
+    def test_add_buttons_to_existing_group_with_and_without_ids(self):
+        self.files["index.html"] = self.files["index.html"].replace("</body>", '<a href="about.html">О нас</a></body>')
+        for request, with_ids in (
+            ("добавь 6 кнопок в index.html", False),
+            ("добавь ещё 6 кнопок в index.html с id btnXX (вместо XX числа от 7 до 12)", True),
+        ):
+            with self.subTest(request=request):
+                result = self.run_request(request)["index.html"]
+                self.assertEqual(result.count("<button "), 12)
+                self.assertEqual(result.count(">далее</button>"), 12)
+                self.assertLess(result.rindex("</button>"), result.index('<a href="about.html">'))
+                for number in range(7, 13):
+                    self.assertEqual(f'id="btn{number}"' in result, with_ids)
+
+    def test_add_buttons_stops_when_id_range_overlaps(self):
+        task = {"source_message": "добавь 6 кнопок в index.html с id btnXX (вместо XX числа от 5 до 10)"}
+        card = llm_service.clarify_task(task, mode="api")
+        self.assertIn("btn5", card["questions"][0])
+
+    def test_color_all_buttons_preserves_links_and_existing_inline_styles(self):
+        self.files["index.html"] = self.files["index.html"].replace(
+            'id="btn1"', 'id="btn1" style="border: 0"'
+        ).replace("</body>", '<a href="about.html">О нас</a></body>')
+        result = self.run_request("измени цвет всех кнопок на красный")["index.html"]
+        self.assertEqual(result.count("background-color: #dc2626;"), 6)
+        self.assertIn('style="border: 0; background-color: #dc2626;"', result)
+        self.assertIn('<a href="about.html">О нас</a>', result)
+
+    def test_model_timeout_is_not_retried_in_background(self):
+        failure = ollama_agent.AgentConnectionError("timeout")
+        with patch.object(ollama_agent, "chat", side_effect=failure) as call:
+            with self.assertRaises(ollama_agent.AgentConnectionError):
+                ollama_agent.edit_site(
+                    {}, {"files": ["index.html"], "source_message": "Измени оформление"},
+                    self.files, background=True,
+                )
+        call.assert_called_once()
+        self.assertEqual(call.call_args.kwargs["timeout"], 240)
+
+    def test_inserts_paragraph_heading_and_link_with_escaped_labels(self):
+        self.files["about.html"] = "<html><body></body></html>"
+        for request, markup in (
+            ("добавь новый абзац «Расписание & контакты»", "<p>Расписание &amp; контакты</p>"),
+            ("добавь заголовок «Контакты»", "<h2>Контакты</h2>"),
+            ("добавь ссылку «О нас» на about.html в index.html", '<a href="about.html">О нас</a>'),
+        ):
+            with self.subTest(request=request):
+                result = self.run_request(request)["index.html"]
+                self.assertIn(markup + "\n</body>", result)
+
+    def test_eight_presets_have_deterministic_first_response(self):
+        root = Path(__file__).resolve().parents[1] / "site_original"
+        files = {path.name: path.read_text(encoding="utf-8") for path in root.iterdir() if path.is_file()}
+        executable = {"T1", "T4", "T6", "T8"}
+        for preset in llm_service.DEFAULT_PRESET_MESSAGES:
+            with self.subTest(preset=preset["id"]):
+                task = {"source_message": preset["message"], "site_slug": "open-city"}
+                card = llm_service.clarify_task(task, mode="api")
+                if preset["id"] in executable:
+                    self.assertFalse(card["unresolved_critical_questions"], card)
+                    result = llm_service.run_editor_agent({**task, **card}, files, mode="api")
+                    self.assertTrue(result["files"])
+                    self.assertTrue(result["files"].keys() <= set(card["files"]))
+                    self.assertTrue(any(files[name] != data for name, data in result["files"].items()))
+                else:
+                    self.assertTrue(card["unresolved_critical_questions"] or card["out_of_scope_warning"], card)

@@ -1,8 +1,10 @@
 """Narrow, file-preserving edits for explicit CSS selectors and HTML attributes."""
 
 import html
+import posixpath
 import re
 from dataclasses import dataclass
+from urllib.parse import quote
 
 from .stylesheet_links import _Markup, connect_stylesheet, local_stylesheets, requested_link
 
@@ -24,6 +26,27 @@ _ATTR = re.compile(
 )
 _PAGE_SUFFIX = re.compile(r"\s+(?:на странице|в)\s+([\w./-]+\.html?)$", re.I)
 _ATTRIBUTE = re.compile(r'''(?P<name>[^\s=/<>]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?''')
+_ADD_BUTTONS = re.compile(
+    r"добавь(?:те)?\s+(?:(?:ещ[её])\s+)?(\d{1,3})\s+кноп(?:ку|ки|ок)"
+    r"(?:\s+(?:на странице|в)\s+([\w./-]+\.html?))?"
+    r"(?:\s+с\s+id\s+([A-Za-z_][A-Za-z0-9_-]*?)(?:xx|хх)\s*"
+    r"\(\s*вместо\s+(?:xx|хх)\s+числа\s+от\s+(\d{1,4})\s+до\s+(\d{1,4})\s*\))?"
+    r"(?:\s+с\s+(?:текстом|надписью)\s+[«\"]([^»\"\n]{1,120})[»\"])?",
+    re.I,
+)
+_ALL_BUTTONS_COLOR = re.compile(
+    r"(?:измен\w*\s+цвет(?:а)?|поменяй(?:те)?\s+цвет|покрась(?:те)?)\s+"
+    r"(?:всех\s+кнопок|все\s+кнопки)\s+(?:на|в)\s+"
+    r"(#[0-9a-f]{3}(?:[0-9a-f]{3})?|[а-яё]+|blue|red|green|black|white)",
+    re.I,
+)
+_ADD_TEXT_ELEMENT = re.compile(
+    r"добавь(?:те)?\s+(?:нов(?:ый|ую)\s+)?(абзац|заголовок(?:\s+h[1-6])?|ссылку|кнопку)\s+"
+    r"(?:с\s+текстом\s+)?[«\"]([^»\"\n]{1,600})[»\"]"
+    r"(?:\s+на\s+([\w./-]+\.html?))?(?:\s+в\s+конец)?",
+    re.I,
+)
+_TAGS = {"абзац": "p", "заголовок": "h2", "кнопку": "button", "ссылку": "a"}
 
 
 @dataclass(frozen=True)
@@ -36,10 +59,34 @@ class Edit:
     value: str = ""
     selector: str = ""
     ordinal: int = 0
+    button_count: int | None = None
+    id_range: tuple = ()
+    label: str = ""
+    all_buttons: bool = False
+    tag: str = ""
+    destination: str = ""
+
+    @property
+    def title(self):
+        if self.button_count is not None:
+            return f"Добавление кнопок в {self.page}"
+        if self.tag:
+            return f"Добавление элемента в {self.page}"
+        if self.all_buttons:
+            return f"Цвет всех кнопок в {self.page}"
+        if self.selectors:
+            return f"Стили для {', '.join(self.selectors)}"
+        return f"Назначение {self.attribute}={self.value}"
 
 
 def parse(request, picked_selector="", picked_page=""):
     request = request.strip().rstrip(".!").strip()
+    if buttons := _ADD_BUTTONS.fullmatch(request):
+        ids = (buttons[3], int(buttons[4]), int(buttons[5])) if buttons[3] else ()
+        return Edit(
+            buttons[2] or picked_page or "index.html", button_count=int(buttons[1]),
+            id_range=ids, label=buttons[6] or "",
+        )
     link = None
     parts = re.split(r"(?<=\.html)\.\s+|(?<=\.htm)\.\s+", request, maxsplit=1, flags=re.I)
     if len(parts) == 2:
@@ -51,6 +98,11 @@ def parse(request, picked_selector="", picked_page=""):
     page = page_suffix[1] if page_suffix else picked_page or "index.html"
     if page_suffix:
         request = request[:page_suffix.start()]
+    if not link and (element := _ADD_TEXT_ELEMENT.fullmatch(request)):
+        kind = element[1].lower()
+        return Edit(page, tag=_TAGS.get(kind, kind.split()[-1]), label=element[2], destination=element[3] or "")
+    if not link and (color := _ALL_BUTTONS_COLOR.fullmatch(request)):
+        return Edit(page, color=color[1], all_buttons=True)
     if color := _COLOR.fullmatch(request):
         chosen = re.split(r"\s*(?:,|\bи\b)\s*", color["names"])
         prefix = "#" if color["attribute"].lower() == "id" else "."
@@ -69,11 +121,26 @@ def parse(request, picked_selector="", picked_page=""):
 class _Elements(_Markup):
     def __init__(self, source):
         self.tags = []
+        self.button_ends = []
+        self.body_end = None
+        self.html_end = None
         super().__init__(source)
 
     def handle_starttag(self, tag, attrs):
         self.tags.append((tag, dict(attrs), self.position(), self.get_starttag_text()))
         super().handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        if tag == "button":
+            self.button_ends.append(self.position())
+        elif tag == "body":
+            self.body_end = self.position()
+        elif tag == "html":
+            self.html_end = self.position()
+        super().handle_endtag(tag)
+
+    def content_end(self, source):
+        return next((offset for offset in (self.body_end, self.html_end) if offset is not None), len(source))
 
 
 def _matches(tags, selector):
@@ -96,6 +163,12 @@ def apply(edit, files, color=""):
         raise ValueError(f"Страница {page} не найдена. Укажите файл страницы.")
     source = files[page]
     doc = _Elements(source)
+    if edit.button_count is not None:
+        return {page: _add_buttons(edit, doc, source)}
+    if edit.tag:
+        return {page: _insert_text_element(edit, doc, files)}
+    if edit.all_buttons:
+        return _color_all_buttons(page, doc, source, color)
     if edit.selectors:
         return _apply_color(edit, doc, files, color)
     if edit.ordinal:
@@ -116,15 +189,95 @@ def apply(edit, files, color=""):
     if edit.value in previous.split():
         return {}
     value = f"{previous} {edit.value}".strip() if attribute == "class" else edit.value
+    tag = _set_attribute(markup, attribute, value)
+    return {page: source[:start] + tag + source[start + len(markup):]}
+
+
+def _set_attribute(markup, attribute, value):
     assignment = f'{attribute}="{html.escape(value, quote=True)}"'
     name_end = re.match(r"<[^\s/>]+", markup).end()
     for token in _ATTRIBUTE.finditer(markup, name_end):
         if token["name"].casefold() == attribute:
-            tag = markup[:token.start()] + assignment + markup[token.end():]
-            break
+            return markup[:token.start()] + assignment + markup[token.end():]
+    return markup[:name_end] + " " + assignment + markup[name_end:]
+
+
+def _add_buttons(edit, doc, source):
+    count = edit.button_count
+    if not 1 <= count <= 100:
+        raise ValueError("Укажите количество новых кнопок от 1 до 100 для одной правки.")
+    names = []
+    if edit.id_range:
+        prefix, first, last = edit.id_range
+        if last - first + 1 != count:
+            raise ValueError("Количество кнопок не совпадает с диапазоном ID. Какой диапазон использовать?")
+        names = [f"{prefix}{number}" for number in range(first, last + 1)]
+        existing = {attrs.get("id") for _, attrs, _, _ in doc.tags}
+        if conflicts := existing.intersection(names):
+            raise ValueError(f"Эти id уже используются: {', '.join(sorted(conflicts))}. Укажите свободный диапазон.")
+    starts = [(start, markup) for tag, _, start, markup in doc.tags if tag == "button"]
+    label = edit.label
+    position = doc.content_end(source)
+    if starts:
+        ends = doc.button_ends
+        if len(ends) != len(starts) or any(start + len(markup) > end for (start, markup), end in zip(starts, ends)):
+            raise ValueError("У существующих кнопок нарушена разметка. Укажите точное место вставки.")
+        rendered_ends = [source.index(">", end) + 1 for end in ends]
+        if any(source[end:start].strip() for end, (start, _) in zip(rendered_ends, starts[1:])):
+            raise ValueError("На странице несколько групп кнопок. После какой группы добавить новые?")
+        position = rendered_ends[-1]
+        if not label:
+            labels = {html.unescape(source[start + len(markup):end]).strip()
+                      for (start, markup), end in zip(starts, ends)}
+            if len(labels) != 1 or any("<" in item or ">" in item for item in labels):
+                raise ValueError("У существующих кнопок разные подписи. Какой текст написать на новых?")
+            label = labels.pop()
     else:
-        tag = markup[:name_end] + " " + assignment + markup[name_end:]
-    return {page: source[:start] + tag + source[start + len(markup):]}
+        label = label or "Кнопка"
+    ids = [f' id="{name}"' for name in names] if names else [""] * count
+    buttons = "\n".join(f'<button type="button"{item}>{html.escape(label)}</button>' for item in ids)
+    return source[:position] + "\n" + buttons + "\n" + source[position:]
+
+
+def _color_all_buttons(page, doc, source, color):
+    if not color:
+        raise ValueError("Укажите стандартный цвет или его HEX-код.")
+    buttons = [
+        item for item in doc.tags
+        if item[0] == "button" or (item[0] == "input" and (item[1].get("type") or "").lower() in {"button", "submit", "reset"})
+    ]
+    if not buttons:
+        raise ValueError(f"В HTML страницы {page} нет кнопок. Укажите, где формируются кнопки, которые нужно перекрасить.")
+    declaration = f"background-color: {color};"
+    updated = source
+    for _, attrs, start, markup in reversed(buttons):
+        previous = (attrs.get("style") or "").rstrip()
+        if previous.endswith(declaration):
+            continue
+        separator = "" if not previous else (" " if previous.endswith(";") else "; ")
+        tag = _set_attribute(markup, "style", previous + separator + declaration)
+        updated = updated[:start] + tag + updated[start + len(markup):]
+    return {page: updated} if updated != source else {}
+
+
+def _insert_text_element(edit, doc, files):
+    source = files[edit.page]
+    label = html.escape(edit.label)
+    if edit.tag == "a":
+        if edit.destination not in files:
+            raise ValueError("Укажите существующую страницу, на которую должна вести ссылка.")
+        if doc.has_base:
+            raise ValueError("У страницы настроен базовый URL. Укажите точный адрес ссылки.")
+        href = quote(posixpath.relpath(edit.destination, posixpath.dirname(edit.page) or "."), safe="/.")
+        markup = f'<a href="{href}">{label}</a>'
+    elif edit.destination:
+        raise ValueError("Для перехода на другую страницу попросите добавить ссылку.")
+    elif edit.tag == "button":
+        markup = f'<button type="button">{label}</button>'
+    else:
+        markup = f"<{edit.tag}>{label}</{edit.tag}>"
+    position = doc.content_end(source)
+    return source[:position] + "\n" + markup + "\n" + source[position:]
 
 
 def _apply_color(edit, doc, files, color):

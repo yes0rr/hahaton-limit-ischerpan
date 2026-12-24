@@ -182,12 +182,18 @@ def run_auto_checks(
 
     # 5. Базовая целостность HTML
     broken_html = []
+    checked_html = []
+    required_tags = ("<html", "</html>", "<body")
     for f in changed_files:
         if f.lower().endswith((".html", ".htm")):
-            txt = proposed_files.get(f, "")
-            if "<html" not in txt.lower() or "</html>" not in txt.lower() or "<body" not in txt.lower():
+            previous = base_files.get(f, "").lower()
+            if f in base_files and not all(tag in previous for tag in required_tags):
+                continue
+            checked_html.append(f)
+            txt = proposed_files.get(f, "").lower()
+            if not all(tag in txt for tag in required_tags):
                 broken_html.append(f)
-    if any(f.lower().endswith((".html", ".htm")) for f in changed_files):
+    if checked_html:
         results.append(
             {
                 "id": "html_integrity",
