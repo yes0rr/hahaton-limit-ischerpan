@@ -185,7 +185,9 @@ _GIT_CACHE_TTL = 4.0
 # Состояние фоновых запусков агента: {task_id: {status, stage, error, started_at, finished_at, mode}}
 _AGENT_JOBS: dict = {}
 _AGENT_CANCEL_EVENTS: dict = {}
+_AGENT_ACTIVE_RUNS: set[int] = set()
 _AGENT_JOBS_LOCK = threading.Lock()
+_TASK_ACTION_LOCKS = tuple(threading.Lock() for _ in range(64))
 
 # Кеш идей Qwen по site_id и хешу файлов/истории правок
 _SUGGESTIONS_CACHE: dict = {}
@@ -334,7 +336,10 @@ def _set_agent_queue_state(task_id: int, info: dict):
         _AGENT_JOBS[task_id] = cur
 
 
-def _save_attempt_to_db(task: dict, mode: str, model_name: str, summary: str, proposed_files: dict, body: dict, model_input=None) -> dict:
+def _save_attempt_to_db(
+    task: dict, mode: str, model_name: str, summary: str,
+    proposed_files: dict, body: dict, model_input=None, cancel_ev: threading.Event | None = None,
+) -> dict:
     task_id = task["id"]
     slug = task.get("site_slug", PRIMARY_SITE_SLUG)
     next_num = len(task["attempts"]) + 1
@@ -369,36 +374,68 @@ def _save_attempt_to_db(task: dict, mode: str, model_name: str, summary: str, pr
         skip_llm=str(model_name or "").startswith("Правила"),
     )
 
-    att_num = insert_attempt(
-        task_id=task_id,
-        mode=mode,
-        model_name=model_name,
-        summary=summary,
-        changed_files=staged["changed_files"],
-        out_of_scope_files=staged["out_of_scope_files"],
-        proposed_files=staged["validated_files"],
-        diff_text=staged["diff_text"],
-        diff_files=staged["diff_files"],
-        auto_checks=auto_checks,
-        reviewer_notes=reviewer_notes,
-        base_files=ws_files,
-    )
-    update_task_fields(task_id, {"status": "review", "in_chat": True})
-    add_audit(
+    with _TASK_ACTION_LOCKS[task_id % len(_TASK_ACTION_LOCKS)]:
+        if cancel_ev is not None and cancel_ev.is_set():
+            cleanup_staging_attempt(task_id, next_num)
+            return get_task_detail(task_id)
+        att_num = insert_attempt(
+            task_id=task_id,
+            mode=mode,
+            model_name=model_name,
+            summary=summary,
+            changed_files=staged["changed_files"],
+            out_of_scope_files=staged["out_of_scope_files"],
+            proposed_files=staged["validated_files"],
+            diff_text=staged["diff_text"],
+            diff_files=staged["diff_files"],
+            auto_checks=auto_checks,
+            reviewer_notes=reviewer_notes,
+            base_files=ws_files,
+        )
+        update_task_fields(task_id, {"status": "review", "in_chat": True})
+        add_audit(
+            task_id,
+            "attempt_ready",
+            f"Агент ({model_name})",
+            f"Попытка #{att_num} готова к проверке: {summary}",
+            {
+                "changed_files": staged["changed_files"],
+                "out_of_scope_files": staged["out_of_scope_files"],
+                "attempt": att_num,
+                "base_hashes": {name: _file_digest(ws_files.get(name)) for name in staged["changed_files"]},
+            },
+        )
+        updated = get_task_detail(task_id)
+        updated["gate"] = evaluate_handover_gate(updated)
+        return updated
+
+
+def _reserve_editor_run(task: dict, mode: str, actor: str, uid: int):
+    task_id = task["id"]
+    next_num = len(task["attempts"]) + 1
+    if task_id in _AGENT_ACTIVE_RUNS:
+        raise _HttpError("Предыдущий запуск ещё останавливается. Повторите через несколько секунд.", 409)
+    _ensure_transition(task["status"], "in_progress")
+    cancel_ev = _reset_cancel_event(task_id)
+    _set_agent_job(
         task_id,
-        "attempt_ready",
-        f"Агент ({model_name})",
-        f"Попытка #{att_num} готова к проверке: {summary}",
-        {
-            "changed_files": staged["changed_files"],
-            "out_of_scope_files": staged["out_of_scope_files"],
-            "attempt": att_num,
-            "base_hashes": {name: _file_digest(ws_files.get(name)) for name in staged["changed_files"]},
-        },
+        status="running",
+        stage="Агент готовит правку в песочнице...",
+        error="",
+        reason="",
+        mode=mode,
+        attempt_num=next_num,
+        started_at=time.time(),
+        finished_at=None,
+        queued=False,
+        queue_position=0,
+        queue_size=0,
+        max_concurrent=ollama_queue.max_concurrent(),
     )
-    updated = get_task_detail(task_id)
-    updated["gate"] = evaluate_handover_gate(updated)
-    return updated
+    update_task_fields(task_id, {"status": "in_progress", "in_chat": True})
+    add_audit(task_id, "agent_started", f"{actor} → Агент", f"Запущена попытка #{next_num} (режим: {mode}).", user_id=uid)
+    _AGENT_ACTIVE_RUNS.add(task_id)
+    return cancel_ev
 
 
 def _execute_agent_job(
@@ -410,27 +447,11 @@ def _execute_agent_job(
     body: dict,
     actor: str,
     uid: int,
-    cancel_ev: threading.Event | None = None,
+    cancel_ev: threading.Event,
 ) -> dict:
     task_id = task["id"]
     slug = task.get("site_slug", PRIMARY_SITE_SLUG)
     next_num = len(task["attempts"]) + 1
-    if cancel_ev is None:
-        cancel_ev = _reset_cancel_event(task_id)
-    _set_agent_job(
-        task_id,
-        status="running",
-        stage="Агент готовит правку в песочнице...",
-        error="",
-        mode=mode,
-        attempt_num=next_num,
-        started_at=time.time(),
-        finished_at=None,
-        queued=False,
-        queue_position=0,
-        queue_size=0,
-        max_concurrent=ollama_queue.max_concurrent(),
-    )
     try:
         if _is_agent_cancelled(task_id, cancel_ev):
             cleanup_staging_attempt(task_id, next_num)
@@ -471,10 +492,10 @@ def _execute_agent_job(
             agent_res["files"],
             body,
             model_input=ws_files,
+            cancel_ev=cancel_ev,
         )
         if _is_agent_cancelled(task_id, cancel_ev):
             cleanup_staging_attempt(task_id, next_num)
-            update_task_fields(task_id, {"status": "confirmed"})
             return get_task_detail(task_id)
         _set_agent_job(
             task_id,
@@ -522,6 +543,9 @@ def _execute_agent_job(
             finished_at=time.time(),
         )
         raise _HttpError(err_msg, 504 if is_timeout else 502)
+    finally:
+        with _TASK_ACTION_LOCKS[task_id % len(_TASK_ACTION_LOCKS)]:
+            _AGENT_ACTIVE_RUNS.discard(task_id)
 
 
 def _file_digest(content):
@@ -2181,86 +2205,52 @@ class AppHandler(BaseHTTPRequestHandler):
                     return self._send_json(updated)
 
                 if action == "stop":
-                    task = get_task_detail(task_id)
-                    if not task:
-                        return self._send_json({"error": "Задача не найдена."}, 404)
-                    was_running = task["status"] == "in_progress"
-                    job = _get_agent_job(task_id)
-                    att_num = _cancel_agent_job(task_id)
-                    if att_num is None:
-                        att_num = len(task["attempts"]) + 1
-                    cleanup_staging_attempt(task_id, att_num)
-                    if was_running or (job and job.get("status") == "running"):
-                        if task["status"] == "in_progress":
+                    with _TASK_ACTION_LOCKS[task_id % len(_TASK_ACTION_LOCKS)]:
+                        task = get_task_detail(task_id)
+                        if not task:
+                            return self._send_json({"error": "Задача не найдена."}, 404)
+                        was_running = task["status"] == "in_progress"
+                        if was_running:
+                            _cancel_agent_job(task_id)
                             update_task_fields(task_id, {"status": "confirmed"})
-                        _set_agent_job(
-                            task_id,
-                            status="stopped",
-                            stage="Агент остановлен пользователем",
-                            error="",
-                            finished_at=time.time(),
-                            **_QUEUE_CLEARED,
-                        )
-                        add_audit(
-                            task_id,
-                            "agent_stopped",
-                            actor,
-                            "Агент остановлен пользователем. Песочница очищена, сайт не изменён.",
-                            user_id=uid,
-                        )
-                    fresh = get_task_detail(task_id)
-                    fresh["gate"] = evaluate_handover_gate(fresh)
-                    self._attach_agent_job(fresh)
-                    fresh["stopped"] = True
-                    return self._send_json(fresh)
+                            _set_agent_job(
+                                task_id, status="stopped", stage="Агент остановлен пользователем",
+                                error="", finished_at=time.time(), **_QUEUE_CLEARED,
+                            )
+                            add_audit(
+                                task_id, "agent_stopped", actor,
+                                "Агент остановлен пользователем. Сайт не изменён.", user_id=uid,
+                            )
+                        fresh = get_task_detail(task_id)
+                        fresh["gate"] = evaluate_handover_gate(fresh)
+                        self._attach_agent_job(fresh)
+                        fresh["stopped"] = was_running
+                        return self._send_json(fresh)
 
                 if action == "run-agent":
-                    if task["status"] not in ("confirmed", "rejected"):
-                        return self._send_json(
-                            {"error": f"Запуск агента доступен только для подтверждённой или отклонённой задачи (сейчас: «{task['status']}»)."},
-                            409,
-                        )
-                    gate = evaluate_handover_gate(task)
-                    if not gate["can_handover"]:
-                        return self._send_json({"error": "Передача агенту заблокирована: " + " ".join(gate["reasons"])}, 400)
-
-                    prev_status = task["status"]
-                    mode = body.get("mode", default_agent_mode())
-                    simulate_error = bool(body.get("simulate_error", False))
-                    rejection_comment = str(body.get("rejection_comment", "")).strip()
-                    if not rejection_comment and task["attempts"]:
-                        last_att = task["attempts"][-1]
-                        if last_att["decision"] == "rejected":
-                            rejection_comment = last_att.get("comment", "")
-
-                    next_num = len(task["attempts"]) + 1
-                    _ensure_transition(prev_status, "in_progress")
-                    update_task_fields(task_id, {"status": "in_progress", "in_chat": True})
-                    add_audit(
-                        task_id,
-                        "agent_started",
-                        f"{actor} -> Агент",
-                        f"Запущена попытка #{next_num} (режим: {mode}).",
-                        user_id=uid,
-                    )
+                    with _TASK_ACTION_LOCKS[task_id % len(_TASK_ACTION_LOCKS)]:
+                        task = get_task_detail(task_id)
+                        if not task:
+                            return self._send_json({"error": "Задача не найдена."}, 404)
+                        if task["status"] == "in_progress" and body.get("async"):
+                            return self._send_json(self._attach_agent_job(task), 202)
+                        if task["status"] not in ("confirmed", "rejected"):
+                            return self._send_json(
+                                {"error": f"Запуск агента сейчас недоступен. Статус задачи: «{task['status']}»."},
+                                409,
+                            )
+                        gate = evaluate_handover_gate(task)
+                        if not gate["can_handover"]:
+                            return self._send_json({"error": "Передача агенту заблокирована: " + " ".join(gate["reasons"])}, 400)
+                        prev_status = task["status"]
+                        mode = body.get("mode", default_agent_mode())
+                        simulate_error = bool(body.get("simulate_error", False))
+                        rejection_comment = str(body.get("rejection_comment", "")).strip()
+                        if not rejection_comment and task["attempts"] and task["attempts"][-1]["decision"] == "rejected":
+                            rejection_comment = task["attempts"][-1].get("comment", "")
+                        cancel_ev = _reserve_editor_run(task, mode, actor, uid)
 
                     if body.get("async"):
-                        cancel_ev = _reset_cancel_event(task_id)
-                        _set_agent_job(
-                            task_id,
-                            status="running",
-                            stage="Агент готовит правку в песочнице...",
-                            error="",
-                            mode=mode,
-                            attempt_num=next_num,
-                            started_at=time.time(),
-                            finished_at=None,
-                            queued=False,
-                            queue_position=0,
-                            queue_size=0,
-                            max_concurrent=ollama_queue.max_concurrent(),
-                        )
-
                         def _bg_worker():
                             try:
                                 _execute_agent_job(
@@ -2293,6 +2283,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         body=body,
                         actor=actor,
                         uid=uid,
+                        cancel_ev=cancel_ev,
                     )
                     return self._send_json(updated, 200)
 
@@ -2301,131 +2292,132 @@ class AppHandler(BaseHTTPRequestHandler):
                     sub_action = parts[5]
 
                     if sub_action == "accept":
-                        _ensure_transition(task["status"], "accepted")
-                        if not evaluate_handover_gate(task)["can_handover"]:
-                            return self._send_json({"error": "Принять можно только готовую попытку подтверждённой задачи."}, 409)
-                        att = get_attempt(task_id, att_num)
-                        if not att:
-                            return self._send_json({"error": "Попытка не найдена"}, 404)
-                        if att.get("decision") != "pending":
-                            return self._send_json(
-                                {"error": f"Попытка #{att_num} уже обработана (статус: {att.get('decision')})."},
-                                409,
+                        with _TASK_ACTION_LOCKS[task_id % len(_TASK_ACTION_LOCKS)]:
+                            task = get_task_detail(task_id)
+                            if not task:
+                                return self._send_json({"error": "Задача не найдена."}, 404)
+                            _ensure_transition(task["status"], "accepted")
+                            if not evaluate_handover_gate(task)["can_handover"]:
+                                return self._send_json({"error": "Принять можно только готовую попытку подтверждённой задачи."}, 409)
+                            att = get_attempt(task_id, att_num)
+                            if not att:
+                                return self._send_json({"error": "Попытка не найдена"}, 404)
+                            if att.get("decision") != "pending" or att_num != task["attempts"][-1]["number"]:
+                                return self._send_json(
+                                    {"error": f"Попытка #{att_num} уже обработана (статус: {att.get('decision')})."},
+                                    409,
+                                )
+                            baseline = next((
+                                item["details"].get("base_hashes", {}) for item in task["audit_log"]
+                                if item["event_type"] == "attempt_ready" and item["details"].get("attempt") == att_num
+                            ), {})
+                            working = read_workspace_files(site_slug=slug) if baseline else {}
+                            if any(_file_digest(working.get(name)) != digest for name, digest in baseline.items()):
+                                return self._send_json({"error": "После предпросмотра рабочий сайт уже изменился. Подготовьте новую попытку."}, 409)
+                            declared_files = [str(f).strip() for f in (task.get("files") or []) if str(f).strip()]
+                            att_out_of_scope = [str(f).strip() for f in (att.get("out_of_scope_files") or []) if str(f).strip()]
+                            if declared_files:
+                                declared_set = set(declared_files)
+                                changed_in_att = [str(f).strip() for f in (att.get("changed_files") or []) if str(f).strip()]
+                                extra_files = list(dict.fromkeys([
+                                    *att_out_of_scope,
+                                    *(f for f in changed_in_att if f not in declared_set),
+                                ]))
+                            else:
+                                extra_files = []
+                            if extra_files and not bool(body.get("confirm_extra_files")):
+                                return self._send_json(
+                                    {
+                                        "error": f"Правка затрагивает файлы вне карточки задачи ({', '.join(extra_files)}). Требуется отдельное подтверждение.",
+                                        "needs_extra_files_confirm": True,
+                                        "extra_files": extra_files,
+                                    },
+                                    409,
+                                )
+                            failed_checks = [
+                                item for item in att.get("auto_checks", [])
+                                if item.get("status") == "fail"
+                                and item.get("id", "").startswith(("css_structure", "price_integrity:", "preserve_cards:", "menu_link:"))
+                            ]
+                            if failed_checks:
+                                return self._send_json({"error": failed_checks[0]["detail"]}, 422)
+                            proposed = get_attempt_proposed_files(task_id, att_num)
+                            if not proposed:
+                                return self._send_json({"error": "Файлы попытки не найдены"}, 404)
+                            commit_hash, before_snap = commit_accepted_change(
+                                task_id, task["title"], proposed, site_slug=slug, author_name=actor
                             )
-                        baseline = next((
-                            item["details"].get("base_hashes", {}) for item in task["audit_log"]
-                            if item["event_type"] == "attempt_ready" and item["details"].get("attempt") == att_num
-                        ), {})
-                        working = read_workspace_files(site_slug=slug) if baseline else {}
-                        if any(_file_digest(working.get(name)) != digest for name, digest in baseline.items()):
-                            return self._send_json({"error": "После предпросмотра рабочий сайт уже изменился. Подготовьте новую попытку."}, 409)
-                        declared_files = [str(f).strip() for f in (task.get("files") or []) if str(f).strip()]
-                        att_out_of_scope = [str(f).strip() for f in (att.get("out_of_scope_files") or []) if str(f).strip()]
-                        if declared_files:
-                            declared_set = set(declared_files)
-                            changed_in_att = [str(f).strip() for f in (att.get("changed_files") or []) if str(f).strip()]
-                            extra_files = list(dict.fromkeys([
-                                *att_out_of_scope,
-                                *(f for f in changed_in_att if f not in declared_set),
-                            ]))
-                        else:
-                            extra_files = []
-                        if extra_files and not bool(body.get("confirm_extra_files")):
-                            return self._send_json(
+                            update_attempt_decision(task_id, att_num, "accepted", body.get("comment", ""))
+                            mark_attempt_files_applied(task_id, att_num, before_snapshot=before_snap)
+                            update_task_fields(
+                                task_id,
                                 {
-                                    "error": f"Правка затрагивает файлы вне карточки задачи ({', '.join(extra_files)}). Требуется отдельное подтверждение.",
-                                    "needs_extra_files_confirm": True,
-                                    "extra_files": extra_files,
+                                    "status": "accepted",
+                                    "accepted_commit_hash": commit_hash,
+                                    "before_snapshot": before_snap,
                                 },
-                                409,
                             )
-                        failed_checks = [
-                            item for item in att.get("auto_checks", [])
-                            if item.get("status") == "fail"
-                            and item.get("id", "").startswith(("css_structure", "price_integrity:", "preserve_cards:", "menu_link:"))
-                        ]
-                        if failed_checks:
-                            return self._send_json({"error": failed_checks[0]["detail"]}, 422)
-                        proposed = get_attempt_proposed_files(task_id, att_num)
-                        if not proposed:
-                            return self._send_json({"error": "Файлы попытки не найдены"}, 404)
-                        commit_hash, before_snap = commit_accepted_change(
-                            task_id, task["title"], proposed, site_slug=slug, author_name=actor
-                        )
-                        update_attempt_decision(task_id, att_num, "accepted", body.get("comment", ""))
-                        mark_attempt_files_applied(task_id, att_num, before_snapshot=before_snap)
-                        update_task_fields(
-                            task_id,
-                            {
-                                "status": "accepted",
-                                "accepted_commit_hash": commit_hash,
-                                "before_snapshot": before_snap,
-                            },
-                        )
-                        _invalidate_git_cache(slug)
-                        extra_note = (
-                            f" Подтверждены файлы вне карточки: {', '.join(extra_files)}."
-                            if extra_files
-                            else ""
-                        )
-                        add_audit(
-                            task_id,
-                            "attempt_accepted",
-                            actor,
-                            f"Попытка #{att_num} ПРИНЯТА и применена к сайту (git commit {commit_hash}).{extra_note}",
-                            {"confirmed_extra_files": extra_files} if extra_files else None,
-                            user_id=uid,
-                        )
-                        updated = get_task_detail(task_id)
-                        updated["gate"] = evaluate_handover_gate(updated)
-                        return self._send_json(updated)
+                            _invalidate_git_cache(slug)
+                            extra_note = (
+                                f" Подтверждены файлы вне карточки: {', '.join(extra_files)}."
+                                if extra_files
+                                else ""
+                            )
+                            add_audit(
+                                task_id,
+                                "attempt_accepted",
+                                actor,
+                                f"Попытка #{att_num} ПРИНЯТА и применена к сайту (git commit {commit_hash}).{extra_note}",
+                                {"confirmed_extra_files": extra_files} if extra_files else None,
+                                user_id=uid,
+                            )
+                            updated = get_task_detail(task_id)
+                            updated["gate"] = evaluate_handover_gate(updated)
+                            return self._send_json(updated)
 
                     if sub_action == "reject":
-                        _ensure_transition(task["status"], "rejected")
-                        att = get_attempt(task_id, att_num)
-                        if not att:
-                            return self._send_json({"error": f"Попытка #{att_num} не найдена."}, 404)
-                        if att.get("decision") != "pending":
-                            return self._send_json(
-                                {"error": f"Попытка #{att_num} уже обработана (статус: {att.get('decision')})."},
-                                409,
-                            )
                         comment = str(body.get("comment", "")).strip()
                         rerun_requested = bool(body.get("rerun", True))
-                        if not comment and rerun_requested:
-                            return self._send_json({"error": "Напишите комментарий, что нужно исправить агенту."}, 400)
-                        update_attempt_decision(task_id, att_num, "rejected", comment)
-                        update_task_fields(task_id, {"status": "rejected"})
-                        add_audit(
-                            task_id,
-                            "attempt_rejected",
-                            actor,
-                            (
-                                f"Попытка #{att_num} ОТКЛОНЕНА с комментарием: «{comment}»."
-                                if comment
-                                else f"Попытка #{att_num} ОТКЛОНЕНА без комментария."
-                            ),
-                            user_id=uid,
-                        )
-                        if rerun_requested:
+                        with _TASK_ACTION_LOCKS[task_id % len(_TASK_ACTION_LOCKS)]:
+                            task = get_task_detail(task_id)
+                            if not task:
+                                return self._send_json({"error": "Задача не найдена."}, 404)
+                            att = get_attempt(task_id, att_num)
+                            if not att:
+                                return self._send_json({"error": f"Попытка #{att_num} не найдена."}, 404)
+                            if att["decision"] == "rejected":
+                                task["gate"] = evaluate_handover_gate(task)
+                                return self._send_json(self._attach_agent_job(task))
+                            if att["decision"] != "pending" or att_num != task["attempts"][-1]["number"]:
+                                return self._send_json({"error": "Эта попытка уже закрыта. Откройте актуальную попытку."}, 409)
+                            _ensure_transition(task["status"], "rejected")
+                            if rerun_requested and not comment:
+                                return self._send_json({"error": "Напишите комментарий, что нужно исправить агенту."}, 400)
+                            if rerun_requested and not evaluate_handover_gate(task)["can_handover"]:
+                                return self._send_json({"error": "Подтвердите карточку задачи перед повторным запуском."}, 400)
+                            update_attempt_decision(task_id, att_num, "rejected", comment)
+                            update_task_fields(task_id, {"status": "rejected"})
+                            add_audit(
+                                task_id, "attempt_rejected", actor,
+                                f"Попытка #{att_num} отклонена с комментарием: «{comment}»." if comment
+                                else f"Попытка #{att_num} отклонена без комментария.",
+                                user_id=uid,
+                            )
                             fresh_task = get_task_detail(task_id)
-                            mode = body.get("mode", default_agent_mode())
-                            update_task_fields(task_id, {"status": "in_progress", "in_chat": True})
+                            if rerun_requested:
+                                mode = body.get("mode", default_agent_mode())
+                                cancel_ev = _reserve_editor_run(fresh_task, mode, actor, uid)
+
+                        if rerun_requested:
                             updated = _execute_agent_job(
-                                task=fresh_task,
-                                prev_status="rejected",
-                                mode=mode,
-                                simulate_error=False,
-                                rejection_comment=comment,
-                                body=body,
-                                actor=actor,
-                                uid=uid,
+                                task=fresh_task, prev_status="rejected", mode=mode,
+                                simulate_error=False, rejection_comment=comment,
+                                body=body, actor=actor, uid=uid, cancel_ev=cancel_ev,
                             )
                             return self._send_json(updated)
 
-                        updated = get_task_detail(task_id)
-                        updated["gate"] = evaluate_handover_gate(updated)
-                        return self._send_json(updated)
+                        fresh_task["gate"] = evaluate_handover_gate(fresh_task)
+                        return self._send_json(fresh_task)
 
                 if action == "rollback":
                     if task["status"] == "rolled_back":

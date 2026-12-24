@@ -367,6 +367,8 @@ class ConstructorChatAndStopTest(unittest.TestCase):
             self.assertTrue(stop_data.get("stopped"))
             self.assertEqual(stop_data["status"], "confirmed")
             self.assertEqual(stop_data["agent_job"]["status"], "stopped")
+            st_again, _ = self._req("POST", f"/api/tasks/{tid}/run-agent", {"async": True, "mode": "demo"})
+            self.assertEqual(st_again, 409)
 
             # Отпускаем фоновый поток и убеждаемся, что он не перезаписал статус и не создал попытку
             release_ev.set()
@@ -384,6 +386,57 @@ class ConstructorChatAndStopTest(unittest.TestCase):
         self.assertFalse(staging_att.exists())
         after_files = sb_mod.read_workspace_files(site_slug=sb_mod.PRIMARY_SITE_SLUG)
         self.assertEqual(before_files, after_files)
+
+
+    def test_failed_retry_keeps_rejection_and_allows_next_run(self):
+        st, created = self._req("POST", "/api/tasks", {"site_id": 1, "source_message": "Обнови заголовок"})
+        self.assertEqual(st, 201)
+        route = f"/api/tasks/{created['id']}"
+        st, _ = self._req("PUT", route, {
+            "title": "Обновить заголовок", "page": "index.html", "files": ["index.html"], "change": "Обновить заголовок",
+            "expected_result": "Новый заголовок", "acceptance_checks": ["Заголовок изменён"],
+            "human_confirmed": True,
+        })
+        self.assertEqual(st, 200)
+        before = sb_mod.read_workspace_files()["index.html"]
+        result = {
+            "model_name": "Правила (тест)",
+            "summary": "Проверка повтора",
+            "files": {"index.html": before + "\\n<!-- retry fixture -->"},
+        }
+        stages = []
+
+        def editor(**kwargs):
+            stages.append(kwargs["rejection_comment"])
+            if len(stages) == 2:
+                raise srv_mod.AgentError("Тестовая ошибка Ollama")
+            return result
+
+        with mock.patch.object(srv_mod, "run_editor_agent", side_effect=editor):
+            st, task = self._req("POST", route + "/run-agent", {"mode": "api"})
+            self.assertEqual(st, 200, task)
+            reject_route = route + "/attempts/1/reject"
+            st, _ = self._req("POST", reject_route, {"comment": "Сохрани оба блока", "rerun": True})
+            self.assertEqual(st, 422)
+            st, task = self._req("POST", reject_route, {"comment": "Дубликат", "rerun": True})
+            self.assertEqual(st, 200, task)
+            self.assertEqual(task["status"], "rejected")
+            self.assertEqual(task["attempts"][0]["comment"], "Сохрани оба блока")
+            self.assertEqual(task["agent_job"]["status"], "error")
+            self.assertEqual(len([a for a in task["audit_log"] if a["event_type"] == "attempt_rejected"]), 1)
+            st, task = self._req("POST", route + "/run-agent", {"mode": "api"})
+            self.assertEqual(st, 200, task)
+            self.assertEqual(task["status"], "review")
+            self.assertEqual([a["decision"] for a in task["attempts"]], ["rejected", "pending"])
+            self.assertEqual(stages, ["", "Сохрани оба блока", "Сохрани оба блока"])
+
+        latest_staging = sb_mod.SITE_STAGING_DIR / f"task_{created['id']}" / "attempt_2" / "index.html"
+        self.assertTrue(latest_staging.is_file())
+        st, current = self._req("POST", route + "/stop", {})
+        self.assertEqual(st, 200)
+        self.assertFalse(current["stopped"])
+        self.assertEqual(current["status"], "review")
+        self.assertTrue(latest_staging.is_file())
 
 
 if __name__ == "__main__":

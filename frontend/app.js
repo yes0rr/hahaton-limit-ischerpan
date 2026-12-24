@@ -2139,7 +2139,10 @@
   }
 
   async function refreshSingleTask(taskId) {
-    const fresh = await api("/api/tasks/" + encodeURIComponent(taskId));
+    return rememberTask(await api("/api/tasks/" + encodeURIComponent(taskId)));
+  }
+
+  function rememberTask(fresh) {
     // Задача другого сайта не должна попадать в список открытого сайта (утечка правок между сайтами).
     if (fresh && fresh.site_id != null && state.activeSiteId != null && Number(fresh.site_id) !== Number(state.activeSiteId)) {
       return fresh;
@@ -4088,19 +4091,20 @@
   async function handleStopAgent(taskId) {
     if (!taskId) return;
     try {
-      await api(`/api/tasks/${taskId}/stop`, {
+      const result = await api(`/api/tasks/${taskId}/stop`, {
         method: "POST",
         body: JSON.stringify({}),
       });
       state.runningTaskId = null;
       await loadServerState(state.activeSiteId, taskId);
-      toast("Агент остановлен, песочница очищена, сайт не изменён", "info");
+      toast(result.stopped ? "Агент остановлен. Сайт не изменён." : "Агент уже завершил работу.", "info");
     } catch (err) {
       toast((err && err.message) || "Не удалось остановить агента", "error");
     }
   }
 
   async function handleConfirmAndRun(task, simulateError = false) {
+    if (state.busy || state.runningTaskId) return;
     state.runningTaskId = task.id;
     agentLiveLocalStart = { taskId: task.id, at: Date.now() };
     agentLiveClock.delete(Number(task.id));
@@ -4122,7 +4126,7 @@
             async: true,
           }),
         });
-        let latest = startRes;
+        let latest = rememberTask(startRes);
         const t0 = Date.now();
         const MAX_POLL_SECONDS = 600;
         let hitPollLimit = false;
@@ -4303,27 +4307,34 @@
   }
 
   async function handleRejectAttempt(task, attNum, rerun) {
+    if (state.busy) return;
     const comment = state.rejectComment.trim();
-    // Комментарий обязателен только для отклонения с повторной попыткой, «Только отклонить» работает и без него
     if (!comment && rerun) {
       toast("Напишите комментарий, что нужно исправить", "error");
       return;
     }
-    await withBusy(rerun ? "Отклоняю и запускаю повторную попытку..." : "Отклоняю попытку...", async () => {
-      await api(`/api/tasks/${task.id}/attempts/${attNum}/reject`, {
-        method: "POST",
-        body: JSON.stringify({
-          ...buildApiPayload(),
-          comment,
-          rerun: Boolean(rerun),
-        }),
-      });
-      state.showRejectBox = false;
-      state.rejectComment = "";
-      await loadServerState(state.activeSiteId, task.id);
-      state.previewTab = "after";
-      toast(rerun ? "Вторая попытка готова к проверке" : "Попытка отклонена", "info");
+    const updated = await withBusy("Отклоняю попытку...", async () => {
+      try {
+        return rememberTask(await api(`/api/tasks/${task.id}/attempts/${attNum}/reject`, {
+          method: "POST",
+          body: JSON.stringify({ comment, rerun: false }),
+        }));
+      } catch (error) {
+        const fresh = await refreshSingleTask(task.id).catch(() => null);
+        const decision = fresh?.attempts?.find((attempt) => attempt.number === attNum)?.decision;
+        if (decision === "rejected") return fresh;
+        throw error;
+      }
     });
+    if (!updated) return;
+    state.showRejectBox = false;
+    state.rejectComment = "";
+    render({ preserveScroll: true });
+    if (rerun && updated.status === "rejected") {
+      await handleConfirmAndRun(updated);
+    } else if (!rerun) {
+      toast("Попытка отклонена", "info");
+    }
   }
 
   async function handleRollbackTask(task) {
@@ -4944,7 +4955,7 @@
       : "";
 
     let actionsHtml = "";
-    if (isLatest && task.status === "review") {
+    if (isLatest && task.status === "review" && att.decision === "pending") {
       actionsHtml = `
         <div class="proposal-actions">
           <button type="button" class="btn btn-green" id="btnAcceptAttempt" ${state.busy ? "disabled" : ""}>${ICONS.check}<span>Принять</span></button>
@@ -4956,7 +4967,7 @@
             <label for="rejectCommentInput" style="font-weight:600;font-size:12.5px">Комментарий агенту, что исправить</label>
             <textarea id="rejectCommentInput" class="textarea" rows="2" placeholder="Например: оставь ссылку прежней и не меняй другие кнопки">${esc(state.rejectComment)}</textarea>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button type="button" class="btn btn-blue btn-sm" id="btnRejectRerun" ${state.busy ? "disabled" : ""}>Отклонить и запустить 2-ю попытку</button>
+              <button type="button" class="btn btn-blue btn-sm" id="btnRejectRerun" ${state.busy ? "disabled" : ""}>Отклонить и запустить попытку №${att.number + 1}</button>
               <button type="button" class="btn btn-outline btn-sm" id="btnRejectOnly" ${state.busy ? "disabled" : ""}>Только отклонить</button>
             </div>
           </div>
@@ -5337,7 +5348,7 @@
           <div>
             <strong>Изменения не требуются:</strong> ${esc(infoReason)}
           </div>
-          ${canRetry ? `<button type="button" class="btn btn-outline btn-xs" id="btnRetryAgent" data-retry-task="${task.id}">Уточнить</button>` : ""}
+          ${canRetry ? `<button type="button" class="btn btn-outline btn-xs" id="btnRetryAgent" data-retry-task="${task.id}">Повторить</button>` : ""}
         </div>
       `;
     } else if (task && task.agent_job && (task.agent_job.status === "error" || task.agent_job.status === "timeout")) {
@@ -5353,6 +5364,14 @@
       `;
     }
 
+    if (!state.busy && task.status === "rejected" && !["error", "timeout"].includes(task.agent_job?.status)) {
+      bodyBlocks += `
+        <div class="alert-box info" role="status">
+          Попытка отклонена. Комментарий сохранён в истории задачи.
+          <button type="button" class="btn btn-outline btn-xs" id="btnRetryAgent" data-retry-task="${task.id}">Запустить новую попытку</button>
+        </div>
+      `;
+    }
     bodyBlocks += renderInlineChatError();
     return bodyBlocks;
   }
@@ -6286,7 +6305,8 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
     const t = String(msg || "");
     return t.includes("исходный фрагмент уже изменён или отсутствует")
       || t.includes("Эта правка уже есть на сайте")
-      || t.includes("Агент не внёс изменений в файлы сайта");
+      || t.includes("Агент не внёс изменений в файлы сайта")
+      || t.includes("Предложенные операции не меняют сайт");
   }
 
   // Последняя известная стадия фоновой задачи агента (для показа очереди к ИИ).
