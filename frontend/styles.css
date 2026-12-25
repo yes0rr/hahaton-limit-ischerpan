@@ -6906,3 +6906,8 @@ button:not(:disabled),
 .site-rail .brand-mark.sm.rail-home-btn:hover .brand-logo-img {
   filter: brightness(1.1) drop-shadow(0 0 6px rgba(37, 99, 235, 0.45));
 }
+
+/* Подпись под кнопкой «Войти в демо»: отступ от нижней границы кнопки (десктоп и мобилка) */
+.auth-page .auth-card p.auth-lead.demo-login-note {
+  margin-top: 12px;
+}
