@@ -3283,6 +3283,22 @@
       "    box.style.display = 'block';",
       "    return r;",
       "  }",
+      "  function labelSpotBusy(el, x, y) {",
+      "    var hit = document.elementFromPoint(x, y);",
+      "    if (!hit || isUiNode(hit) || hit === document.body || hit === document.documentElement) return false;",
+      "    if (hit === el || el.contains(hit)) return false;",
+      "    if (hit.contains(el)) return true;",
+      "    var txt = (hit.textContent || '').trim();",
+      "    return Boolean(txt) || /^(IMG|SVG|BUTTON|A|INPUT)$/.test(hit.tagName);",
+      "  }",
+      "  function placePickerLabel(el, r, lh, lw) {",
+      "    var px = Math.max(2, Math.min(window.innerWidth - 2, r.left + 8));",
+      "    var aboveBusy = r.top < lh + 6 || labelSpotBusy(el, px, Math.max(1, r.top - 6));",
+      "    if (!aboveBusy) return r.top - lh - 4;",
+      "    var belowBusy = window.innerHeight - r.bottom < lh + 6 || labelSpotBusy(el, px, Math.min(window.innerHeight - 2, r.bottom + 6));",
+      "    if (!belowBusy) return r.bottom + 4;",
+      "    return { left: Math.max(4, Math.min(r.right - lw - 4, window.innerWidth - lw - 4)), top: Math.max(4, r.top + Math.max(0, (r.height - lh) / 2)) };",
+      "  }",
       "  function updateHover(el) {",
       "    hoveredEl = el;",
       "    if (!active || isUiNode(el)) {",
@@ -3296,8 +3312,11 @@
       "    var tagStr = el.tagName.toLowerCase() + (el.id ? '#' + el.id : (el.classList && el.classList[0] ? '.' + el.classList[0] : ''));",
       "    label.textContent = txt ? (tagStr + ' · ' + txt) : tagStr;",
       "    label.style.display = 'block';",
-      "    var lx = Math.max(4, Math.min(r.left, window.innerWidth - 264));",
-      "    var ly = r.top >= 26 ? (r.top - 24) : Math.min(window.innerHeight - 24, r.bottom + 4);",
+      "    var lh = label.offsetHeight || 20;",
+      "    var lw = label.offsetWidth || 80;",
+      "    var lx = Math.max(4, Math.min(r.left, window.innerWidth - lw - 4));",
+      "    var ly = placePickerLabel(el, r, lh, lw);",
+      "    if (ly && typeof ly === 'object') { lx = ly.left; ly = ly.top; }",
       "    label.style.left = lx + 'px';",
       "    label.style.top = Math.max(4, ly) + 'px';",
       "  }",
@@ -4025,6 +4044,13 @@
       await reloadSiteIfActive(site.id, created.id, "Правки из конструктора разобраны на сайте «" + site.name + "»");
       return true;
     });
+    // На телефоне после «Отправить как задачу» возвращаем пользователя в чат, где появилась карточка.
+    // Даже если разбор карточки завершился ошибкой, её текст виден в чате, а не на превью.
+    if (window.innerWidth <= 1100) {
+      state.mobilePreviewOpen = false;
+      if (state.route !== "workspace") state.route = "workspace";
+      render();
+    }
     if (ok) toast("Задача из конструктора отправлена на проверку", "success");
   }
 
@@ -5358,6 +5384,13 @@
     return `<div class="response-time">Ответ за ${elapsed} с</div>`;
   }
 
+  // Те же обязательные проверки, при провале которых сервер отклоняет принятие (HTTP 422).
+  const BLOCKING_CHECK_PREFIXES = ["css_structure", "js_syntax", "price_integrity:", "preserve_cards:", "menu_link:"];
+  function blockingFailedChecks(att) {
+    const checks = Array.isArray(att && att.auto_checks) ? att.auto_checks : [];
+    return checks.filter((c) => c && c.status === "fail" && BLOCKING_CHECK_PREFIXES.some((p) => String(c.id || "").startsWith(p)));
+  }
+
   function renderProposalCard(task, att, isLatest) {
     const checks = Array.isArray(att.auto_checks) ? att.auto_checks : [];
     const notes = Array.isArray(att.reviewer_notes) ? att.reviewer_notes : [];
@@ -5399,10 +5432,11 @@
     if (isLatest && task.status === "review" && att.decision === "pending") {
       actionsHtml = `
         <div class="proposal-actions">
-          <button type="button" class="btn btn-green" id="btnAcceptAttempt" ${state.busy ? "disabled" : ""}>${ICONS.check}<span>Принять</span></button>
+          <button type="button" class="btn btn-green" id="btnAcceptAttempt" ${state.busy || blockingFailedChecks(att).length ? "disabled" : ""} ${blockingFailedChecks(att).length ? `title="Не пройдена обязательная проверка: ${esc(blockingFailedChecks(att)[0].title)}. Отклоните попытку или попросите агента исправить."` : ""}>${ICONS.check}<span>Принять</span></button>
           <button type="button" class="btn btn-outline" id="btnToggleReject" ${state.busy ? "disabled" : ""}>Отклонить</button>
           <button type="button" class="btn btn-ghost btn-sm" id="btnOpenManual"${agentLockAttrs(isTaskAgentWorking(task))}>Ручной агент</button>
         </div>
+        ${blockingFailedChecks(att).length ? `<div class="alert-box danger accept-blocked-note" style="margin:0 14px 10px">Принять нельзя: не пройдена обязательная проверка «${esc(blockingFailedChecks(att)[0].title)}». Отклоните попытку или попросите агента исправить.</div>` : ""}
         ${state.showRejectBox ? `
           <div class="reject-box">
             <label for="rejectCommentInput" style="font-weight:600;font-size:12.5px">Комментарий агенту, что исправить</label>

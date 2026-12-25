@@ -101,10 +101,18 @@ def css_structure_is_valid(css: str) -> bool:
     return depth == 0 and not inner and not tail
 
 
+_PRICE_VALUE = r"((?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,]\d+)?)"
+
+
+def _price_number(value: str) -> float:
+    return float(re.sub(r"[ \u00a0\u202f]", "", value).replace(",", "."))
+
+
 def _price_values(source: str):
-    prices = re.findall(r"<[^>]+\bclass\s*=\s*['\"][^'\"]*\bprice\b[^'\"]*['\"][^>]*>\s*(\d+(?:[.,]\d+)?)", source, re.I)
-    order = re.findall(r"\bdata-price\s*=\s*['\"](\d+(?:[.,]\d+)?)['\"]", source, re.I)
-    return [[float(value.replace(",", ".")) for value in group] for group in (prices, order)]
+    # Пробел внутри числа («8 500 ₽») считается разделителем тысяч, а не концом цены.
+    prices = re.findall(r"<[^>]+\bclass\s*=\s*['\"][^'\"]*\bprice\b[^'\"]*['\"][^>]*>\s*" + _PRICE_VALUE, source, re.I)
+    order = re.findall(r"\bdata-price\s*=\s*['\"]\s*" + _PRICE_VALUE + r"\s*['\"]", source, re.I)
+    return [[_price_number(value) for value in group] for group in (prices, order)]
 
 
 def _catalog_cards(source: str):
@@ -114,6 +122,60 @@ def _catalog_cards(source: str):
         if heading:
             title = unescape(re.sub(r"<[^>]+>", "", heading[1]))
             yield " ".join(title.casefold().split()), card
+
+
+_ALL_PAGES_RE = re.compile(
+    r"\b(?:на\s+)?всех\s+(?:\d+\s+)?(?:html[- ]?)?страниц\w*|\bвсе\s+(?:\d+\s+)?(?:html[- ]?)?страниц\w*"
+    r"|\bкажд\w+\s+страниц\w*|\ball\s+(?:\d+\s+)?pages\b",
+    re.I,
+)
+
+
+def _all_pages_coverage(task, base_files, proposed_files):
+    """Если задача явно касается всех страниц, проверяем, что заменяемый фрагмент не остался на других страницах.
+
+    Возвращает предупреждение (warn), а не ошибку: человек сам решает, принимать ли частичную правку.
+    """
+    text = " ".join(str(task.get(k) or "") for k in ("source_message", "change", "expected_result"))
+    if not _ALL_PAGES_RE.search(text):
+        return None
+    old_tokens = []
+    for m in re.finditer(r"[«\"]([^«»\"]{1,60})[»\"]\s*(?:на|→|->)\s*[«\"]([^«»\"]{1,60})[»\"]", text):
+        old_tokens.append(m.group(1).strip())
+    for m in re.finditer(r"\b(?:с|вместо)\s+(20\d{2})\s*(?:года?\s+)?(?:на|→|->)\s+20\d{2}\b", text, re.I):
+        old_tokens.append(m.group(1))
+    if not old_tokens:
+        years = re.findall(r"\b20\d{2}\b", text)
+        if len(years) >= 2 and years[0] != years[-1] and re.search(r"год|подвал|footer|©", text, re.I):
+            old_tokens.append(years[0])
+    old_tokens = [t for t in dict.fromkeys(old_tokens) if t]
+    if not old_tokens:
+        return None
+    site_after = {**base_files, **proposed_files}
+    leftovers = []
+    for token in old_tokens:
+        present = [
+            name for name, content in base_files.items()
+            if name.lower().endswith((".html", ".htm")) and token in content
+        ]
+        if len(present) < 2:
+            continue
+        missing = [name for name in present if token in (site_after.get(name) or "")]
+        if missing and len(missing) < len(present):
+            leftovers.append((token, missing, present))
+    if not leftovers:
+        return None
+    parts = [
+        f"«{token}» остался в {', '.join(missing)} (было на {len(present)} страницах)"
+        for token, missing, present in leftovers
+    ]
+    return {
+        "id": "all_pages_coverage",
+        "title": "Правка на всех страницах",
+        "status": "warn",
+        "detail": "Задача касается всех страниц, но " + "; ".join(parts) + ". Проверьте diff перед принятием.",
+    }
+
 
 
 def run_auto_checks(
@@ -175,6 +237,11 @@ def run_auto_checks(
                 "detail": "Агент изменил только файлы, заявленные в карточке задачи.",
             }
         )
+
+    # 2b. Задача «на всех страницах»: предупреждаем, если старый фрагмент остался на части страниц.
+    coverage = _all_pages_coverage(task, base_files, proposed_files)
+    if coverage:
+        results.append(coverage)
 
     # 3. Сохранность ключевых ссылок
     if "index.html" in changed_files and "lesson.html?id=" in base_files.get("index.html", ""):

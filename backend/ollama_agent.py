@@ -380,25 +380,35 @@ def _has_dangerous_script(raw: str) -> bool:
     return False
 
 
+_PRICE_NUMBER = r"[-−–]?(?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,]\d{1,2})?"
+_PRICE_END = r"(?!\d|[ \u00a0\u202f]\d)"
+
+
+def parse_price_number(raw: str) -> float:
+    """Число цены: пробел внутри «9 500» является разделителем тысяч."""
+    cleaned = re.sub(r"[ \u00a0\u202f]", "", str(raw))
+    return float(cleaned.replace("−", "-").replace("–", "-").replace(",", "."))
+
+
 def requested_price(message: str):
     if not re.search(r"\b(?:цен[ауые]|стоимост\w*|позици\w*|price)\b", message, re.I):
         return None
     # При формулировке «с 180 ₽ на 210 ₽» или «price to 250 rubles» берём целевую цену после предлога.
     target = re.search(
-        r"\b(?:на|до|to)\s+([−–-]?\d+(?:[.,]\d{1,2})?)(?:\s*(?:₽|руб(?:лей|ля|\.)?|rub(?:les?)?\b))?",
+        r"\b(?:на|до|to)\s+("+ _PRICE_NUMBER + r")" + _PRICE_END + r"(?:\s*(?:₽|руб(?:лей|ля|\.)?|rub(?:les?)?\b))?",
         message, re.I,
     )
     if target:
-        return float(target[1].replace("−", "-").replace("–", "-").replace(",", "."))
+        return parse_price_number(target[1])
     matches = re.findall(
-        r"(?<![\d.,])([−–-]?\d+(?:[.,]\d{1,2})?)\s*(?:₽|руб(?:лей|ля)?\b|rub(?:les?)?\b)",
+        r"(?<![\d.,])("+ _PRICE_NUMBER + r")" + _PRICE_END + r"\s*(?:₽|руб(?:лей|ля)?\b|rub(?:les?)?\b)",
         message, re.I,
     )
     if matches:
-        return float(matches[-1].replace("−", "-").replace("–", "-").replace(",", "."))
-    match = re.search(r"\b(?:цен[ауые]|стоимост\w*|price)\b[^.!?\n]{0,80}?\s(?:на|to)\s+([−–-]?\d+(?:[.,]\d{1,2})?)\s*[.!?]?\s*$", message, re.I)
+        return parse_price_number(matches[-1])
+    match = re.search(r"\b(?:цен[ауые]|стоимост\w*|price)\b[^.!?\n]{0,80}?\s(?:на|to)\s+("+ _PRICE_NUMBER + r")\s*[.!?]?\s*$", message, re.I)
     if match:
-        return float(match[1].replace("−", "-").replace("–", "-").replace(",", "."))
+        return parse_price_number(match[1])
     return None
 
 

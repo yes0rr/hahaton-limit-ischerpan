@@ -7092,3 +7092,120 @@ button:not(:disabled),
     grid-template-columns: 1fr !important;
   }
 }
+
+/* ===== МОБ-3: Конструктор, Выделитель и проверки ===== */
+
+/* Тап-зоны в Конструкторе и чипе элемента */
+@media (max-width: 1100px) {
+  .builder-top-bar .builder-seg-btn,
+  .builder-preview-toolbar .builder-seg-btn {
+    min-height: 40px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+  .preview-col.is-builder-mode .builder-exit-btn {
+    min-height: 40px;
+  }
+  .builder-panel .builder-link-btn {
+    min-height: 40px;
+    padding: 8px 4px;
+    display: inline-flex;
+    align-items: center;
+  }
+  .builder-color-field input[type="color"] {
+    width: 44px;
+    height: 40px;
+  }
+  .picker-chip-remove {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  /* Дубль заголовка «Конструктор»: в шапке мобильного оверлея он уже есть */
+  .shell.shell-mobile-ready .preview-col.mob-open.is-builder-mode .builder-panel .builder-title {
+    display: none;
+  }
+  .shell.shell-mobile-ready .preview-col.mob-open.is-builder-mode .builder-head {
+    justify-content: flex-end;
+  }
+}
+
+/* Низкий экран (клавиатура 390x520, альбомная ориентация): отдаём высоту ленте редактора и чата */
+@media (max-height: 580px) and (max-width: 1100px), (max-width: 1100px) {
+  body.mob-kbd-open .shell.shell-mobile-ready .preview-col.mob-open.is-builder-mode .builder-hints-box,
+  body.mob-kbd-open .shell.shell-mobile-ready .preview-col.mob-open.is-builder-mode .builder-panel .builder-title {
+    display: none;
+  }
+}
+@media (max-height: 580px) and (max-width: 1100px) {
+  .shell.shell-mobile-ready .preview-col.mob-open.is-builder-mode .builder-hints-box {
+    display: none;
+  }
+  .shell.shell-mobile-ready .preview-col.mob-open.is-builder-mode .builder-head {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+  .shell.shell-mobile-ready .preview-col.mob-open.is-builder-mode .builder-foot {
+    padding-top: 6px;
+    padding-bottom: 6px;
+    gap: 4px;
+  }
+}
+
+/* Альбомная ориентация телефона: превью слева, редактор справа */
+@media (orientation: landscape) and (max-height: 500px) and (min-width: 640px) and (max-width: 1100px) {
+  .shell.shell-mobile-ready .preview-col.mob-open .preview-builder-row.is-open {
+    flex-direction: row !important;
+    position: relative;
+  }
+  .shell.shell-mobile-ready .preview-col.mob-open .preview-builder-row.is-open .preview-stage,
+  .shell.shell-mobile-ready .preview-col.mob-open .preview-builder-row.is-open:not(.show-mobile-preview) .preview-stage,
+  .shell.shell-mobile-ready .preview-col.mob-open .preview-builder-row.is-open.show-mobile-preview .preview-stage {
+    position: relative !important;
+    inset: auto !important;
+    visibility: visible !important;
+    pointer-events: auto !important;
+    display: flex !important;
+    flex: 1 1 46% !important;
+    width: 46% !important;
+    min-width: 0 !important;
+    height: 100% !important;
+    min-height: 0 !important;
+  }
+  .shell.shell-mobile-ready .preview-col.mob-open .preview-builder-row.is-open .builder-panel:not(.hidden),
+  .shell.shell-mobile-ready .preview-col.mob-open .preview-builder-row.is-open.show-mobile-preview .builder-panel {
+    display: flex !important;
+    flex: 1 1 54% !important;
+    width: 54% !important;
+    max-height: none !important;
+    height: 100% !important;
+    min-height: 0 !important;
+    border-left: 1px solid var(--border);
+  }
+  .shell.shell-mobile-ready .preview-col.mob-open.is-builder-mode .builder-top-bar {
+    display: none !important;
+  }
+}
+
+/* Низкий экран: подвал Конструктора в одну строку, чтобы кнопка «Отправить как задачу» оставалась видна */
+@media (max-height: 580px) and (max-width: 1100px) {
+  .shell.shell-mobile-ready .preview-col.mob-open.is-builder-mode .builder-foot {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+  .shell.shell-mobile-ready .preview-col.mob-open.is-builder-mode .builder-foot-meta {
+    flex: 0 0 auto;
+  }
+  .shell.shell-mobile-ready .preview-col.mob-open.is-builder-mode .builder-foot .builder-link-btn {
+    min-height: 32px;
+    padding: 4px;
+  }
+  .shell.shell-mobile-ready .preview-col.mob-open.is-builder-mode .builder-foot .builder-send-btn {
+    flex: 1 1 auto;
+    width: auto;
+    min-height: 40px;
+  }
+  .shell.shell-mobile-ready .preview-col.mob-open.is-builder-mode .builder-foot .builder-diff-list {
+    flex: 1 1 100%;
+  }
+}
