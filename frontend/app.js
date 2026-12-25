@@ -650,17 +650,96 @@
   }
 
   // ===== TOASTS =====
-  function toast(msg, kind = "info") {
+  function toast(msg, kind = "info", extraClass = "") {
     const root = document.getElementById("toastRoot");
     if (!root) return;
     while (root.children.length >= 1) root.firstChild.remove();
     const el = document.createElement("div");
-    el.className = "toast " + kind;
+    el.className = "toast " + kind + (extraClass ? " " + extraClass : "");
     el.textContent = String(msg || "");
     root.appendChild(el);
     setTimeout(() => {
       el.remove();
     }, kind === "error" ? 9000 : 4200);
+  }
+
+
+  // ===== Уведомления о смене статуса работы агента =====
+  // Последняя известная фаза работы агента по task_id в памяти вкладки.
+  // Фазы: queued, running, review, error, stopped, other.
+  const agentNoticeSeen = new Map(); // taskId -> { phase, pos }
+  const agentNoticeSessionTasks = new Set(); // задачи, запущенные или остановленные в этой вкладке
+  let agentNoticePrimed = false; // первая загрузка списка задач только запоминает состояния
+
+  function agentNoticePhase(task) {
+    const job = task && task.agent_job;
+    if (!job) return { phase: "other", pos: 0 };
+    if (job.status === "running") {
+      if (isAgentJobQueued(task)) {
+        let pos = Number(job.queue_position) || 0;
+        if (!pos) {
+          const m = /позиция\s+(\d+)/i.exec(String(job.stage || ""));
+          if (m) pos = Number(m[1]) || 0;
+        }
+        return { phase: "queued", pos };
+      }
+      return { phase: "running", pos: 0 };
+    }
+    if (job.status === "stopped") return { phase: "stopped", pos: 0 };
+    if (job.status === "error" || job.status === "timeout") return { phase: "error", pos: 0 };
+    if (job.status === "done" && task.status === "review") return { phase: "review", pos: 0 };
+    return { phase: "other", pos: 0 };
+  }
+
+  function agentNoticeEligible(task) {
+    const id = Number(task.id);
+    if (agentNoticeSessionTasks.has(id)) return true;
+    if (state.runningTaskId != null && Number(state.runningTaskId) === id) return true;
+    return state.activeTaskId != null && Number(state.activeTaskId) === id;
+  }
+
+  function showAgentNotice(task, phase) {
+    const job = task.agent_job || {};
+    if (phase === "queued") {
+      const pos = agentNoticePhase(task).pos;
+      toast(pos > 0 ? "Задача в очереди на запуск (позиция " + pos + ")" : "Задача поставлена в очередь на запуск агента", "info", "agent-notice queued");
+    } else if (phase === "running") {
+      toast("Агент начал работу над правкой", "info", "agent-notice running");
+    } else if (phase === "review") {
+      // Уважаем настройку «Ответ агента готов».
+      if (state.settings && state.settings.notifyAgentReady === false) return;
+      toast("Агент подготовил изменения, можно проверить результат", "success", "agent-notice ready");
+    } else if (phase === "error") {
+      // «Нечего менять» не ошибка: для него остаётся отдельное спокойное уведомление.
+      if (isAgentNoChangeMessage(job.error)) return;
+      toast("Агенту не удалось завершить правку, подробности в чате", "error", "agent-notice failed");
+    } else if (phase === "stopped") {
+      toast("Работа агента остановлена", "info", "agent-notice stopped");
+    }
+  }
+
+  function observeAgentNotice(task) {
+    if (!task || task.id == null) return;
+    const id = Number(task.id);
+    const cur = agentNoticePhase(task);
+    const prev = agentNoticeSeen.get(id);
+    agentNoticeSeen.set(id, cur);
+    if (!agentNoticePrimed || !prev) return; // первичное знакомство с задачей: без уведомлений
+    if (prev.phase === cur.phase) {
+      // В очереди уведомляем повторно только при смене позиции.
+      if (cur.phase !== "queued" || prev.pos === cur.pos) return;
+    }
+    if (cur.phase === "other") return;
+    // «Начал работу» показываем только после очереди или запуска, а не при любом переходе.
+    if (cur.phase === "running" && !["queued", "other", "stopped", "error", "review"].includes(prev.phase)) return;
+    if (!agentNoticeEligible(task)) return;
+    showAgentNotice(task, cur.phase);
+  }
+
+  function observeAgentNotices(tasks) {
+    if (!Array.isArray(tasks)) return;
+    for (const t of tasks) observeAgentNotice(t);
+    agentNoticePrimed = true;
   }
 
   // Системные уведомления браузера (работают, когда включены «Напоминания о незавершённых задачах»).
@@ -978,6 +1057,7 @@
     }
     state.previewNonce = Date.now();
     saveLastNav();
+    observeAgentNotices(state.tasks);
     return true;
   }
 
@@ -1889,7 +1969,7 @@
         </div>
         <div class="field">
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600">
-            <input id="repositoryPrivate" type="checkbox" ${demo ? "disabled" : ""} />
+            <input id="repositoryPrivate" type="checkbox" class="s4s-check" ${demo ? "disabled" : ""} />
             Закрытый (приватный) репозиторий — указать токен доступа
           </label>
           ${demo ? '<small>Демо-аккаунт общий для посетителей, поэтому приватные репозитории здесь недоступны.</small>' : ""}
@@ -2120,7 +2200,7 @@
         <p>Новые коммиты будут загружены, если локальная копия не содержит неопубликованных правок. При расхождении работа остановится.</p>
         <div class="field">
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600">
-            <input id="syncPrivate" type="checkbox" />
+            <input id="syncPrivate" type="checkbox" class="s4s-check" />
             Закрытый репозиторий — указать токен доступа
           </label>
           <div id="syncTokenWrap" class="hidden" style="margin-top:8px">
@@ -2189,6 +2269,7 @@
   function rememberTask(fresh) {
     // Задача другого сайта не должна попадать в список открытого сайта (утечка правок между сайтами).
     if (fresh && fresh.site_id != null && state.activeSiteId != null && Number(fresh.site_id) !== Number(state.activeSiteId)) {
+      observeAgentNotice(fresh);
       return fresh;
     }
     const idx = state.tasks.findIndex((t) => t.id === fresh.id);
@@ -2197,6 +2278,7 @@
     } else {
       state.tasks.push(fresh);
     }
+    observeAgentNotice(fresh);
     return fresh;
   }
 
@@ -4161,8 +4243,15 @@
         body: JSON.stringify({}),
       });
       state.runningTaskId = null;
+      if (result.stopped) agentNoticeSessionTasks.add(Number(taskId));
       await loadServerState(state.activeSiteId, taskId);
-      toast(result.stopped ? "Агент остановлен. Сайт не изменён." : "Агент уже завершил работу.", "info");
+      // «Работа агента остановлена» показывает наблюдатель статусов, без второго уведомления.
+      if (!result.stopped) toast("Агент уже завершил работу.", "info");
+      else if ((agentNoticeSeen.get(Number(taskId)) || {}).phase !== "stopped") {
+        // Состояние не удалось перечитать: всё равно сообщаем об остановке один раз.
+        agentNoticeSeen.set(Number(taskId), { phase: "stopped", pos: 0 });
+        toast("Работа агента остановлена", "info", "agent-notice stopped");
+      }
     } catch (err) {
       toast((err && err.message) || "Не удалось остановить агента", "error");
     }
@@ -4181,6 +4270,7 @@
     }
     agentLaunchPending.add(launchId);
     state.runningTaskId = task.id;
+    agentNoticeSessionTasks.add(launchId);
     agentLiveLocalStart = { taskId: task.id, at: Date.now() };
     agentLiveClock.delete(Number(task.id));
     agentLiveStageByTask.delete(Number(task.id));
@@ -4260,7 +4350,7 @@
           // Пользователь ушёл на другой сайт: не трогаем его чат, только сообщаем о фоновой задаче.
           const bgName = siteNameById(runSiteId);
           const bgDone = !(latest && (latest.status === "in_progress" || (latest.agent_job && latest.agent_job.status === "running")));
-          if (bgDone) toast("Задача на сайте «" + (bgName || "другом") + "» завершила работу агента", "info");
+          // Итог работы агента показывает наблюдатель статусов (observeAgentNotice), без дубля.
           if (bgDone) showBrowserNotification("Агент завершил работу", "Задача на сайте «" + (bgName || "другом") + "» завершила работу агента.");
           return;
         }
@@ -4277,15 +4367,13 @@
             const htmlF = updated.files.find((f) => f.endsWith(".html"));
             if (htmlF) state.previewFile = htmlF;
           }
-          if (state.settings.notifyAgentReady) {
-            toast("Агент подготовил предложение, проверьте предпросмотр", "success");
-          }
+          // Уведомление «Агент подготовил изменения, можно проверить результат» показывает наблюдатель статусов.
           showBrowserNotification("Агент подготовил предложение", "Задача «" + (updated.title || updated.source_message || ("#" + updated.id)) + "» ждёт вашей проверки.");
         } else if (updated && updated.agent_job && (updated.agent_job.status === "error" || updated.agent_job.status === "timeout")) {
           if (isAgentNoChangeMessage(updated.agent_job.error)) {
             toast("Изменения не требуются: " + updated.agent_job.error, "info");
           } else {
-            toast(updated.agent_job.error || "Ошибка запуска агента. Нажмите «Повторить».", "error");
+            // Уведомление «Агенту не удалось завершить правку, подробности в чате» показывает наблюдатель статусов.
             showBrowserNotification("Агенту нужно ваше внимание", updated.agent_job.error || "Ошибка запуска агента.");
           }
         }
@@ -5678,11 +5766,11 @@
               <select class="preview-select" id="previewFileSel" aria-label="Страница">
                 ${previewFileList.map((f) => `<option value="${esc(f)}" ${f === state.previewFile ? "selected" : ""}>${esc(f)}</option>`).join("")}
               </select>
+              <select class="preview-select" id="previewWidthSel" aria-label="Ширина">
+                <option value="375" ${state.previewWidth === "375" ? "selected" : ""}>Вид с телефона</option>
+                <option value="full" ${state.previewWidth === "full" ? "selected" : ""}>Обычный вид</option>
+              </select>
               ${!state.builderActive ? `
-                <select class="preview-select" id="previewWidthSel" aria-label="Ширина">
-                  <option value="375" ${state.previewWidth === "375" ? "selected" : ""}>Вид с телефона</option>
-                  <option value="full" ${state.previewWidth === "full" ? "selected" : ""}>Обычный вид</option>
-                </select>
                 <button type="button" class="btn btn-outline btn-xs preview-fs-btn" id="btnPreviewFullscreen" title="${state.previewFullscreen ? "Выйти из полноэкранного режима (Esc)" : "Открыть предпросмотр на весь экран"}">${state.previewFullscreen ? "Свернуть" : "На весь экран"}</button>
               ` : `
                 <button type="button" class="btn btn-outline btn-xs builder-exit-btn" id="btnExitBuilder" title="Выйти из режима конструктора">✕ Выйти</button>
@@ -7388,7 +7476,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
             </div>
             <div class="field">
               <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600">
-                <input id="siteSettingsPrivate" type="checkbox" ${demo ? "disabled" : ""} />
+                <input id="siteSettingsPrivate" type="checkbox" class="s4s-check" ${demo ? "disabled" : ""} />
                 Закрытый (приватный) репозиторий — указать токен доступа
               </label>
               <div id="siteSettingsTokenWrap" class="hidden" style="margin-top:8px">

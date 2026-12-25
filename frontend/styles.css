@@ -1934,6 +1934,26 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .toast.error { background: #b91c1c; }
 .toast.success { background: #047857; }
 
+/* Уведомления о статусе работы агента: спокойная палитра в светлой и тёмной теме. */
+.toast.agent-notice {
+  background: #f8fafc;
+  color: #1e293b;
+  border: 1px solid #cbd5e1;
+  border-left: 4px solid #64748b;
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.12);
+}
+.toast.agent-notice.queued { border-left-color: #d97706; background: #fffbeb; color: #78350f; border-color: #fde68a; }
+.toast.agent-notice.running { border-left-color: #2563eb; background: #eff6ff; color: #1e3a8a; border-color: #bfdbfe; }
+.toast.agent-notice.ready { border-left-color: #059669; background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
+.toast.agent-notice.failed { border-left-color: #dc2626; background: #fef2f2; color: #7f1d1d; border-color: #fecaca; }
+.toast.agent-notice.stopped { border-left-color: #64748b; background: #f1f5f9; color: #334155; border-color: #cbd5e1; }
+[data-theme="dark"] .toast.agent-notice { background: #162033; color: #e2e8f0; border-color: #334155; box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35); }
+[data-theme="dark"] .toast.agent-notice.queued { background: #2a2113; color: #fcd9a0; border-color: #5b4520; border-left-color: #d97706; }
+[data-theme="dark"] .toast.agent-notice.running { background: #132542; color: #bfdbfe; border-color: #274472; border-left-color: #3b82f6; }
+[data-theme="dark"] .toast.agent-notice.ready { background: #0c2a22; color: #a7f3d0; border-color: #1f5142; border-left-color: #10b981; }
+[data-theme="dark"] .toast.agent-notice.failed { background: #2d1618; color: #fecaca; border-color: #5f2626; border-left-color: #ef4444; }
+[data-theme="dark"] .toast.agent-notice.stopped { background: #1b2433; color: #cbd5e1; border-color: #334155; border-left-color: #94a3b8; }
+
 @media (max-width: 1200px) {
   .preview-col { width: 380px; }
   .tasks-col { width: 220px; }
@@ -5715,7 +5735,28 @@ body.mobile-drawer-open { overflow: hidden; }
 
 .builder-exit-btn {
   font-weight: 700;
-  border-color: var(--border-strong);
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+.builder-exit-btn:hover:not(:disabled) {
+  background: #b91c1c;
+  border-color: #b91c1c;
+  color: #ffffff;
+}
+.builder-exit-btn:focus-visible {
+  outline: 2px solid #f87171;
+  outline-offset: 2px;
+}
+[data-theme="dark"] .builder-exit-btn {
+  background: #b91c1c;
+  border-color: #ef4444;
+  color: #ffffff;
+}
+[data-theme="dark"] .builder-exit-btn:hover:not(:disabled) {
+  background: #dc2626;
+  border-color: #f87171;
+  color: #ffffff;
 }
 
 .builder-top-bar {
@@ -5947,4 +5988,53 @@ body.mobile-drawer-open { overflow: hidden; }
     white-space: normal;
     line-height: 1.2;
   }
+}
+
+/* Кастомный чекбокс «Закрытый (приватный) репозиторий» в стиле Site4Sites. */
+input[type="checkbox"].s4s-check {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border: 1.5px solid #94a3b8;
+  border-radius: 5px;
+  background: #ffffff;
+  cursor: pointer;
+  display: inline-grid;
+  place-content: center;
+  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+input[type="checkbox"].s4s-check::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  transform: scale(0);
+  transition: transform 0.12s ease-in-out;
+  background: #ffffff;
+  clip-path: polygon(14% 44%, 0 59%, 40% 100%, 100% 18%, 84% 4%, 38% 68%);
+}
+input[type="checkbox"].s4s-check:hover:not(:disabled) { border-color: #2563eb; }
+input[type="checkbox"].s4s-check:checked {
+  background: #2563eb;
+  border-color: #2563eb;
+}
+input[type="checkbox"].s4s-check:checked::before { transform: scale(1); }
+input[type="checkbox"].s4s-check:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.28);
+}
+input[type="checkbox"].s4s-check:disabled { opacity: 0.5; cursor: not-allowed; }
+[data-theme="dark"] input[type="checkbox"].s4s-check {
+  background: #162033;
+  border-color: #475569;
+}
+[data-theme="dark"] input[type="checkbox"].s4s-check:hover:not(:disabled) { border-color: #60a5fa; }
+[data-theme="dark"] input[type="checkbox"].s4s-check:checked {
+  background: #3b82f6;
+  border-color: #3b82f6;
+}
+[data-theme="dark"] input[type="checkbox"].s4s-check:focus-visible {
+  box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.35);
 }
