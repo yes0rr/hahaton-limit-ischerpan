@@ -6881,3 +6881,28 @@ button:not(:disabled),
     transition-duration: .01ms !important;
   }
 }
+
+/* New S4S brand icon: the image carries its own gradient and rounded corners */
+.brand-mark,
+.mob-brand-mark {
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+  overflow: visible;
+}
+.brand-logo-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.site-rail .brand-mark.sm.rail-home-btn:hover {
+  box-shadow: none;
+  filter: none;
+}
+.site-rail .brand-mark.sm.rail-home-btn:hover .brand-logo-img {
+  filter: brightness(1.1) drop-shadow(0 0 6px rgba(37, 99, 235, 0.45));
+}

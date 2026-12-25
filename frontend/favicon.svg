@@ -1,13 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Site4Sites">
-  <title>Site4Sites</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="0.574" y2="0.819">
-      <stop offset="0" stop-color="#168fff"/>
-      <stop offset="1" stop-color="#0861ea"/>
+    <linearGradient id="brand" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2597ff"/>
+      <stop offset="1" stop-color="#0758eb"/>
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="16.94" ry="16.94" fill="url(#g)"/>
-  <g fill="#ffffff" transform="translate(3.024 42.149) scale(0.01416 -0.01416)">
-    <path transform="translate(0 0)" d="M704 -24Q498 -24 355.0 36.0Q212 96 138.0 212.5Q64 329 64 496H457Q460 436 491.5 393.0Q523 350 578.5 327.0Q634 304 709 304Q775 304 824.0 320.5Q873 337 900.5 366.5Q928 396 928 435Q928 471 902.0 498.0Q876 525 822.0 545.0Q768 565 684 581L536 609Q320 650 206.0 761.0Q92 872 92 1038Q92 1180 169.0 1287.0Q246 1394 383.0 1454.0Q520 1514 701 1514Q887 1514 1021.0 1455.0Q1155 1396 1229.0 1285.0Q1303 1174 1308 1018H926Q919 1096 860.5 1141.0Q802 1186 709 1186Q651 1186 606.0 1169.5Q561 1153 535.5 1124.5Q510 1096 510 1058Q510 1022 533.0 997.0Q556 972 605.5 953.5Q655 935 732 921L852 899Q980 875 1072.5 838.0Q1165 801 1224.0 748.0Q1283 695 1311.0 625.0Q1339 555 1339 466Q1339 310 1264.5 200.5Q1190 91 1048.0 33.5Q906 -24 704 -24Z"/><path transform="translate(1300.6 0)" d="M64 288V602L671 1490H934V1118H791.2801418439716L439 596.2148337595908V594H1348V288ZM792 0V384V522V1490H1182V0Z"/><path transform="translate(2612.2 0)" d="M704 -24Q498 -24 355.0 36.0Q212 96 138.0 212.5Q64 329 64 496H457Q460 436 491.5 393.0Q523 350 578.5 327.0Q634 304 709 304Q775 304 824.0 320.5Q873 337 900.5 366.5Q928 396 928 435Q928 471 902.0 498.0Q876 525 822.0 545.0Q768 565 684 581L536 609Q320 650 206.0 761.0Q92 872 92 1038Q92 1180 169.0 1287.0Q246 1394 383.0 1454.0Q520 1514 701 1514Q887 1514 1021.0 1455.0Q1155 1396 1229.0 1285.0Q1303 1174 1308 1018H926Q919 1096 860.5 1141.0Q802 1186 709 1186Q651 1186 606.0 1169.5Q561 1153 535.5 1124.5Q510 1096 510 1058Q510 1022 533.0 997.0Q556 972 605.5 953.5Q655 935 732 921L852 899Q980 875 1072.5 838.0Q1165 801 1224.0 748.0Q1283 695 1311.0 625.0Q1339 555 1339 466Q1339 310 1264.5 200.5Q1190 91 1048.0 33.5Q906 -24 704 -24Z"/>
+  <rect x="1" y="1" width="62" height="62" rx="18" fill="url(#brand)"/>
+  <rect x="2" y="2" width="60" height="60" rx="17" fill="none" stroke="#ffffff" stroke-opacity=".14" stroke-width="2"/>
+  <g transform="translate(31.3 31.3) skewX(-5) scale(1 1.2)">
+    <text x="0" y="0" text-anchor="middle" dominant-baseline="central" fill="#ffffff" font-family="Arial, Helvetica, sans-serif" font-size="23" font-weight="800" letter-spacing="-1.6">S4S</text>
   </g>
 </svg>

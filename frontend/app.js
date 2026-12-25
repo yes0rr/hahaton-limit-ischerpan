@@ -4767,7 +4767,7 @@
       <div class="auth-page" data-scroll-key="auth-page">
         <header class="auth-header">
           <div class="brand">
-            <div class="brand-mark">S4S</div>
+            <div class="brand-mark"><img class="brand-logo-img" src="/favicon.svg?v=2" alt="" aria-hidden="true" draggable="false" /></div>
             <div>
               <div class="brand-title">Site4Sites</div>
               <div class="brand-sub">Агент правок сайтов</div>
@@ -5143,7 +5143,7 @@
     return `
       <aside class="sidebar" data-scroll-key="sidebar">
         <button type="button" class="brand brand-home-btn" data-brand-home="1" aria-label="Site4Sites">
-          <div class="brand-mark sm">S4S</div>
+          <div class="brand-mark sm"><img class="brand-logo-img" src="/favicon.svg?v=2" alt="" aria-hidden="true" draggable="false" /></div>
           <div>
             <div class="brand-title" style="font-size:15px">Site4Sites</div>
             <div class="brand-sub">Агент правок сайтов</div>
@@ -5201,7 +5201,7 @@
           <span class="mob-hamb"><i></i><i></i><i></i></span>
         </button>
         <button type="button" class="mob-brand-btn" data-brand-home="1" aria-label="Site4Sites">
-          <span class="mob-brand-mark">S4S</span>
+          <span class="mob-brand-mark"><img class="brand-logo-img" src="/favicon.svg?v=2" alt="" aria-hidden="true" draggable="false" /></span>
           <span class="mob-brand-name">Site4Sites</span>
         </button>
         <div class="mob-topbar-right">
@@ -5904,7 +5904,7 @@
       <div class="shell shell-mobile-ready ${state.builderActive ? "builder-open" : ""}" data-scroll-key="shell">
         ${renderMobileTopbar(true)}
         <nav class="site-rail" aria-label="Сайты и навигация">
-          <button type="button" class="brand-mark sm rail-home-btn" data-brand-home="1" title="Site4Sites" aria-label="Site4Sites">S4S</button>
+          <button type="button" class="brand-mark sm rail-home-btn" data-brand-home="1" title="Site4Sites" aria-label="Site4Sites"><img class="brand-logo-img" src="/favicon.svg?v=2" alt="" aria-hidden="true" draggable="false" /></button>
           <div class="profile-trigger">
             <button type="button" style="border:none;background:none;padding:0" id="profileTriggerBtn" title="Профиль">
               ${renderAvatar()}
