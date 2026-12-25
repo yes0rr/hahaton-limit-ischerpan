@@ -6742,31 +6742,26 @@ details.workspace-action-menu[open] .workspace-action-items > *:nth-child(4) { a
   from { opacity: .72; }
   to { opacity: 1; }
 }
-.app-root.view-entering { animation: s4s-view-enter 190ms ease-out both; }
-.view-entering .nav-list > .nav-item,
+.app-root.view-entering,
+.page-main.view-entering { animation: s4s-view-enter 190ms ease-out both; }
 .view-entering .settings-wrap > .settings-card,
 .view-entering .sites-list > .site-row,
 .view-entering .tasks-list > .task-row,
 .view-entering .rail-sites > .rail-site {
   animation: s4s-list-reveal 360ms cubic-bezier(.2,.75,.25,1) both;
 }
-.view-entering .nav-list > .nav-item:nth-child(1),
 .view-entering .settings-wrap > .settings-card:nth-child(1),
 .view-entering .sites-list > .site-row:nth-child(1),
 .view-entering .tasks-list > .task-row:nth-child(1),
 .view-entering .rail-sites > .rail-site:nth-child(1) { animation-delay: 35ms; }
-.view-entering .nav-list > .nav-item:nth-child(2),
 .view-entering .settings-wrap > .settings-card:nth-child(2),
 .view-entering .sites-list > .site-row:nth-child(2),
 .view-entering .tasks-list > .task-row:nth-child(2),
 .view-entering .rail-sites > .rail-site:nth-child(2) { animation-delay: 85ms; }
-.view-entering .nav-list > .nav-item:nth-child(3),
 .view-entering .settings-wrap > .settings-card:nth-child(3),
 .view-entering .sites-list > .site-row:nth-child(3),
 .view-entering .tasks-list > .task-row:nth-child(3),
 .view-entering .rail-sites > .rail-site:nth-child(3) { animation-delay: 135ms; }
-.view-entering .nav-list > .nav-item:nth-child(4),
-.view-entering .settings-wrap > .settings-card:nth-child(4),
 .view-entering .sites-list > .site-row:nth-child(4),
 .view-entering .tasks-list > .task-row:nth-child(4),
 .view-entering .rail-sites > .rail-site:nth-child(4) { animation-delay: 185ms; }

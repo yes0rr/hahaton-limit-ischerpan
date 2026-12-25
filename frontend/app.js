@@ -562,7 +562,8 @@
       return;
     }
     const targetRoute = APP_ROUTES.has(h) ? h : "workspace";
-    if (opts.fromHashChange && targetRoute !== state.route && isSettingsDirty()) {
+    const routeChanged = targetRoute !== state.route;
+    if (opts.fromHashChange && routeChanged && isSettingsDirty()) {
       const prevRoute = state.route;
       setHashRoute(prevRoute, true);
       guardUnsavedSettings(() => {
@@ -573,13 +574,13 @@
       return;
     }
     if (APP_ROUTES.has(h)) {
-      if (state.route !== h) state.settingsDraft = null;
+      if (routeChanged) state.settingsDraft = null;
       state.route = h;
     } else {
       state.route = "workspace";
       setHashRoute("workspace", true);
     }
-    if (opts.renderNow) render();
+    if (opts.renderNow && routeChanged) render();
   }
 
   function navigateTo(target, opts = {}) {
@@ -7036,6 +7037,26 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
     if (input) input.classList.toggle("has-clear", Boolean(raw));
   }
 
+  function tryPatchStandardRouteKeepingSidebar(app, newHtml) {
+    const currentShell = app && app.querySelector(":scope > .shell");
+    const currentSidebar = currentShell && currentShell.querySelector(":scope > .sidebar");
+    if (!currentSidebar) return false;
+
+    const nextRoot = document.createElement("div");
+    nextRoot.innerHTML = newHtml;
+    const nextShell = nextRoot.querySelector(":scope > .shell");
+    const nextSidebar = nextShell && nextShell.querySelector(":scope > .sidebar");
+    if (!nextSidebar) return false;
+
+    // Keep the existing sidebar mounted; only the page content is replaced.
+    const focusedControl = currentSidebar.contains(document.activeElement) ? document.activeElement : null;
+    if (!state.profileMenuOpen) currentSidebar.querySelector(".profile-menu")?.remove();
+    nextSidebar.replaceWith(currentSidebar);
+    app.replaceChildren(...Array.from(nextRoot.childNodes));
+    if (focusedControl && document.contains(focusedControl)) focusedControl.focus({ preventScroll: true });
+    return true;
+  }
+
   function render(opts = {}) {
     saveLastNav();
     document.body.classList.toggle("mobile-drawer-open", Boolean(state.mobileMenuOpen && state.profile));
@@ -7057,12 +7078,12 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
       return;
     }
 
-    if (state.route === "sites") {
-      app.innerHTML = renderMySites() + renderMobileDrawer();
-    } else if (state.route === "profile") {
-      app.innerHTML = renderProfile() + renderMobileDrawer();
-    } else if (state.route === "settings") {
-      app.innerHTML = renderSettings() + renderMobileDrawer();
+    if (state.route === "sites" || state.route === "profile" || state.route === "settings") {
+      const standardRoutes = new Set(["sites", "profile", "settings"]);
+      const previousRoute = previousViewKey.startsWith("app:") ? previousViewKey.slice(4) : "";
+      const pageHtml = (state.route === "sites" ? renderMySites() : state.route === "profile" ? renderProfile() : renderSettings()) + renderMobileDrawer();
+      const keepSidebar = previousRoute !== state.route && standardRoutes.has(previousRoute) && standardRoutes.has(state.route);
+      if (!keepSidebar || !tryPatchStandardRouteKeepingSidebar(app, pageHtml)) app.innerHTML = pageHtml;
     } else {
       const wsHtml = renderWorkspace() + renderMobileDrawer();
       const sameWorkspace = savedScroll.viewKey === "app:workspace";
@@ -7098,16 +7119,23 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
     const nextRoute = nextViewKey.startsWith("app:") ? nextViewKey.slice(4) : "";
     if (navIndexes[previousRoute] != null && navIndexes[nextRoute] != null && previousRoute !== nextRoute) {
       app.querySelectorAll(".nav-list").forEach((nav) => {
+        nav.querySelectorAll(".nav-item[data-nav]").forEach((item) => {
+          item.classList.toggle("active", item.getAttribute("data-nav") === nextRoute);
+        });
         nav.style.setProperty("--nav-active-index", navIndexes[previousRoute]);
         void nav.offsetWidth;
         requestAnimationFrame(() => nav.style.setProperty("--nav-active-index", navIndexes[nextRoute]));
       });
     }
+    const standardRoutes = new Set(["sites", "profile", "settings"]);
+    const enterTarget = standardRoutes.has(nextRoute) ? app.querySelector(".page-main") : app;
     clearTimeout(app._s4sViewTransitionTimer);
     app.classList.remove("view-entering");
-    void app.offsetWidth;
-    app.classList.add("view-entering");
-    app._s4sViewTransitionTimer = setTimeout(() => app.classList.remove("view-entering"), 680);
+    app.querySelectorAll(".view-entering").forEach((el) => el.classList.remove("view-entering"));
+    if (!enterTarget) return;
+    void enterTarget.offsetWidth;
+    enterTarget.classList.add("view-entering");
+    app._s4sViewTransitionTimer = setTimeout(() => enterTarget.classList.remove("view-entering"), 680);
   }
 
   window.NMRerenderApp = function () { render({ preserveScroll: true }); };
