@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import constructor_edits, element_edits, ollama_agent, ollama_queue, stylesheet_links
+from . import constructor_edits, element_edits, html_tag_mentions, ollama_agent, ollama_queue, stylesheet_links
 from .db import DEFAULT_PRESET_MESSAGES
 from .sandbox import ALLOWED_FILES, PRIMARY_SITE_SLUG, ROOT_DIR, get_site_allowed_files, read_workspace_files
 from .uploads import apply_demo_image_insert, image_prompt_note
@@ -1102,6 +1102,15 @@ def run_editor_agent(
                     "files": direct,
                 }
     task = _collapse_constructor_task(task)
+    if not simulate_error and not rejection_comment:
+        declared = set(task.get("files") or [])
+        direct_tag = html_tag_mentions.simple_tag_edit(task, workspace_files) if declared else None
+        if direct_tag and set(direct_tag[0]) <= declared:
+            return {
+                "model_name": "Правила (правка названного HTML-тега)",
+                "summary": direct_tag[1],
+                "files": direct_tag[0],
+            }
     if not simulate_error:
         case = _preset_case(task) if mode == "api" and not rejection_comment and not ollama_agent.answers(task) else ""
         if case in {"T1", "T6", "T8"}:

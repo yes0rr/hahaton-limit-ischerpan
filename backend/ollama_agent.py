@@ -13,6 +13,7 @@ from .site_reference import reference_excerpt
 from .sandbox import is_safe_new_site_file
 from . import page_creation
 from . import ollama_queue
+from . import html_tag_mentions
 
 
 TEXT = {"type": "string"}
@@ -590,6 +591,9 @@ def plan(cfg, task, workspace_files):
         "answers": answers(task),
         "site_files": inventory,
     }
+    tag_hints = html_tag_mentions.tag_hint(joined_all, workspace_files)
+    if tag_hints:
+        plan_data["html_tags"] = tag_hints
     new_files = _requested_new_files(joined_all, workspace_files)
     home = page_creation.home_page(workspace_files)
     link = page_creation.home_link(joined_all) if len(new_files) == 1 and home else None
@@ -1004,7 +1008,8 @@ def _file_excerpt(content, request, budget):
         return content
 
     quoted = re.findall(r'[«"]([^»"\n]{2,160})[»"]', request)
-    identifiers = re.findall(r"[.#][a-zA-Z_][\w-]*|\b[\w.-]+\.(?:html?|css|js)\b", request)
+    tag_anchors = [f"<{tag}" for tag in html_tag_mentions.mentioned_tags(request)]
+    identifiers = tag_anchors + re.findall(r"[.#][a-zA-Z_][\w-]*|\b[\w.-]+\.(?:html?|css|js)\b", request)
     words = re.findall(r"[a-zа-яё][\w-]{4,}", request, re.I)
     common = {"добавь", "сделай", "изменить", "измени", "поменяй", "странице", "кнопки", "элемент", "стиль"}
     ranked = list(dict.fromkeys([*quoted, *identifiers, *(word for word in words if word.casefold() not in common)]))
@@ -1147,6 +1152,10 @@ def _edit_site_impl(cfg, task, workspace_files, rejection_comment="", *, backgro
         if image_note:
             data["uploaded_images"] = image_note
         prompt = EDIT_PROMPT
+        tag_hints = html_tag_mentions.tag_hint(anchors, group)
+        if tag_hints:
+            data["html_tags"] = tag_hints
+            prompt = EDIT_PROMPT + html_tag_mentions.HINT_INSTRUCTION
         if data["new_files"] and len(group) == 1:
             prompt = (
                 "Создай статический файл по заданию. Следуй схеме JSON. "
