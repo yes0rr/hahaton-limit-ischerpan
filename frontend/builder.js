@@ -1299,6 +1299,72 @@
       group = { net: dir, count: 1, last: c };
     });
     flush();
+    return coalescePropertyChanges(out);
+  }
+
+  // Повторные правки одного свойства одного элемента (текст, фон, цвет текста, размер шрифта)
+  // склеиваются в одну итоговую: от первого «было» до последнего «стало».
+  // Полная история bState.changes не меняется, поэтому «Отменить» откатывает по одному шагу.
+  function propertyEditKey(change) {
+    if (!change || change.aiOperation || change.action) return "";
+    const summary = String(change.summary || "");
+    let prop = "";
+    if (change.kind === "text" && summary === "Изменён текст") prop = "text";
+    else if (change.kind === "style" && summary.indexOf("Цвет фона") === 0) prop = "bg";
+    else if (change.kind === "style" && summary.indexOf("Цвет текста") === 0) prop = "color";
+    else if (change.kind === "style" && summary.indexOf("Размер шрифта") === 0) prop = "font";
+    if (!prop) return "";
+    return (change.builderId ? "id:" + change.builderId : "sel:" + (change.selector || "")) + "|" + prop;
+  }
+
+  function isStructuralChange(change) {
+    if (!change) return false;
+    if (["delete", "duplicate", "add", "reorder"].indexOf(change.kind) !== -1) return true;
+    const op = change.aiOperation && change.aiOperation.op;
+    return ["delete", "duplicate", "add", "add-block", "reorder"].indexOf(op) !== -1;
+  }
+
+  function coalescePropertyChanges(changes) {
+    const out = [];
+    const open = new Map();
+    function closeElement(change) {
+      const keys = [];
+      if (change.builderId) keys.push("id:" + change.builderId + "|");
+      if (change.selector) keys.push("sel:" + change.selector + "|");
+      if (change.selectorAfter) keys.push("sel:" + change.selectorAfter + "|");
+      Array.from(open.keys()).forEach(function (k) {
+        if (keys.some(function (prefix) { return k.indexOf(prefix) === 0; })) open.delete(k);
+      });
+    }
+    (changes || []).forEach(function (c) {
+      if (isStructuralChange(c)) {
+        closeElement(c);
+        out.push(c);
+        return;
+      }
+      const key = propertyEditKey(c);
+      if (!key) {
+        out.push(c);
+        return;
+      }
+      if (open.has(key)) {
+        const idx = open.get(key);
+        const merged = Object.assign({}, out[idx]);
+        merged.after = c.after;
+        merged.summary = c.summary;
+        if (String(merged.after == null ? "" : merged.after) === String(merged.before == null ? "" : merged.before)) {
+          out.splice(idx, 1);
+          open.delete(key);
+          open.forEach(function (v, k) { if (v > idx) open.set(k, v - 1); });
+        } else {
+          out[idx] = merged;
+        }
+        return;
+      }
+      if (c.before && String(c.after == null ? "" : c.after) === String(c.before)) return;
+      open.set(key, out.length);
+      out.push(Object.assign({}, c));
+    });
     return out;
   }
 

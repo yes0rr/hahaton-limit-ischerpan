@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import element_edits, ollama_agent, ollama_queue, stylesheet_links
+from . import constructor_edits, element_edits, ollama_agent, ollama_queue, stylesheet_links
 from .db import DEFAULT_PRESET_MESSAGES
 from .sandbox import ALLOWED_FILES, PRIMARY_SITE_SLUG, ROOT_DIR, get_site_allowed_files, read_workspace_files
 from .uploads import apply_demo_image_insert, image_prompt_note
@@ -316,7 +316,7 @@ def clarify_task(
         cfg = model_config(api_override)
         if ollama_agent.endpoint(cfg["LLM_BASE_URL"]):
             files = read_workspace_files(site_slug=site_slug)
-            return ollama_agent.plan(cfg, task, files)
+            return ollama_agent.plan(cfg, _collapse_constructor_task(task), files)
         raise ollama_agent.AgentError(
             "ИИ работает только через локальную Ollama (http://127.0.0.1:11434, модель qwen3:4b)."
         )
@@ -1062,6 +1062,24 @@ def _apply_free_catalog_filter(
         "files": {"index.html": new_html},
     }
 
+def _collapse_constructor_task(task: Dict[str, Any]) -> Dict[str, Any]:
+    """Копия задачи конструктора, где повторные правки одного элемента склеены в итоговые."""
+    if not isinstance(task, dict):
+        return task
+    changed = {}
+    for key in ("source_message", "change"):
+        value = task.get(key)
+        if isinstance(value, str) and constructor_edits.is_constructor_message(value):
+            collapsed = constructor_edits.collapse_message(value)
+            if collapsed != value:
+                changed[key] = collapsed
+    if not changed:
+        return task
+    merged = dict(task)
+    merged.update(changed)
+    return merged
+
+
 def run_editor_agent(
     task: Dict[str, Any],
     workspace_files: Dict[str, str],
@@ -1072,6 +1090,18 @@ def run_editor_agent(
     api_override: Optional[Dict[str, str]] = None,
     background: bool = False,
 ) -> Dict[str, Any]:
+    if not simulate_error and not rejection_comment:
+        source = str(task.get("source_message") or "")
+        if constructor_edits.is_constructor_message(source):
+            declared = task.get("files") or None
+            direct = constructor_edits.apply_constructor_changes(source, workspace_files, declared)
+            if direct:
+                return {
+                    "model_name": "Правила (правки конструктора)",
+                    "summary": "Применил итоговые правки из конструктора: " + ", ".join(direct) + ".",
+                    "files": direct,
+                }
+    task = _collapse_constructor_task(task)
     if not simulate_error:
         case = _preset_case(task) if mode == "api" and not rejection_comment and not ollama_agent.answers(task) else ""
         if case in {"T1", "T6", "T8"}:
