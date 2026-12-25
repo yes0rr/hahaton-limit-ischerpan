@@ -5498,6 +5498,38 @@
     }
   }
 
+  function stripConstructorSelectorPrefix(line) {
+    // Селектор в строке правки сам может быть в квадратных скобках: 2. [[data-nm-block="id"]] Изменён текст.
+    // Снимаем внешнюю обёртку [...], считая вложенные скобки, а не обрезая до первой ].
+    const text = String(line || "");
+    const m = text.match(/^(\d+\.\s*)\[/);
+    if (!m) return text;
+    const openAt = m[1].length;
+    let depth = 0;
+    let quote = "";
+    for (let i = openAt; i < text.length; i++) {
+      const ch = text[i];
+      if (quote) {
+        if (ch === "\\") {
+          i += 1;
+          continue;
+        }
+        if (ch === quote) quote = "";
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        continue;
+      }
+      if (ch === "[") depth += 1;
+      else if (ch === "]") {
+        depth -= 1;
+        if (depth === 0) return m[1] + text.slice(i + 1).replace(/^\s+/, "");
+      }
+    }
+    return text;
+  }
+
   function formatUserMessageHtml(rawText) {
     const raw = String(rawText || "").trim();
     if (!raw) return "";
@@ -5507,7 +5539,7 @@
       const header = lines[0].replace(/^Конструктор сайтов:\s*/, "");
       const items = lines.slice(1)
         .filter((l) => l !== "Список изменений:")
-        .map((l) => l.replace(/^(\d+\.\s*)\[[^\]]+\]\s*/, "$1"));
+        .map((l) => stripConstructorSelectorPrefix(l));
       const listHtml = items.length
         ? '<ul style="margin:6px 0 0 18px;padding:0;display:flex;flex-direction:column;gap:3px">' +
           items.map((it) => `<li>${esc(it)}</li>`).join("") +
