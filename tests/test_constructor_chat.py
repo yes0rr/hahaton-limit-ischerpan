@@ -158,6 +158,8 @@ class ConstructorChatAndStopTest(unittest.TestCase):
             self.assertEqual(q_res["fallback_label"], cai_mod.FALLBACK_LABEL)
 
             # 2) Точечная правка: кнопка под заголовком
+            self.assertGreaterEqual(q_res["response_ms"], 0)
+
             st, btn_res = self._req("POST", "/api/constructor/chat", {
                 "site_id": 1,
                 "message": "Сделай кнопку Записаться под заголовком",
@@ -415,6 +417,11 @@ class ConstructorChatAndStopTest(unittest.TestCase):
         with mock.patch.object(srv_mod, "run_editor_agent", side_effect=editor):
             st, task = self._req("POST", route + "/run-agent", {"mode": "api"})
             self.assertEqual(st, 200, task)
+            st, stored = self._req("GET", route)
+            self.assertEqual(st, 200)
+            ready = next(event for event in stored["audit_log"] if event["event_type"] == "attempt_ready")
+            self.assertEqual(ready["details"]["attempt"], 1)
+            self.assertGreaterEqual(ready["details"]["response_ms"], 0)
             reject_route = route + "/attempts/1/reject"
             st, _ = self._req("POST", reject_route, {"comment": "Сохрани оба блока", "rerun": True})
             self.assertEqual(st, 422)

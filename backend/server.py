@@ -339,6 +339,7 @@ def _set_agent_queue_state(task_id: int, info: dict):
 def _save_attempt_to_db(
     task: dict, mode: str, model_name: str, summary: str,
     proposed_files: dict, body: dict, model_input=None, cancel_ev: threading.Event | None = None,
+    started_at: float | None = None,
 ) -> dict:
     task_id = task["id"]
     slug = task.get("site_slug", PRIMARY_SITE_SLUG)
@@ -402,6 +403,7 @@ def _save_attempt_to_db(
                 "changed_files": staged["changed_files"],
                 "out_of_scope_files": staged["out_of_scope_files"],
                 "attempt": att_num,
+                **({"response_ms": round((time.monotonic() - started_at) * 1000)} if started_at is not None else {}),
                 "base_hashes": {name: _file_digest(ws_files.get(name)) for name in staged["changed_files"]},
             },
         )
@@ -449,6 +451,7 @@ def _execute_agent_job(
     uid: int,
     cancel_ev: threading.Event,
 ) -> dict:
+    started_at = time.monotonic()
     task_id = task["id"]
     slug = task.get("site_slug", PRIMARY_SITE_SLUG)
     next_num = len(task["attempts"]) + 1
@@ -493,6 +496,7 @@ def _execute_agent_job(
             body,
             model_input=ws_files,
             cancel_ev=cancel_ev,
+            started_at=started_at,
         )
         if _is_agent_cancelled(task_id, cancel_ev):
             cleanup_staging_attempt(task_id, next_num)
@@ -2052,8 +2056,10 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/constructor/chat":
                 site_id = _parse_site_id(body.get("site_id", 1), default=1)
                 msg_text = str(body.get("message", "") or body.get("question", "")).strip()
+                started_at = time.monotonic()
                 res = handle_constructor_chat(body, api_override=body.get("api_config"))
                 if res.get("ok") and msg_text:
+                    res["response_ms"] = round((time.monotonic() - started_at) * 1000)
                     via = "шаблон" if res.get("used_fallback") else "ИИ"
                     intent = res.get("intent", "question")
                     add_site_audit(
@@ -2115,6 +2121,7 @@ class AppHandler(BaseHTTPRequestHandler):
                             {"error": f"Уточнение доступно только для черновика или подтверждённой задачи (сейчас: «{task['status']}»)."},
                             409,
                         )
+                    started_at = time.monotonic()
                     mode = body.get("mode", default_agent_mode())
                     if action == "answer" and mode == "demo":
                         answer = "\n".join(item["answer"].strip()[:1600] for item in submitted)
@@ -2162,7 +2169,10 @@ class AppHandler(BaseHTTPRequestHandler):
                         ev_type,
                         "Агент-уточнитель",
                         msg,
-                        details={"card_snapshot": _card_snapshot(updated)} if updated else None,
+                        details={
+                            "card_snapshot": _card_snapshot(updated),
+                            "response_ms": round((time.monotonic() - started_at) * 1000),
+                        } if updated else None,
                         user_id=user["id"],
                     )
                     updated = get_task_detail(task_id)

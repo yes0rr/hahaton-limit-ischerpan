@@ -1475,6 +1475,7 @@
         });
         bState.chatMessages.push({
           role: "bot",
+          response_ms: res.response_ms,
           intent: "edit",
           text: res.reply || "Правка применена.",
           operations: res.operations,
@@ -1488,6 +1489,7 @@
       } else {
         bState.chatMessages.push({
           role: "bot",
+          response_ms: res.response_ms,
           intent: res.intent || "question",
           text: res.reply || "Готово.",
           proposed_change: res.proposed_change || null,
@@ -1987,6 +1989,7 @@
                       opsHtml +
                       undoBtn +
                       applyBtn +
+                      (hostApi?.renderResponseTime?.(m.response_ms) || "") +
                     '</div>'
                   );
                 }).join("")) +

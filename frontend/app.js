@@ -3854,6 +3854,7 @@
 
   if (window.NMBuilder) {
     window.NMBuilder.init({
+      renderResponseTime,
       api,
       toast,
       ensureDemoSession: () => (isDemoSession() ? ensureDemoSession() : Promise.resolve(false)),
@@ -4919,12 +4920,21 @@
   }
 
   // ===== RENDER: ACTIVE WORKSPACE (Mockup 7) =====
+  const responseSeconds = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 });
+  function renderResponseTime(ms) {
+    if (!Number.isFinite(ms) || ms < 0) return "";
+    const elapsed = ms < 100 ? "менее 0,1" : responseSeconds.format(ms / 1000);
+    return `<div class="response-time">Ответ за ${elapsed} с</div>`;
+  }
+
   function renderProposalCard(task, att, isLatest) {
     const checks = Array.isArray(att.auto_checks) ? att.auto_checks : [];
     const notes = Array.isArray(att.reviewer_notes) ? att.reviewer_notes : [];
     const filesLabel = (att.changed_files && att.changed_files.length)
       ? att.changed_files.join(", ")
       : ((task.files && task.files.length) ? task.files.join(", ") : "index.html");
+    const timing = (task.audit_log || []).find((event) =>
+      event.event_type === "attempt_ready" && event.details?.attempt === att.number);
     const diffKey = task.id + "_" + att.number;
     const showDiff = Boolean(state.showDiffMap[diffKey]);
 
@@ -4991,6 +5001,7 @@
             <span class="msg-time">Попытка #${esc(att.number)} · ${esc(shortTime(att.created_at))}</span>
           </div>
           <div class="bubble">${esc(att.summary || "Правка подготовлена в песочнице.")}</div>
+          ${renderResponseTime(timing?.details?.response_ms)}
 
           <div class="proposal-card">
             <div class="proposal-head">
@@ -5190,6 +5201,10 @@
     const attempts = Array.isArray(task.attempts) ? task.attempts : [];
     const hasOutOfScope = Boolean(task.out_of_scope_warning);
     const editOpen = Boolean(state.showCardEditorMap[task.id]);
+    const clarification = (task.audit_log || []).find((event) =>
+      ["clarified", "card_updated", "task_declined"].includes(event.event_type));
+    const clarificationTime = renderResponseTime(clarification?.details?.response_ms);
+
 
     let bodyBlocks = "";
 
@@ -5217,6 +5232,7 @@
             <div class="alert-box danger">
               <b>Отказ по задаче.</b> ${esc(task.out_of_scope_warning || "Задача выходит за рамки учебного сайта или требует необратимых действий.")}
             </div>
+            ${clarificationTime}
           </div>
         </div>
       `;
@@ -5277,6 +5293,8 @@
               ` : `
                 <div style="color:var(--text-secondary);font-size:13px">Нажмите «Уточнить агентом», чтобы разобрать сообщение в карточку задачи.</div>
               `)}
+
+              ${clarificationTime}
 
               ${cardEditorHtml}
 

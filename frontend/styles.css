@@ -5548,3 +5548,10 @@ body.mobile-drawer-open { overflow: hidden; }
 @media (max-width: 768px) {
   .composer-wrap button[type="submit"], .composer-wrap .mic-btn { min-width: 40px; min-height: 40px; }
 }
+
+.response-time {
+  margin-top: 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
