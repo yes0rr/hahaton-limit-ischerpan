@@ -2034,9 +2034,6 @@
             '<div class="builder-hints-title">Что можно улучшить (' + bState.hints.length + ')</div>' +
             '<div class="builder-hints-head-actions">' +
               '<button type="button" class="builder-link-btn" id="btnBdToggleHints">' + (hintsAreCollapsed ? 'Показать' : 'Свернуть') + '</button>' +
-              '<button type="button" class="builder-link-btn" id="btnBdRefreshHints"' +
-                (bState.hintsLoading || bState.hintsAiLoading ? ' disabled' : '') + '>' +
-                (bState.aiStatus.connected ? 'Спросить ИИ' : 'Обновить') + '</button>' +
             '</div>' +
           '</div>' +
           (hintsAreCollapsed
@@ -2055,10 +2052,7 @@
             '<button type="button" class="btn btn-ghost btn-xs" id="btnClearDraft">Удалить</button>' +
             '</div></div>'
           : '') +
-        '<div class="builder-mode-bar">' +
-          '<button type="button" class="btn btn-xs ' + (bState.interactionMode === "drag" ? "btn-primary" : "btn-outline") + '" data-bd-mode="drag" title="На ПК тяните мышкой, на телефоне зажмите блок на 0,3 с или потяните за ручку">Перетаскивать</button>' +
-          '<button type="button" class="btn btn-xs ' + (bState.interactionMode === "select" ? "btn-primary" : "btn-outline") + '" data-bd-mode="select" title="Выделите область рамкой или нажимайте по блокам">Выделить область</button>' +
-        '</div>' +
+
         (bState.selectedList.length > 0
           ? '<div class="builder-selection-bar" id="builderSelectionBar">' +
               '<span class="builder-selection-text">Выбрано блоков: <b>' + bState.selectedList.length + '</b></span>' +
@@ -2088,15 +2082,43 @@
   }
 
   function bindPanelEvents(root) {
+    function askConfirm(opts) {
+      if (hostApi && typeof hostApi.confirmAction === "function") {
+        hostApi.confirmAction(opts);
+      } else if (window.confirm(opts.message || opts.title || "Подтвердить действие?")) {
+        if (typeof opts.onConfirm === "function") opts.onConfirm();
+      }
+    }
+
     const btnUndo = root.querySelector("#btnBdUndo");
     if (btnUndo) btnUndo.onclick = function () {
-      if (bState.changes.length) bState.changes.pop();
-      postToIframe({ type: "nm-builder:undo" });
-      saveDraftSilent();
+      askConfirm({
+        title: "Отменить последнее действие?",
+        message: "Последнее изменение в конструкторе будет отменено.",
+        confirmLabel: "Отменить действие",
+        cancelLabel: "Оставить",
+        danger: false,
+        onConfirm: function () {
+          if (bState.changes.length) bState.changes.pop();
+          postToIframe({ type: "nm-builder:undo" });
+          saveDraftSilent();
+        },
+      });
     };
 
     const btnReset = root.querySelector("#btnBdReset");
-    if (btnReset) btnReset.onclick = function () { if (window.confirm("Сбросить все несохранённые изменения в конструкторе?")) resetAllChanges(); };
+    if (btnReset) btnReset.onclick = function () {
+      askConfirm({
+        title: "Сбросить изменения в конструкторе?",
+        message: "Все несохранённые изменения в конструкторе будут удалены.",
+        confirmLabel: "Сбросить всё",
+        cancelLabel: "Оставить",
+        danger: true,
+        onConfirm: function () {
+          resetAllChanges();
+        },
+      });
+    };
 
     const btnDraft = root.querySelector("#btnBdDraft");
     if (btnDraft) btnDraft.onclick = function () { saveDraft(); };
@@ -2123,9 +2145,12 @@
       fetchProactiveHints(true);
     };
 
-    root.querySelectorAll("[data-bd-mode]").forEach(function (btn) {
+    document.querySelectorAll("[data-bd-mode]").forEach(function (btn) {
+      const modeVal = btn.getAttribute("data-bd-mode") === "select" ? "select" : "drag";
+      btn.classList.toggle("active", bState.interactionMode === modeVal);
+      btn.setAttribute("aria-pressed", String(bState.interactionMode === modeVal));
       btn.onclick = function () {
-        bState.interactionMode = btn.getAttribute("data-bd-mode") === "select" ? "select" : "drag";
+        bState.interactionMode = modeVal;
         postToIframe({ type: "nm-builder:set-mode", mode: bState.interactionMode });
         renderPanel();
       };
@@ -2460,6 +2485,14 @@
     selectMode: function () {
       bState.interactionMode = "select";
       postToIframe({ type: "nm-builder:set-mode", mode: "select" });
+      renderPanel();
+    },
+    getMode: function () {
+      return bState.interactionMode;
+    },
+    setMode: function (mode) {
+      bState.interactionMode = mode === "select" ? "select" : "drag";
+      postToIframe({ type: "nm-builder:set-mode", mode: bState.interactionMode });
       renderPanel();
     },
     isActive: function () {

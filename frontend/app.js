@@ -3478,7 +3478,7 @@
       : null;
     const row = document.querySelector(".preview-builder-row");
     let banner = document.getElementById("previewBeforeBanner");
-    const wantBanner = Boolean(state.previewTab === "before" && lastAtt);
+    const wantBanner = Boolean(!state.builderActive && state.previewTab === "before" && lastAtt);
     if (wantBanner && !banner && row && row.parentNode) {
       banner = document.createElement("div");
       banner.className = "preview-before-banner";
@@ -3862,6 +3862,7 @@
   function exitBuilderMode() {
     if (!state.builderActive) return;
     state.builderActive = false;
+    if (window.innerWidth <= 1100) state.mobilePreviewOpen = false;
     if (window.NMBuilder) window.NMBuilder.sync({ active: false });
     render();
   }
@@ -3905,6 +3906,25 @@
       getApiConfig: () => buildApiPayload().api_config,
       onExit: exitBuilderMode,
       onSendTask: handleBuilderSendTask,
+      confirmAction: ({ title, message, confirmLabel = "Подтвердить", cancelLabel = "Оставить", danger = false, onConfirm }) => {
+        openModal({
+          title: title || "Подтвердите действие",
+          bodyHtml: `<p style="margin:0;color:var(--text-secondary);line-height:1.5">${esc(message || "")}</p>`,
+          footHtml: `
+            <button type="button" class="btn btn-outline btn-sm" id="btnBdConfirmCancel">${esc(cancelLabel)}</button>
+            <button type="button" class="btn ${danger ? "btn-danger-outline" : "btn-blue"} btn-sm" id="btnBdConfirmOk">${esc(confirmLabel)}</button>
+          `,
+          onMount: () => {
+            const cBtn = document.getElementById("btnBdConfirmCancel");
+            const okBtn = document.getElementById("btnBdConfirmOk");
+            if (cBtn) cBtn.onclick = () => closeModal();
+            if (okBtn) okBtn.onclick = () => {
+              closeModal();
+              if (typeof onConfirm === "function") onConfirm();
+            };
+          },
+        });
+      },
     });
   }
 
@@ -4802,13 +4822,13 @@
     const p = state.profile || { name: "Пользователь" };
     return `
       <aside class="sidebar" data-scroll-key="sidebar">
-        <div class="brand">
+        <button type="button" class="brand brand-home-btn" data-brand-home="1" aria-label="Site4Sites">
           <div class="brand-mark sm">S4S</div>
           <div>
             <div class="brand-title" style="font-size:15px">Site4Sites</div>
             <div class="brand-sub">Агент правок сайтов</div>
           </div>
-        </div>
+        </button>
 
         <div class="profile-trigger">
           <button type="button" class="profile-btn" id="profileTriggerBtn">
@@ -4860,7 +4880,7 @@
         <button type="button" class="mob-icon-btn" id="btnMobTopMenu" aria-label="Открыть меню">
           <span class="mob-hamb"><i></i><i></i><i></i></span>
         </button>
-        <button type="button" class="mob-brand-btn" data-nav="workspace" aria-label="На главную">
+        <button type="button" class="mob-brand-btn" data-brand-home="1" aria-label="Site4Sites">
           <span class="mob-brand-mark">S4S</span>
           <span class="mob-brand-name">Site4Sites</span>
         </button>
@@ -4868,6 +4888,7 @@
           ${showPreviewTrigger ? `
             <button type="button" class="mob-preview-btn ${state.mobilePreviewOpen ? "active" : ""}" id="btnMobPreviewToggle" aria-label="Предпросмотр сайта" title="Предпросмотр сайта">
               ${ICONS.previewEye}
+              <span class="mob-preview-label">Предпросмотр</span>
               ${hasReview ? '<span class="mob-preview-dot"></span>' : ""}
             </button>
           ` : ""}
@@ -5531,7 +5552,7 @@
       <div class="shell shell-mobile-ready ${state.builderActive ? "builder-open" : ""}" data-scroll-key="shell">
         ${renderMobileTopbar(true)}
         <nav class="site-rail" aria-label="Сайты и навигация">
-          <button type="button" class="brand-mark sm rail-home-btn" data-nav="sites" title="На главный экран" aria-label="На главный экран">S4S</button>
+          <button type="button" class="brand-mark sm rail-home-btn" data-brand-home="1" title="Site4Sites" aria-label="Site4Sites">S4S</button>
           <div class="profile-trigger">
             <button type="button" style="border:none;background:none;padding:0" id="profileTriggerBtn" title="Профиль">
               ${renderAvatar()}
@@ -5631,7 +5652,8 @@
             <div class="composer-tools">
               ${state.defaultAgentMode === "api" ? '<button type="button" class="btn btn-outline btn-xs" id="btnSiteSuggestions">Идеи ИИ</button>' : ""}
               ${hasPresets ? `<button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры<span class="desk-only"> T1-T8</span> ${state.examplesOpen ? "▴" : "▾"}</button>` : ""}
-              <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobPickElem">${ICONS.crosshair}<span>Элемент</span></button>
+              <button type="button" class="btn btn-outline btn-xs ${state.pickerActive ? "active" : ""}" id="btnMobPickElem" aria-pressed="${state.pickerActive ? "true" : "false"}">${ICONS.crosshair}<span>Элемент</span></button>
+              <button type="button" class="btn btn-outline btn-xs ${state.builderActive ? "active" : ""}" id="btnOpenBuilderTool" aria-pressed="${state.builderActive ? "true" : "false"}">${ICONS.edit}<span>Конструктор</span></button>
               <span class="composer-mode-badge" style="font-size:11.5px;color:var(--text-muted)" id="modeBadgeText" hidden>Режим: ${esc(getModeBadgeText())}</span>
             </div>
             ${state.composerAttachments && state.composerAttachments.length ? `<div class="composer-attachments">${state.composerAttachments.map((f, idx) => `<span class="composer-attach-chip${f.previewUrl ? " has-thumb" : ""}" title="${esc(f.name)}">${f.previewUrl ? `<img class="composer-attach-thumb" src="${esc(f.previewUrl)}" alt="${esc(f.name)}">` : ""}<span>${f.previewUrl ? "" : "📎 "}${esc(f.name)}</span><button type="button" class="composer-attach-remove" data-remove-attach="${idx}" aria-label="Удалить вложение">×</button></span>`).join("")}</div>` : ""}
@@ -5645,48 +5667,53 @@
         </section>
 
         <div class="preview-resizer" id="previewResizer" title="Потяните, чтобы изменить ширину предпросмотра" role="separator" aria-orientation="vertical"></div>
-        <section class="preview-col ${state.previewFullscreen ? "is-fullscreen" : ""} ${state.mobilePreviewOpen ? "mob-open" : ""}" id="previewCol" data-scroll-key="preview-col" ${(!state.builderActive && !state.previewFullscreen && state.previewColWidth) ? `style="width:${Math.min(state.previewColWidth, getPreviewMaxWidth())}px"` : ""}>
+        <section class="preview-col ${state.previewFullscreen ? "is-fullscreen" : ""} ${state.mobilePreviewOpen ? "mob-open" : ""} ${state.builderActive ? "is-builder-mode" : ""}" id="previewCol" data-scroll-key="preview-col" ${(!state.builderActive && !state.previewFullscreen && state.previewColWidth) ? `style="width:${Math.min(state.previewColWidth, getPreviewMaxWidth())}px"` : ""}>
           <div class="col-head">
             <div class="col-head-left">
-              <button type="button" class="btn btn-outline btn-xs mob-preview-close" id="btnMobPreviewClose">← В чат</button>
-              ${ICONS.monitor}
-              <div class="col-head-title">Предпросмотр сайта</div>
+              ${!state.builderActive ? '<button type="button" class="btn btn-outline btn-xs mob-preview-close" id="btnMobPreviewClose">← В чат</button>' : ""}
+              ${state.builderActive ? ICONS.edit : ICONS.monitor}
+              <div class="col-head-title">${state.builderActive ? "Конструктор" : "Предпросмотр сайта"}</div>
             </div>
             <div class="preview-controls">
               <select class="preview-select" id="previewFileSel" aria-label="Страница">
                 ${previewFileList.map((f) => `<option value="${esc(f)}" ${f === state.previewFile ? "selected" : ""}>${esc(f)}</option>`).join("")}
               </select>
-              <select class="preview-select" id="previewWidthSel" aria-label="Ширина">
-                <option value="375" ${state.previewWidth === "375" ? "selected" : ""}>Вид с телефона</option>
-                <option value="full" ${state.previewWidth === "full" ? "selected" : ""}>Обычный вид</option>
-              </select>
-              <button type="button" class="btn btn-outline btn-xs preview-fs-btn" id="btnPreviewFullscreen" title="${state.previewFullscreen ? "Выйти из полноэкранного режима (Esc)" : "Открыть предпросмотр на весь экран"}">${state.previewFullscreen ? "Свернуть" : "На весь экран"}</button>
+              ${!state.builderActive ? `
+                <select class="preview-select" id="previewWidthSel" aria-label="Ширина">
+                  <option value="375" ${state.previewWidth === "375" ? "selected" : ""}>Вид с телефона</option>
+                  <option value="full" ${state.previewWidth === "full" ? "selected" : ""}>Обычный вид</option>
+                </select>
+                <button type="button" class="btn btn-outline btn-xs preview-fs-btn" id="btnPreviewFullscreen" title="${state.previewFullscreen ? "Выйти из полноэкранного режима (Esc)" : "Открыть предпросмотр на весь экран"}">${state.previewFullscreen ? "Свернуть" : "На весь экран"}</button>
+              ` : `
+                <button type="button" class="btn btn-outline btn-xs builder-exit-btn" id="btnExitBuilder" title="Выйти из режима конструктора">✕ Выйти</button>
+              `}
             </div>
           </div>
 
-          <div class="preview-tabs">
-            <button type="button" class="preview-tab ${state.previewTab === "before" ? "active" : ""}" id="tabPreviewBefore">До</button>
-            <button type="button" class="preview-tab ${state.previewTab === "after" ? "active" : ""}" id="tabPreviewAfter">После</button>
-          </div>
-
-          <div class="preview-picker-bar">
-            <div class="preview-mode-btns">
-              <button type="button" class="btn btn-outline btn-xs picker-toggle-btn ${state.pickerActive ? "active" : ""}" id="btnTogglePicker" aria-pressed="${state.pickerActive ? "true" : "false"}">
-                ${ICONS.crosshair}<span>Выбрать элемент</span>
-              </button>
-              <button type="button" class="btn btn-outline btn-xs picker-toggle-btn ${state.builderActive ? "active" : ""}" id="btnToggleBuilder" aria-pressed="${state.builderActive ? "true" : "false"}">
-                ${ICONS.edit}<span>Конструктор</span>
-              </button>
+          ${!state.builderActive ? `
+            <div class="preview-tabs">
+              <button type="button" class="preview-tab ${state.previewTab === "before" ? "active" : ""}" id="tabPreviewBefore">До</button>
+              <button type="button" class="preview-tab ${state.previewTab === "after" ? "active" : ""}" id="tabPreviewAfter">После</button>
             </div>
-          </div>
+          ` : ""}
 
-          ${state.previewTab === "before" && lastAtt ? `<div class="preview-before-banner" id="previewBeforeBanner">${task && task.status === "accepted" ? "Версия ДО правки (до принятия правки)" : "Версия ДО правки (текущий сайт)"}</div>` : ""}
-          ${state.builderActive ? `<div class="builder-mobile-views">
-            <button type="button" class="btn btn-outline btn-sm" data-builder-view="preview">Превью</button>
-            <button type="button" class="btn btn-outline btn-sm" data-builder-view="editor">Редактор</button>
+          ${!state.builderActive && state.previewTab === "before" && lastAtt ? `<div class="preview-before-banner" id="previewBeforeBanner">${task && task.status === "accepted" ? "Версия ДО правки (до принятия правки)" : "Версия ДО правки (текущий сайт)"}</div>` : ""}
+          ${state.builderActive ? `<div class="builder-top-bar">
+            <div class="builder-seg-toggle builder-view-toggle" role="group" aria-label="Режим конструктора">
+              <button type="button" class="builder-seg-btn ${state.builderMobileView === "preview" ? "active" : ""}" data-builder-view="preview" aria-pressed="${state.builderMobileView === "preview" ? "true" : "false"}">Превью</button>
+              <button type="button" class="builder-seg-btn ${(state.builderMobileView || "editor") !== "preview" ? "active" : ""}" data-builder-view="editor" aria-pressed="${(state.builderMobileView || "editor") !== "preview" ? "true" : "false"}">Редактор</button>
+            </div>
           </div>` : ""}
           <div class="preview-builder-row ${state.builderActive ? "is-open" : ""} ${state.builderMobileView === "preview" ? "show-mobile-preview" : ""}">
             <div class="preview-stage ${state.pickerActive || state.builderActive ? "picker-on" : ""}" data-scroll-key="preview-stage">
+              ${state.builderActive ? `
+                <div class="builder-preview-toolbar" id="builderPreviewToolbar">
+                  <div class="builder-seg-toggle" role="group" aria-label="Инструмент предпросмотра">
+                    <button type="button" class="builder-seg-btn ${(window.NMBuilder && window.NMBuilder.getMode && window.NMBuilder.getMode() === "select") ? "" : "active"}" data-bd-mode="drag" title="На ПК тяните мышкой, на телефоне зажмите блок на 0,3 с или потяните за ручку">Перетаскивать</button>
+                    <button type="button" class="builder-seg-btn ${(window.NMBuilder && window.NMBuilder.getMode && window.NMBuilder.getMode() === "select") ? "active" : ""}" data-bd-mode="select" title="Выделите область рамкой или нажимайте по блокам">Выделить область</button>
+                  </div>
+                </div>
+              ` : ""}
               <iframe
                 id="previewIframe"
                 class="preview-iframe"
@@ -5706,10 +5733,10 @@
             <aside id="builderPanelRoot" class="builder-panel ${state.builderActive ? "" : "hidden"}"></aside>
           </div>
 
-          <div class="preview-foot">
+          ${!state.builderActive ? `<div class="preview-foot">
             ${ICONS.info}
             <span>${esc(previewFootText)}</span>
-          </div>
+          </div>` : ""}
         </section>
         ${renderMobileBottomNav()}
       </div>
@@ -5729,9 +5756,11 @@
             <div class="site-row-name">${esc(s.name)}</div>
             <div class="site-row-domain">${esc(s.domain || "local")}</div>
           </div>
-          <div class="site-meta">${ICONS.file}<span>${filesCount} ${filesCount % 10 === 1 && filesCount % 100 !== 11 ? "файл" : (filesCount % 10 >= 2 && filesCount % 10 <= 4 && (filesCount % 100 < 10 || filesCount % 100 >= 20) ? "файла" : "файлов")}</span></div>
-          <div class="site-meta">${ICONS.calendar}<span>${changesText}</span></div>
-          <span class="workcopy-badge">Рабочая копия</span>
+          <div class="site-row-meta-group">
+            <div class="site-meta">${ICONS.file}<span>${filesCount} ${filesCount % 10 === 1 && filesCount % 100 !== 11 ? "файл" : (filesCount % 10 >= 2 && filesCount % 10 <= 4 && (filesCount % 100 < 10 || filesCount % 100 >= 20) ? "файла" : "файлов")}</span></div>
+            <div class="site-meta">${ICONS.calendar}<span>${changesText}</span></div>
+            <span class="workcopy-badge">Рабочая копия</span>
+          </div>
           <div class="site-row-actions">
 ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-outline btn-sm" data-rename-site="${s.id}" title="Переименовать сайт">${ICONS.edit}<span>Переименовать</span></button>`}
             <button type="button" class="btn btn-outline btn-sm" data-site-settings="${s.id}" title="Настроить подключение сайта">${ICONS.settings}<span>Настроить</span></button>
@@ -7034,9 +7063,25 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
     const btnMobPickElem = document.getElementById("btnMobPickElem");
     if (btnMobPickElem) {
       btnMobPickElem.onclick = () => {
+        closePickerMenu();
         state.builderActive = false;
-        state.pickerActive = true;
-        state.mobilePreviewOpen = true;
+        if (window.innerWidth <= 1100) {
+          state.pickerActive = true;
+          state.mobilePreviewOpen = true;
+        } else {
+          state.pickerActive = !state.pickerActive;
+        }
+        render();
+      };
+    }
+    const btnOpenBuilderTool = document.getElementById("btnOpenBuilderTool");
+    if (btnOpenBuilderTool) {
+      btnOpenBuilderTool.onclick = () => {
+        closePickerMenu();
+        state.builderActive = true;
+        state.pickerActive = false;
+        state.builderMobileView = "editor";
+        if (window.innerWidth <= 1100) state.mobilePreviewOpen = true;
         render();
       };
     }
@@ -7171,6 +7216,30 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
       el.onclick = () => {
         const target = el.getAttribute("data-nav");
         navigateTo(target);
+      };
+    });
+
+    // Smart S4S brand logo click:
+    // - If a site is selected and user is NOT in its chat -> return to that site's chat (keeping activeSiteId & activeTaskId)
+    // - If already in that site's chat -> go to "Мои сайты"
+    // - If no site selected -> go to "Мои сайты"
+    document.querySelectorAll("[data-brand-home]").forEach((el) => {
+      el.onclick = () => {
+        const hasSelectedSite = Boolean(state.activeSiteId && state.sites.some((s) => s.id === state.activeSiteId));
+        if (hasSelectedSite) {
+          if (state.route !== "workspace") {
+            navigateTo("workspace");
+            return;
+          }
+          if (state.builderActive || state.mobilePreviewOpen) {
+            state.builderActive = false;
+            state.mobilePreviewOpen = false;
+            if (window.NMBuilder) window.NMBuilder.sync({ active: false });
+            render();
+            return;
+          }
+        }
+        navigateTo("sites");
       };
     });
 
@@ -7989,35 +8058,20 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
       button.onclick = () => {
         state.builderMobileView = button.dataset.builderView;
         builderRow?.classList.toggle("show-mobile-preview", state.builderMobileView === "preview");
-        builderViews.forEach((other) => other.setAttribute("aria-pressed", String(other === button)));
+        builderViews.forEach((other) => {
+          const isAct = other === button;
+          other.classList.toggle("active", isAct);
+          other.setAttribute("aria-pressed", String(isAct));
+        });
       };
-      button.setAttribute("aria-pressed", String(button.dataset.builderView === (state.builderMobileView || "editor")));
+      const isAct = button.dataset.builderView === (state.builderMobileView || "editor");
+      button.classList.toggle("active", isAct);
+      button.setAttribute("aria-pressed", String(isAct));
     });
-    const btnTogglePicker = document.getElementById("btnTogglePicker");
-    if (btnTogglePicker) {
-      btnTogglePicker.onclick = () => {
-        closePickerMenu();
-        state.pickerActive = !state.pickerActive;
-        if (state.builderActive) {
-          state.pickerActive = false;
-          window.NMBuilder?.selectMode();
-          return;
-        }
-        render();
-      };
-    }
 
-    const btnToggleBuilder = document.getElementById("btnToggleBuilder");
-    if (btnToggleBuilder) {
-      btnToggleBuilder.onclick = () => {
-        closePickerMenu();
-        state.builderActive = !state.builderActive;
-        if (state.builderActive) {
-          state.pickerActive = false;
-          state.builderMobileView = "editor";
-        }
-        render();
-      };
+    const btnExitBuilder = document.getElementById("btnExitBuilder");
+    if (btnExitBuilder) {
+      btnExitBuilder.onclick = () => exitBuilderMode();
     }
 
     const btnRemovePicked = document.getElementById("btnRemovePickedElement");

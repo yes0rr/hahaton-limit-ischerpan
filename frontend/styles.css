@@ -5697,3 +5697,254 @@ body.mobile-drawer-open { overflow: hidden; }
     max-width: calc(100vw - 24px);
   }
 }
+
+
+/* ===== GB-57: переработка Конструктора, умный логотип, мобильная шапка и компактные карточки сайтов ===== */
+.brand-home-btn {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+.brand-home-btn:hover {
+  opacity: 0.9;
+}
+
+.builder-exit-btn {
+  font-weight: 700;
+  border-color: var(--border-strong);
+}
+
+.builder-top-bar {
+  display: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 6px 12px 4px;
+}
+
+.builder-seg-toggle {
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 2px;
+  gap: 2px;
+}
+.builder-seg-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 11px;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+}
+.builder-seg-btn.active {
+  background: var(--blue);
+  color: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.16);
+}
+
+.preview-col.is-builder-mode .preview-stage {
+  display: flex;
+  flex-direction: column;
+}
+.builder-preview-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+.preview-col.is-builder-mode .preview-stage .preview-iframe {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* Desktop & mobile: show Preview/Editor segmented toggle when builder switches between views (<= 768px) */
+@media (max-width: 768px) {
+  .builder-top-bar {
+    display: flex;
+  }
+  .preview-col.is-builder-mode .preview-controls {
+    gap: 6px;
+  }
+  .preview-col.is-builder-mode .builder-exit-btn {
+    min-height: 32px;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+}
+
+/* Mobile topbar: wider Preview button with "Предпросмотр" text next to icon */
+@media (max-width: 1100px) {
+  .mob-topbar {
+    gap: 6px;
+  }
+  .mob-brand-btn {
+    gap: 7px;
+  }
+  .mob-brand-mark {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    font-size: 13px;
+  }
+  .mob-brand-name {
+    font-size: 15px;
+  }
+  .mob-topbar-right {
+    gap: 6px;
+  }
+  .mob-preview-btn {
+    width: auto;
+    min-width: 118px;
+    height: 36px;
+    padding: 0 11px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .mob-preview-btn svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+  }
+  .mob-preview-label {
+    line-height: 1;
+  }
+  .mob-preview-dot {
+    top: 3px;
+    right: 3px;
+  }
+
+  /* Mobile chat header: align "Карточка" and "⋯" cleanly on the left */
+  .shell.shell-mobile-ready .chat-col > .col-head {
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-start;
+  }
+  .shell.shell-mobile-ready .chat-col > .col-head .col-head-left {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .shell.shell-mobile-ready .chat-col > .col-head .col-head-actions {
+    width: 100%;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+  .shell.shell-mobile-ready .chat-col .workspace-action-menu .workspace-action-items {
+    left: 0;
+    right: auto;
+  }
+}
+
+/* Item 10: Compact site cards on mobile ("Мои сайты") */
+.site-row-meta-group {
+  display: contents;
+}
+
+@media (max-width: 768px) {
+  .sites-list {
+    gap: 9px;
+  }
+  .site-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 8px 10px;
+    padding: 11px 12px;
+    border-radius: 12px;
+  }
+  .site-row-ico {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+  }
+  .site-row-ico svg {
+    width: 17px;
+    height: 17px;
+  }
+  .site-row-info {
+    min-width: 0;
+  }
+  .site-row-name {
+    font-size: 14px;
+    line-height: 1.25;
+  }
+  .site-row-domain {
+    font-size: 11.5px;
+    line-height: 1.25;
+    margin-top: 2px;
+  }
+  .site-row-meta-group {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 3px;
+    flex-shrink: 0;
+  }
+  .site-row-meta-group .site-meta {
+    padding-left: 0;
+    border-left: 0;
+    font-size: 11.5px;
+    gap: 4px;
+    line-height: 1.2;
+  }
+  .site-row-meta-group .site-meta svg {
+    width: 13px;
+    height: 13px;
+  }
+  .site-row-meta-group .workcopy-badge {
+    width: fit-content;
+    padding: 2px 8px;
+    font-size: 11px;
+    gap: 4px;
+    margin-top: 1px;
+  }
+  .site-row-meta-group .workcopy-badge::before {
+    width: 6px;
+    height: 6px;
+  }
+  .site-row-actions {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+  }
+  .site-row-actions .btn {
+    min-height: 28px;
+    padding: 4px 8px;
+    font-size: 11.5px;
+    border-radius: 7px;
+    gap: 4px;
+  }
+  .site-row-actions .btn svg {
+    width: 13px;
+    height: 13px;
+  }
+  .site-row-actions .workcopy-badge {
+    padding: 3px 8px;
+    font-size: 11px;
+    gap: 5px;
+    white-space: normal;
+    line-height: 1.2;
+  }
+}
