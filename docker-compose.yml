@@ -1,0 +1,53 @@
+# Site4Sites: запуск в Docker
+#   docker compose up --build
+#   затем открыть http://localhost:8001
+services:
+  site4sites:
+    build: .
+    image: site4sites:latest
+    container_name: site4sites
+    restart: unless-stopped
+    ports:
+      - "8001:8001"
+    environment:
+      PORT: "8001"
+      HOST: "0.0.0.0"
+      ENABLE_DEMO_LOGIN: "1"
+      # Ollama на хост-машине. Если Ollama работает в другом месте, поменяйте адрес.
+      LLM_BASE_URL: "http://host.docker.internal:11434/v1"
+      LLM_MODEL: "qwen3:4b"
+      # Внешняя PostgreSQL: раскомментируйте и укажите доступный из контейнера адрес.
+      # Для PostgreSQL в контейнере нужен драйвер psycopg (см. README, раздел Docker).
+      # DATABASE_URL: "postgresql://notamedia:PASSWORD@host.docker.internal:5432/notamedia"
+    # Дополнительные настройки можно положить в .env рядом с docker-compose.yml
+    env_file:
+      - path: .env
+        required: false
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # SQLite (data/app.db) и рабочие копии сайтов сохраняются между перезапусками
+      - site4sites-data:/app/data
+      - site4sites-workspace:/app/site_workspace
+      - site4sites-staging:/app/site_staging
+      - site4sites-projects:/app/site_projects
+
+  # Необязательная PostgreSQL в Docker: docker compose --profile postgres up --build
+  # Тогда задайте DATABASE_URL=postgresql://notamedia:PASSWORD@postgres:5432/notamedia
+  # postgres:
+  #   profiles: ["postgres"]
+  #   image: postgres:17
+  #   restart: unless-stopped
+  #   environment:
+  #     POSTGRES_USER: notamedia
+  #     POSTGRES_PASSWORD: PASSWORD
+  #     POSTGRES_DB: notamedia
+  #   volumes:
+  #     - site4sites-pg:/var/lib/postgresql/data
+
+volumes:
+  site4sites-data:
+  site4sites-workspace:
+  site4sites-staging:
+  site4sites-projects:
+  # site4sites-pg:

@@ -1,0 +1,35 @@
+# Служебные файлы Git и окружения
+.git
+.gitignore
+.gitattributes
+.env
+.venv/
+venv/
+
+# Кеши и временные файлы
+__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+*.log
+=
+
+# Локальные базы данных
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+data/*.db
+
+# Рабочие копии сайтов (создаются сервером при запуске)
+site_workspace/
+site_staging/
+site_projects/
+
+# Сами файлы Docker
+Dockerfile
+docker-compose.yml
+.dockerignore

@@ -2488,13 +2488,15 @@ def main():
     preload_model_async()
     env_cfg = load_env_config()
     port = int(os.environ.get("PORT") or env_cfg.get("PORT") or "8000")
+    # По умолчанию сервер слушает только локальный интерфейс; HOST=0.0.0.0 нужен для запуска в Docker
+    host = (os.environ.get("HOST") or "127.0.0.1").strip() or "127.0.0.1"
 
     class _AppServer(ThreadingHTTPServer):
         daemon_threads = True
         allow_reuse_address = True
 
-    server = _AppServer(("127.0.0.1", port), AppHandler)
-    print(f"Notamedia AI Guard prototype running at http://127.0.0.1:{port}", flush=True)
+    server = _AppServer((host, port), AppHandler)
+    print(f"Notamedia AI Guard prototype running at http://{host}:{port}", flush=True)
     server.serve_forever()
 
 
