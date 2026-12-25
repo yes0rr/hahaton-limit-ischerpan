@@ -654,19 +654,28 @@
   }
 
   // ===== TOASTS =====
+  let toastHideTimer = 0;
+  let toastRemoveTimer = 0;
   function toast(msg, kind = "info", extraClass = "") {
     const root = document.getElementById("toastRoot");
     if (!root) return;
-    while (root.children.length >= 1) root.firstChild.remove();
+    // Повторный одинаковый тост тоже должен появиться заново: сбрасываем таймеры прошлого.
+    clearTimeout(toastHideTimer);
+    clearTimeout(toastRemoveTimer);
+    while (root.firstChild) root.firstChild.remove();
     const el = document.createElement("div");
     el.className = "toast " + kind + (extraClass ? " " + extraClass : "");
     el.textContent = String(msg || "");
     root.appendChild(el);
     const lifetime = kind === "error" ? 9000 : 4200;
-    setTimeout(() => {
+    // Перезапуск анимации появления, чтобы повторное уведомление было заметно.
+    el.style.animation = "none";
+    void el.offsetWidth;
+    el.style.animation = "";
+    toastHideTimer = setTimeout(() => {
       if (!el.isConnected) return;
       el.classList.add("toast-leaving");
-      setTimeout(() => el.remove(), 180);
+      toastRemoveTimer = setTimeout(() => el.remove(), 180);
     }, lifetime - 180);
   }
 
@@ -3925,6 +3934,21 @@
     codeViewLastKey = key;
   }
 
+  let copyCodeFeedbackTimer = 0;
+  function flashCopyCodeButton(label) {
+    const btn = document.getElementById("btnCopyCode");
+    if (!btn) return;
+    btn.textContent = label;
+    btn.classList.add("is-copied");
+    clearTimeout(copyCodeFeedbackTimer);
+    copyCodeFeedbackTimer = setTimeout(() => {
+      const current = document.getElementById("btnCopyCode");
+      if (!current) return;
+      current.textContent = "Копировать код";
+      current.classList.remove("is-copied");
+    }, 1500);
+  }
+
   async function copyCodeViewText() {
     const btn = document.getElementById("btnCopyCode");
     const text = btn && typeof btn._codeText === "string" ? btn._codeText : "";
@@ -3943,6 +3967,7 @@
         ta.remove();
       }
       toast("Код скопирован", "success");
+      flashCopyCodeButton("Скопировано");
     } catch (_) {
       toast("Не удалось скопировать код", "error");
     }
