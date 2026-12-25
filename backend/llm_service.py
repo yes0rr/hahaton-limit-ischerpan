@@ -231,8 +231,13 @@ def _call_openai_compat(
 # 1. АГЕНТ-УТОЧНИТЕЛЬ (Clarifier)
 # =====================================================================
 
+def _is_study_open_city_slug(slug: str) -> bool:
+    s = slug or PRIMARY_SITE_SLUG
+    return s == PRIMARY_SITE_SLUG or bool(re.fullmatch(r"open-city-[a-f0-9]{16}", s))
+
+
 def _preset_case(task):
-    if (task.get("site_slug") or PRIMARY_SITE_SLUG) != PRIMARY_SITE_SLUG:
+    if not _is_study_open_city_slug(task.get("site_slug") or PRIMARY_SITE_SLUG):
         return ""
     source = " ".join((task.get("source_message") or "").casefold().split())
     return next((entry["id"] for entry in DEFAULT_PRESET_MESSAGES if source == entry["message"].casefold()), "")
@@ -265,7 +270,7 @@ def clarify_task(
     preset = _preset_case(task) if not ollama_agent.answers(task) else ""
     mid = preset or task.get("source_message_id", "")
     site_slug = task.get("site_slug") or PRIMARY_SITE_SLUG
-    is_primary_site = site_slug == PRIMARY_SITE_SLUG
+    is_primary_site = _is_study_open_city_slug(site_slug)
 
     edit = _confirmed_element_edit(task)
     if edit:
@@ -939,7 +944,10 @@ def _is_free_filter_task(task: Dict[str, Any]) -> bool:
     ).lower()
     if mid == "T4":
         return True
-    return "фильтр" in low and bool(re.search(r"бесплатн|нулев\w* цен", low))
+    return (
+        ("фильтр" in low and bool(re.search(r"бесплатн|нулев\w* цен", low)))
+        or ("каталог" in low and bool(re.search(r"только\s+бесплатн", low)))
+    )
 
 
 _FREE_FILTER_MARKUP = """    <div class="catalog-filters" id="catalogFilters" role="group" aria-label="Фильтр каталога" style="display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px;">
@@ -967,7 +975,7 @@ def _apply_free_catalog_filter(
     а «Все» возвращает полный список. Ранее добавленные нерабочие фильтры удаляются.
     """
     slug = task.get("site_slug") or PRIMARY_SITE_SLUG
-    if slug != PRIMARY_SITE_SLUG or not _is_free_filter_task(task):
+    if not _is_study_open_city_slug(slug) or not _is_free_filter_task(task):
         return None
     html = workspace_files.get("index.html")
     catalog_js = workspace_files.get("catalog.js", "")
@@ -1131,7 +1139,7 @@ def run_editor_agent(
 
     # ДЕМО-АГЕНТ (полностью рабочий локальный исполнитель по T1-T8 на демо-сайте и произвольным задачам на любых репозиториях)
     mid = task.get("source_message_id", "")
-    is_primary_site = (task.get("site_slug") or PRIMARY_SITE_SLUG) == PRIMARY_SITE_SLUG
+    is_primary_site = _is_study_open_city_slug(task.get("site_slug") or PRIMARY_SITE_SLUG)
     change_low = (task.get("change", "") + " " + task.get("source_message", "")).lower()
     target_files = task.get("files") or []
     proposed: Dict[str, str] = {}

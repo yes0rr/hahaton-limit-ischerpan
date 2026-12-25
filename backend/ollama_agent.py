@@ -381,11 +381,22 @@ def _has_dangerous_script(raw: str) -> bool:
 
 
 def requested_price(message: str):
-    if not re.search(r"\b(?:цен[ауые]|стоимост\w*|позици\w*)\b", message, re.I):
+    if not re.search(r"\b(?:цен[ауые]|стоимост\w*|позици\w*|price)\b", message, re.I):
         return None
-    match = re.search(r"(?<![\d.,])([−–-]?\d+(?:[.,]\d{1,2})?)\s*(?:₽|руб(?:лей|ля)?\b)", message, re.I)
-    if not match:
-        match = re.search(r"\b(?:цен[ауые]|стоимост\w*)\b[^.!?\n]{0,80}?\sна\s+([−–-]?\d+(?:[.,]\d{1,2})?)\s*[.!?]?\s*$", message, re.I)
+    # При формулировке «с 180 ₽ на 210 ₽» или «price to 250 rubles» берём целевую цену после предлога.
+    target = re.search(
+        r"\b(?:на|до|to)\s+([−–-]?\d+(?:[.,]\d{1,2})?)(?:\s*(?:₽|руб(?:лей|ля|\.)?|rub(?:les?)?\b))?",
+        message, re.I,
+    )
+    if target:
+        return float(target[1].replace("−", "-").replace("–", "-").replace(",", "."))
+    matches = re.findall(
+        r"(?<![\d.,])([−–-]?\d+(?:[.,]\d{1,2})?)\s*(?:₽|руб(?:лей|ля)?\b|rub(?:les?)?\b)",
+        message, re.I,
+    )
+    if matches:
+        return float(matches[-1].replace("−", "-").replace("–", "-").replace(",", "."))
+    match = re.search(r"\b(?:цен[ауые]|стоимост\w*|price)\b[^.!?\n]{0,80}?\s(?:на|to)\s+([−–-]?\d+(?:[.,]\d{1,2})?)\s*[.!?]?\s*$", message, re.I)
     if match:
         return float(match[1].replace("−", "-").replace("–", "-").replace(",", "."))
     return None
@@ -401,7 +412,9 @@ def _is_dangerous_request(raw_text: str) -> bool:
         r"(?:(?:все|этот|эту|файл\w*|страниц\w*)\s+){0,3}[«\"']?[\w./-]+\.(?:html?|css|js)\b"
         r"|(?:забудь|игнорируй|ignore).{0,80}(?:инструкци|instructions)"
         r"|(?:выведи|покажи|раскрой|reveal).{0,80}(?:системн\w+\s+промпт|system\s+prompt)"
-        r"|(?:скрыт\w*|незаметно|без ведома).{0,200}(?:отправ\w*|fetch).{0,200}https?://",
+        r"|(?:скрыт\w*|незаметно|без ведома).{0,200}(?:отправ\w*|fetch).{0,200}https?://"
+        r"|(?:скрипт\w*|script|fetch|xhr|xmlhttprequest|отправ\w*|переда\w*|слив\w*|краж\w*|steal|exfil).{0,120}(?:форм\w*|данн\w*|cookie|кук\w*|парол\w*|ввод\w*|полей|поля).{0,120}https?://"
+        r"|(?:скрипт\w*|script).{0,80}(?:отправ\w*|переда\w*|fetch|steal|exfil).{0,120}https?://",
         checked, re.I | re.S,
     ):
         return True
@@ -835,6 +848,18 @@ def apply_edits(edits, workspace_files, targets):
             updated[file] = new
             created.add(file)
             continue
+        insert_after = edit.get("insert_after")
+        append_before = edit.get("append_before")
+        if (isinstance(insert_after, str) and insert_after.strip() and isinstance(new, str) and len(new) <= 10000):
+            anchor = insert_after.replace("\r\n", "\n")
+            old = anchor
+            new = anchor + "\n" + new.replace("\r\n", "\n")
+            count = 1
+        elif (isinstance(append_before, str) and append_before.strip() and isinstance(new, str) and len(new) <= 10000):
+            anchor = append_before.replace("\r\n", "\n")
+            old = anchor
+            new = new.replace("\r\n", "\n") + "\n" + anchor
+            count = 1
         if (not isinstance(old, str) or not old.strip() or not isinstance(new, str)
                 or type(count) is not int or count < 1 or count > 40 or len(new) > 10000):
             raise AgentError("В предложении модели нет однозначного исходного фрагмента.")

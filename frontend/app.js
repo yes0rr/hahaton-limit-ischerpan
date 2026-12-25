@@ -1017,7 +1017,16 @@
     window.NMVoice?.probeServerStatus();
     const qs = siteId ? ("?site_id=" + encodeURIComponent(siteId)) : "";
     const seq = ++serverStateSeq;
-    const data = await api("/api/state" + qs);
+    let data;
+    try {
+      data = await api("/api/state" + qs);
+    } catch (err) {
+      if (siteId && (err?.status === 404 || /не найден/i.test(String(err?.message || "")))) {
+        data = await api("/api/state");
+      } else {
+        throw err;
+      }
+    }
     // Ответ на устаревший запрос (пользователь уже переключил сайт) не должен перетирать текущее состояние.
     if (seq !== serverStateSeq) return false;
     state.sites = Array.isArray(data.sites) ? data.sites : [];
@@ -1442,7 +1451,9 @@
       );
     }
 
-    const VOICE_ALT_HINT = "Можно ввести текст вручную или открыть панель в Google Chrome или Microsoft Edge.";
+    const VOICE_ALT_HINT = (typeof window !== "undefined" && (window.innerWidth <= 900 || /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent || "")))
+    ? "Воспользуйтесь голосовой диктовкой на клавиатуре телефона или введите текст вручную."
+    : "Можно ввести текст вручную или открыть панель в Google Chrome или Microsoft Edge.";
 
     function yandexNote() {
       return isYandexBrowser
@@ -2080,8 +2091,7 @@
             localStorage.setItem(STORAGE_ONBOARDED, "1"); syncUserSettingsToDb({ onboarded: true });
             state.previewFile = "index.html";
             await loadServerState(site.id);
-            state.route = "workspace";
-            render();
+            navigateTo("workspace");
             const detected = site.repository && site.repository.auto_detected_path && site.repository.site_path;
             toast(
               detected
@@ -2703,7 +2713,7 @@
       <div class="audit-search-bar" id="auditSearchBar">
         <div class="audit-search-field">
           <input type="search" id="auditSearchInput" class="audit-search-input" autocomplete="off" spellcheck="false"
-                 placeholder="Поиск по номеру (4, #4, C5) или названию…" aria-label="Поиск по журналу">
+                 placeholder="Поиск по № или названию" aria-label="Поиск по журналу">
           <button type="button" class="audit-search-clear" id="auditSearchClear" aria-label="Очистить поиск" title="Очистить" hidden>×</button>
         </div>
         <button type="button" class="btn btn-outline btn-xs audit-sort-btn" id="auditSortBtn"
@@ -2935,7 +2945,7 @@
           Текущая ветка: <b>${esc(vt.current_branch || "main")}</b> · Текущая версия: <code>${esc(vt.current_head || "—")}</code>
         </div>
         <div style="display:flex;gap:8px;align-items:center">
-          <input id="newForkName" class="input" placeholder="Имя новой ветки (форка), например exp-1" />
+          <input id="newForkName" class="input" placeholder="Название копии, например exp-1" />
           <button type="button" class="btn btn-blue btn-sm" id="createForkBtn">Создать форк</button>
         </div>
         <div style="font-weight:700">Ветки</div>
@@ -3746,6 +3756,7 @@
     const root = document.getElementById("pickerMenuRoot");
     if (!root) return;
     root.classList.add("hidden");
+    root.classList.remove("is-mobile-sheet");
     root.setAttribute("aria-hidden", "true");
     root.innerHTML = "";
   }
@@ -3857,20 +3868,30 @@
     render();
   }
 
+  function formatPickedTagRu(tag) {
+    const map = { a: "Ссылка", button: "Кнопка", h1: "Заголовок", h2: "Заголовок", h3: "Подзаголовок", p: "Абзац", img: "Изображение", nav: "Меню", footer: "Подвал", header: "Шапка", form: "Форма", input: "Поле", section: "Секция", div: "Блок", table: "Таблица", li: "Пункт списка" };
+    return map[String(tag || "").toLowerCase()] || ("Элемент <" + (tag || "div") + ">");
+  }
+
   function openPickerMenu(el, screenX, screenY) {
     const root = document.getElementById("pickerMenuRoot");
     if (!root) return;
     pickerMenuState = { element: el };
+    const isMobileSheet = window.innerWidth <= 768 || window.innerHeight <= 500;
     const bounds = document.getElementById("previewIframe")?.getBoundingClientRect();
     const right = Math.min(window.innerWidth, bounds?.right || window.innerWidth);
     const menuW = Math.min(240, right - Math.max(0, bounds?.left || 0) - 16);
     const menuH = 152;
     const left = Math.max(8, Math.min(screenX, right - menuW - 8));
     const top = Math.max(8, Math.min(screenY, window.innerHeight - menuH - 8));
+    const headLabel = el.text
+      ? (formatPickedTagRu(el.tag) + " «" + String(el.text).slice(0, 40) + "»")
+      : (formatPickedTagRu(el.tag) + " · " + el.selector);
 
+    root.classList.toggle("is-mobile-sheet", isMobileSheet);
     root.innerHTML = `
-      <div class="picker-menu" id="pickerContextMenu" role="menu" style="left:${Math.round(left)}px;top:${Math.round(top)}px">
-        <div class="picker-menu-head" title="${esc(el.selector)}">${esc(el.tag + " · " + el.selector)}</div>
+      <div class="picker-menu" id="pickerContextMenu" role="menu"${isMobileSheet ? "" : ` style="left:${Math.round(left)}px;top:${Math.round(top)}px"`}>
+        <div class="picker-menu-head" title="${esc(el.selector)}">${esc(headLabel)}</div>
         <button type="button" class="picker-menu-item primary" id="btnPickerEdit" role="menuitem">Править этот элемент</button>
         <button type="button" class="picker-menu-item" id="btnPickerCopy" role="menuitem">Скопировать селектор</button>
         <button type="button" class="picker-menu-item" id="btnPickerCancel" role="menuitem">Отмена</button>
@@ -3878,6 +3899,12 @@
     `;
     root.classList.remove("hidden");
     root.setAttribute("aria-hidden", "false");
+    root.onclick = (e) => {
+      if (e.target === root) {
+        closePickerMenu();
+        syncPickerToIframe();
+      }
+    };
 
     const btnEdit = document.getElementById("btnPickerEdit");
     const btnCopy = document.getElementById("btnPickerCopy");
@@ -5993,8 +6020,8 @@
               <div class="picker-chip" id="pickedElementChip">
                 <div class="picker-chip-body">
                   <div class="picker-chip-top">
-                    <span class="picker-chip-tag">${esc(state.pickedElement.selector)}</span>
-                    <span class="picker-chip-page">${esc(state.pickedElement.page)} · &lt;${esc(state.pickedElement.tag)}&gt;</span>
+                    <span class="picker-chip-tag" title="${esc(state.pickedElement.selector)}">${esc(formatPickedTagRu(state.pickedElement.tag))}</span>
+                    <span class="picker-chip-page">${esc(state.pickedElement.page === "index.html" ? "Главная" : state.pickedElement.page)}</span>
                   </div>
                   ${state.pickedElement.text ? `<div class="picker-chip-text" title="${esc(state.pickedElement.text)}">${esc(state.pickedElement.text)}</div>` : ""}
                 </div>
@@ -6066,7 +6093,7 @@
                 <div class="builder-preview-toolbar" id="builderPreviewToolbar">
                   <div class="builder-seg-toggle" role="group" aria-label="Инструмент предпросмотра">
                     <button type="button" class="builder-seg-btn ${(window.NMBuilder && window.NMBuilder.getMode && window.NMBuilder.getMode() === "select") ? "" : "active"}" data-bd-mode="drag" title="На ПК тяните мышкой, на телефоне зажмите блок на 0,3 с или потяните за ручку">Перетаскивать</button>
-                    <button type="button" class="builder-seg-btn ${(window.NMBuilder && window.NMBuilder.getMode && window.NMBuilder.getMode() === "select") ? "active" : ""}" data-bd-mode="select" title="Выделите область рамкой или нажимайте по блокам">Выделить область</button>
+                    <button type="button" class="builder-seg-btn ${(window.NMBuilder && window.NMBuilder.getMode && window.NMBuilder.getMode() === "select") ? "active" : ""}" data-bd-mode="select" title="Выделите область рамкой или нажимайте по блокам">Выбрать блок</button>
                   </div>
                 </div>
               ` : ""}
@@ -6210,7 +6237,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
                   </div>
                   <div class="field" style="margin:0">
                     <label for="setEmail">Электронная почта</label>
-                    <input id="setEmail" type="email" class="input" value="${esc(d.email)}" readonly />
+                    <input id="setEmail" type="text" class="input" value="${esc(/^demo-[a-f0-9]+@notamedia\.invalid$/i.test(String(d.email || "")) ? "Гостевой демо-аккаунт (локальная сессия)" : d.email)}" readonly />
                   </div>
                   <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
                     <div style="font-size:12.5px;font-weight:700">Смена пароля</div>
@@ -6234,7 +6261,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
                       <div class="field">
                         <label for="setNewPass2">Подтвердите новый пароль</label>
                         <div class="input-wrap">
-                          <input id="setNewPass2" type="${d.showNewPass2 ? "text" : "password"}" class="input with-eye${pwErr.new2 ? " is-invalid" : ""}" placeholder="Введите новый пароль ещё раз" autocomplete="new-password" value="${esc(d.newPass2 || "")}" ${pwErr.new2 ? 'aria-invalid="true" aria-describedby="pwErrNew2"' : ""} />
+                          <input id="setNewPass2" type="${d.showNewPass2 ? "text" : "password"}" class="input with-eye${pwErr.new2 ? " is-invalid" : ""}" placeholder="Повторите пароль" autocomplete="new-password" value="${esc(d.newPass2 || "")}" ${pwErr.new2 ? 'aria-invalid="true" aria-describedby="pwErrNew2"' : ""} />
                           <button type="button" class="eye-btn" id="toggleNewPass2" aria-pressed="${d.showNewPass2 ? "true" : "false"}" aria-label="${d.showNewPass2 ? "Скрыть подтверждение пароля" : "Показать подтверждение пароля"}">${d.showNewPass2 ? ICONS.eyeOff : ICONS.eye}</button>
                         </div>
                         ${pwErr.new2 ? `<div class="field-error" id="pwErrNew2">${esc(pwErr.new2)}</div>` : ""}
@@ -6343,26 +6370,26 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
                   <p>Настройте, о каких событиях вас уведомлять в сервисе.</p>
                 </div>
               </div>
-              <div class="toggle-row">
+              <label class="toggle-row" for="setNotifyReady" style="cursor:pointer">
                 <div>
                   <div style="font-weight:700">Ответ агента готов</div>
                   <div style="font-size:12.5px;color:var(--text-muted)">Уведомлять, когда ИИ-агент подготовил результат (вариант правки или предпросмотр).</div>
                 </div>
-                <label class="switch">
+                <span class="switch">
                   <input type="checkbox" id="setNotifyReady" ${d.notifyAgentReady ? "checked" : ""} />
                   <span class="slider"></span>
-                </label>
-              </div>
-              <div class="toggle-row">
+                </span>
+              </label>
+              <label class="toggle-row" for="setNotifyPending" style="cursor:pointer">
                 <div>
                   <div style="font-weight:700">Напоминания о незавершённых задачах</div>
                   <div style="font-size:12.5px;color:var(--text-muted)">Напоминать, если задача требует вашего подтверждения.</div>
                 </div>
-                <label class="switch">
+                <span class="switch">
                   <input type="checkbox" id="setNotifyPending" ${d.notifyPendingTasks ? "checked" : ""} />
                   <span class="slider"></span>
-                </label>
-              </div>
+                </span>
+              </label>
             </section>
 
             <div class="settings-footer settings-save-bar ${isSettingsDirty() ? "is-dirty" : ""}">
@@ -6436,6 +6463,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
               </button>
               <button type="button" class="btn btn-blue btn-sm" id="mobOpenBuilder" style="width:100%;justify-content:center">Конструктор и черновик</button>
               <div class="mobile-drawer-label">Правки сайта</div>
+              ${state.tasks.length > 0 ? `<input type="search" id="mobTaskSearch" class="mob-drawer-search" value="${esc(state.taskSearch || "")}" placeholder="Поиск по № или названию" aria-label="Поиск правок" />` : ""}
               ${tasksHtml}
               <button type="button" class="new-task-btn" id="mobNewTask">+ Новая правка</button>
             ` : `
@@ -7544,6 +7572,13 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
         if (inp) inp.focus();
       };
     }
+    const mobSearchEl = document.getElementById("mobTaskSearch");
+    if (mobSearchEl) {
+      mobSearchEl.oninput = (e) => {
+        state.taskSearch = e.target.value;
+        render();
+      };
+    }
     document.querySelectorAll("[data-mob-site]").forEach((el) => {
       el.onclick = async () => {
         const sid = Number(el.getAttribute("data-mob-site"));
@@ -7551,10 +7586,19 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
         try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch {}
         syncUserSettingsToDb({ onboarded: true });
         state.mobileDrawerMode = "detail";
+        if (sid === Number(state.activeSiteId)) {
+          state.route = "workspace";
+          render();
+          return;
+        }
         state.mobileMenuOpen = false;
         state.mobilePreviewOpen = false;
         state.route = "workspace";
-        await loadServerState(sid, null);
+        try {
+          await loadServerState(sid, null);
+        } catch (err) {
+          toast("Не удалось открыть сайт: " + (err?.message || "ошибка загрузки"), "error");
+        }
         state.chatSwitchPending = true;
         render();
       };

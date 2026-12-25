@@ -75,6 +75,6 @@ form input[type="checkbox"] {
 .schedule-table { width: 1100px; }
 footer { color: #5b6573; font-size: 13px; }
 
-@media (max-width: 600px) { table { display: block; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; } }
+@media (max-width: 600px) { table, .schedule-table { display: block; width: 100%; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; } }
 
 img { max-width: 100%; height: auto; }

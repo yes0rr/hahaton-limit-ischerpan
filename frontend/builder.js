@@ -2148,6 +2148,10 @@
           '<button type="button" class="btn btn-outline btn-xs" id="btnBdDraft">Черновик</button>' +
         '</div>' +
       '</div>' +
+      '<div class="builder-tabs" role="tablist">' +
+        '<button type="button" class="builder-tab ' + (bState.tab === "block" ? "active" : "") + '" data-bd-tab="block">Блок</button>' +
+        '<button type="button" class="builder-tab ' + (bState.tab === "chat" ? "active" : "") + '" data-bd-tab="chat">Чат с ИИ</button>' +
+      '</div>' +
       '<div class="builder-scroll-area" id="builderScrollArea" data-scroll-key="builder-scroll-area">' +
         '<div class="builder-hints-box' + (hintsAreCollapsed ? ' is-collapsed' : '') + '" data-scroll-key="builder-hints-box">' +
           '<div class="builder-hints-head">' +
@@ -2182,10 +2186,6 @@
               '</div>' +
             '</div>'
           : '') +
-        '<div class="builder-tabs" role="tablist">' +
-          '<button type="button" class="builder-tab ' + (bState.tab === "block" ? "active" : "") + '" data-bd-tab="block">Блок</button>' +
-          '<button type="button" class="builder-tab ' + (bState.tab === "chat" ? "active" : "") + '" data-bd-tab="chat">Чат с ИИ</button>' +
-        '</div>' +
         '<div class="builder-body" data-scroll-key="builder-body">' + tabBody + '</div>' +
       '</div>' +
       dockedChatForm +

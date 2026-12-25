@@ -298,7 +298,13 @@ def run_auto_checks(
     confirmed_price = requested_price(str(task.get("change") or ""))
     price = confirmed_price if confirmed_price is not None else requested_price(original_request)
     add_position = re.search(r"\bдобав\w*\b.{0,45}\b(?:позици|блюд|напиток|товар)\w*", original_request, re.I)
-    price_target = re.search(r"\bцен[уыа]\s+([^!\n]{1,90}?)\s+на\s+[-−–]?\d", original_request, re.I)
+    price_target = re.search(
+        r"\bцен[уыа]\s+([^!\n]{1,90}?)\s+(?:с\s+\d[^\n]{0,20}?\s+)?на\s+[-−–]?\d",
+        original_request, re.I,
+    ) or re.search(
+        r"\b(?:change|set|update)\s+([^!\n]{1,60}?)\s+price\s+to\s+[-−–]?\d",
+        original_request, re.I,
+    )
     product = " ".join(price_target[1].strip(" «»\"'").casefold().split()) if price_target else ""
     old_titles, new_titles = Counter(), Counter()
     for name in changed_files:
@@ -326,6 +332,21 @@ def run_auto_checks(
             valid = price > 0 and new_prices.count(price) > old_prices.count(price)
             if old_order and old_prices == old_order:
                 valid = valid and new_prices == new_order
+            # Проверяем, что заголовок <h3>/<h4> существующей карточки не испорчен дописанной ценой
+            if valid:
+                old_h = {
+                    " ".join(unescape(re.sub(r"<[^>]+>", "", m)).casefold().split())
+                    for m in re.findall(r"<h[2-4]\b[^>]*>([\s\S]*?)</h[2-4]\s*>", old, re.I)
+                }
+                new_h = {
+                    " ".join(unescape(re.sub(r"<[^>]+>", "", m)).casefold().split())
+                    for m in re.findall(r"<h[2-4]\b[^>]*>([\s\S]*?)</h[2-4]\s*>", new, re.I)
+                }
+                price_token = str(int(price)) if float(price).is_integer() else str(price)
+                for nt in new_h - old_h:
+                    if price_token in nt and any(ot and nt.startswith(ot) and price_token not in ot for ot in old_h):
+                        valid = False
+                        break
         results.append({
             "id": f"price_integrity:{name}", "title": "Цена в карточках и заказе",
             "status": "pass" if valid else "fail",
@@ -336,6 +357,31 @@ def run_auto_checks(
             "id": "preserve_cards:catalog", "title": "Сохранность существующих позиций",
             "status": "fail", "detail": "Добавление позиции должно сохранить существующие карточки.",
         })
+
+    filter_requested = bool(re.search(r"\bфильтр\w*\b", original_request + " " + str(task.get("change") or ""), re.I))
+    if filter_requested:
+        changed_js_text = "\n".join(
+            proposed_files.get(fn, "") for fn in changed_files if fn.lower().endswith(".js")
+        )
+        for name in changed_files:
+            if not name.lower().endswith((".html", ".htm")):
+                continue
+            old_h, new_h = base_files.get(name, ""), proposed_files.get(name, "")
+            old_cb = len(re.findall(r"<input\b[^>]*type\s*=\s*['\"]?checkbox['\"]?", old_h, re.I))
+            new_cb = len(re.findall(r"<input\b[^>]*type\s*=\s*['\"]?checkbox['\"]?", new_h, re.I))
+            if new_cb > old_cb:
+                old_scripts = "\n".join(re.findall(r"<script\b[^>]*>([\s\S]*?)</script\s*>", old_h, re.I))
+                new_scripts = "\n".join(re.findall(r"<script\b[^>]*>([\s\S]*?)</script\s*>", new_h, re.I))
+                script_changed = (new_scripts != old_scripts) or bool(changed_js_text.strip())
+                combined_js = new_scripts + "\n" + changed_js_text
+                has_handler = bool(re.search(r"addEventListener\s*\(|\bon(?:change|click)\s*=|\.filter\s*\(", combined_js, re.I))
+                if not script_changed or not has_handler:
+                    results.append({
+                        "id": f"filter_logic:{name}",
+                        "title": "Логика фильтрации в JS",
+                        "status": "fail",
+                        "detail": f"В {name} добавлен чекбокс фильтра без рабочего JavaScript-обработчика фильтрации.",
+                    })
 
     xss_files = []
     for f in changed_files:

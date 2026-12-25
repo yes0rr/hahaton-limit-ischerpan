@@ -38,13 +38,15 @@ _ADD_BUTTONS = re.compile(
     re.I,
 )
 _BUTTON_COLOR = re.compile(
-    r'(?:пожалуйста,\s*)?(?:'
+    r'(?:пожалуйста,\s*)?(?P<verb>'
     r'(?:измени(?:те)?|поменяй(?:те)?|замени(?:те)?)\s+(?P<property>цвет(?:а)?(?:\s+(?:текста|фона))?|фон)'
     r'|покрась(?:те)?|перекрась(?:те)?|сделай(?:те)?)\s+'
     r'(?P<target>(?:(?:всех|все|эту|этой)\s+)?(?:кнопки|кнопку|кнопок))'
+    r'(?:\s+(?:на\s+главной(?:\s+странице)?|на\s+странице\s+[«"\x60]?(?P<mid_page>[\w./-]+\.html?)[»"\x60]?))?'
     r'(?:\s+(?:с\s+текстом\s+)?[«"](?P<label>[^»"\n]{1,120})[»"]'
     r'|\s+(?P<plain_label>[^.!?,«»"\n]{1,90}?)(?=\s+(?:на|в)\s+))?,?\s*'
-    r'(?:(?:(?:на|в)\s+)?(?P<color>#[0-9a-f]{6}|#[0-9a-f]{3}|(?:(?:т[её]мно|светло)[ -])?[a-zа-яё]+))?',
+    r'(?:(?:(?:на|в)\s+)?(?P<color>#[0-9a-f]{6}|#[0-9a-f]{3}|(?:(?:т[её]мно|светло)[ -])?[a-zа-яё]+))?'
+    r'(?:\s*(?:,|и)?\s*с\s+(?P<text_color>#[0-9a-f]{6}|#[0-9a-f]{3}|(?:(?:т[её]мно|светло)[ -])?[a-zа-яё]+)\s+текст\w*)?',
     re.I,
 )
 _DIRECT_COLOR = re.compile(
@@ -120,6 +122,7 @@ class Edit:
     all_pages: bool = False
     button_color: bool = False
     color_property: str = "background-color"
+    text_color: str = ""
     single_button: bool = False
 
     @property
@@ -185,6 +188,20 @@ def parse(request, picked_selector="", picked_page=""):
     every_page = _EVERY_PAGE.search(request)
     color_request = request[:every_page.start()] if every_page else request
     if not link and (color := _BUTTON_COLOR.fullmatch(color_request)):
+        verb_low = (color["verb"] or "").casefold()
+        raw_color = color["color"] or ""
+        raw_text_color = color["text_color"] or ""
+        # Фразы вроде «Сделайте кнопку заметнее» не относятся к быстрой смене цвета —
+        # не угадываем index.html, даём обычному уточнителю (T2) задать все вопросы.
+        if verb_low.startswith("сделай") and not normalize_color(raw_color):
+            return None
+        if raw_text_color and not normalize_color(raw_text_color):
+            return None
+        resolved_page = page
+        if color["mid_page"]:
+            resolved_page = color["mid_page"]
+        elif re.search(r"\bна\s+главной(?:\s+странице)?\b", color_request, re.I):
+            resolved_page = "index.html"
         target = color["target"].casefold()
         singular = target.split()[-1] == "кнопку" or target.startswith("эт")
         singular = singular or (target == "кнопки" and color["property"] is not None)
@@ -193,9 +210,10 @@ def parse(request, picked_selector="", picked_page=""):
         if selection and not _SELECTOR.fullmatch(selection):
             return None
         return Edit(
-            page, color=color["color"] or "", button_color=True,
+            resolved_page, color=raw_color, button_color=True,
             selector=selection, label=label, single_button=singular or bool(label or selection),
             color_property="color" if "текста" in (color["property"] or "").casefold() else "background-color",
+            text_color=normalize_color(raw_text_color) if raw_text_color else "",
             all_pages=bool(every_page),
         )
     if direct := _DIRECT_COLOR.fullmatch(request):
@@ -417,11 +435,21 @@ def _style_buttons(edit, page, doc, source, color, files):
     if edit.single_button and len(buttons) != 1:
         raise ValueError(f"На {page} найдено несколько подходящих кнопок. Укажите точную подпись или уникальный ID.")
     updated = _set_inline_color(source, buttons, edit.color_property, color)
+    if edit.text_color and edit.color_property != "color":
+        doc_after_bg = _Elements(updated)
+        buttons_after = [item for item in doc_after_bg.tags if item[2] in doc_after_bg.button_labels]
+        if edit.selector:
+            buttons_after = _matches(buttons_after, edit.selector)
+        elif edit.label:
+            lbl = _button_label(edit.label)
+            buttons_after = [item for item in buttons_after if _button_label(doc_after_bg.button_labels[item[2]]) == lbl]
+        updated = _set_inline_color(updated, buttons_after, "color", edit.text_color)
     if script_buttons:
+        extra_decl = f" color: {edit.text_color};" if (edit.text_color and edit.color_property != "color") else ""
         rule = f'<style data-site4site-button-style="{edit.color_property}">\n'
         rule += (
             f'button, input[type="button"], input[type="submit"], input[type="reset"], '
-            f'a.button, a.btn, [role="button"] {{ {edit.color_property}: {color}; }}\n</style>'
+            f'a.button, a.btn, [role="button"] {{ {edit.color_property}: {color};{extra_decl} }}\n</style>'
         )
         marker = re.compile(r'<style data-site4site-button-style="' + edit.color_property + r'">[^<]*</style>')
         if marker.search(updated):
