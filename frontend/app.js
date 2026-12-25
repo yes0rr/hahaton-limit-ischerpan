@@ -4816,10 +4816,10 @@
             </div>
 
             <div class="mockup-window">
-              <div class="mockup-dots"><span class="d1"></span><span class="d2"></span><span class="d3"></span></div>
+              <div class="mockup-dots"><span></span><span></span><span></span></div>
               <div class="mockup-body">
                 <div>
-                  <div class="mockup-title">Ваш сайт</div>
+                  <div class="mockup-headrow"><div class="mockup-title">Ваш сайт</div><span class="mockup-page-label">— продолжение вашего замысла</span></div>
                   <div class="mockup-highlight">
                     <div class="mockup-slogan">Попросили. ИИ собрал. Вы одобрили.</div>
                   </div>
@@ -5738,10 +5738,16 @@
               </div>
             ` : ""}
             <div class="composer-tools">
-              ${state.defaultAgentMode === "api" ? '<button type="button" class="btn btn-outline btn-xs" id="btnSiteSuggestions">Идеи ИИ</button>' : ""}
-              ${hasPresets ? `<button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры<span class="desk-only"> T1-T8</span> ${state.examplesOpen ? "▴" : "▾"}</button>` : ""}
-              <button type="button" class="btn btn-outline btn-xs ${state.pickerActive ? "active" : ""}" id="btnMobPickElem" aria-pressed="${state.pickerActive ? "true" : "false"}">${ICONS.crosshair}<span>Элемент</span></button>
-              <button type="button" class="btn btn-outline btn-xs ${state.builderActive ? "active" : ""}" id="btnOpenBuilderTool" aria-pressed="${state.builderActive ? "true" : "false"}">${ICONS.edit}<span>Конструктор</span></button>
+              <div class="composer-tools-left">
+                <button type="button" class="btn btn-outline btn-xs ${state.pickerActive ? "active" : ""}" id="btnMobPickElem" aria-pressed="${state.pickerActive ? "true" : "false"}">${ICONS.crosshair}<span>Элемент</span></button>
+                <button type="button" class="btn btn-outline btn-xs ${state.builderActive ? "active" : ""}" id="btnOpenBuilderTool" aria-pressed="${state.builderActive ? "true" : "false"}">${ICONS.edit}<span>Конструктор</span></button>
+              </div>
+              <div class="composer-tools-center">
+                ${hasPresets ? `<button type="button" class="btn btn-outline btn-xs" id="btnToggleExamples">Примеры<span class="desk-only"> T1-T8</span> ${state.examplesOpen ? "▴" : "▾"}</button>` : ""}
+              </div>
+              <div class="composer-tools-right">
+                ${state.defaultAgentMode === "api" ? '<button type="button" class="btn btn-outline btn-xs" id="btnSiteSuggestions">Идеи ИИ</button>' : ""}
+              </div>
               <span class="composer-mode-badge" style="font-size:11.5px;color:var(--text-muted)" id="modeBadgeText" hidden>Режим: ${esc(getModeBadgeText())}</span>
             </div>
             ${state.composerAttachments && state.composerAttachments.length ? `<div class="composer-attachments">${state.composerAttachments.map((f, idx) => `<span class="composer-attach-chip${f.previewUrl ? " has-thumb" : ""}" title="${esc(f.name)}">${f.previewUrl ? `<img class="composer-attach-thumb" src="${esc(f.previewUrl)}" alt="${esc(f.name)}">` : ""}<span>${f.previewUrl ? "" : "📎 "}${esc(f.name)}</span><button type="button" class="composer-attach-remove" data-remove-attach="${idx}" aria-label="Удалить вложение">×</button></span>`).join("")}</div>` : ""}
@@ -6952,8 +6958,29 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
     };
     const tabLogin = document.getElementById("tabLogin");
     const tabReg = document.getElementById("tabRegister");
-    if (tabLogin) tabLogin.onclick = () => navigateTo("login");
-    if (tabReg) tabReg.onclick = () => navigateTo("register");
+    // Переключение вкладок входа: сначала скользит синяя подложка, затем меняется форма.
+    let authTabSwitchTimer = null;
+    const selectAuthTab = (target) => {
+      if (!tabLogin || !tabReg) return navigateTo(target);
+      if (authTabSwitchTimer) {
+        window.clearTimeout(authTabSwitchTimer);
+        authTabSwitchTimer = null;
+      }
+      const isRegister = target === "register";
+      tabLogin.classList.toggle("active", !isRegister);
+      tabReg.classList.toggle("active", isRegister);
+      tabLogin.setAttribute("aria-selected", String(!isRegister));
+      tabReg.setAttribute("aria-selected", String(isRegister));
+      if (target === state.authTab) return;
+      const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (reduceMotion) return navigateTo(target);
+      authTabSwitchTimer = window.setTimeout(() => {
+        authTabSwitchTimer = null;
+        navigateTo(target);
+      }, 320);
+    };
+    if (tabLogin) tabLogin.onclick = () => selectAuthTab("login");
+    if (tabReg) tabReg.onclick = () => selectAuthTab("register");
 
     const nameInp = document.getElementById("authName");
     if (nameInp) nameInp.oninput = (e) => { state.authFormName = e.target.value; clearAuthError("authName"); };

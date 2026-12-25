@@ -6038,3 +6038,259 @@ input[type="checkbox"].s4s-check:disabled { opacity: 0.5; cursor: not-allowed; }
 [data-theme="dark"] input[type="checkbox"].s4s-check:focus-visible {
   box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.35);
 }
+
+/* ===== GB-61: итоговый вариант страницы входа (все правила ограничены .auth-page) ===== */
+.auth-page .seg-tabs {
+  position: relative;
+  isolation: isolate;
+}
+.auth-page .seg-tabs::before {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  border-radius: 8px;
+  background: var(--blue);
+  box-shadow: 0 3px 9px rgba(11, 103, 245, 0.26);
+  pointer-events: none;
+  transition: transform 320ms cubic-bezier(.22,.8,.25,1), box-shadow 320ms ease;
+}
+.auth-page .seg-tabs:has(.seg-tab:nth-child(2).active)::before { transform: translateX(100%); }
+.auth-page .seg-tab {
+  position: relative;
+  z-index: 1;
+  transition: color 280ms ease, transform 280ms cubic-bezier(.22,.8,.25,1);
+}
+.auth-page .seg-tab:hover { transform: translateY(-1px); }
+.auth-page .seg-tab:active { transform: scale(.98); }
+.auth-page .seg-tab.active,
+.auth-page .auth-card .seg-tab.active {
+  background: transparent;
+  box-shadow: none;
+  transform: none;
+}
+.auth-page .auth-card .seg-tabs + form { animation: auth-form-enter 260ms cubic-bezier(.22,.8,.25,1) both; }
+@keyframes auth-form-enter {
+  from { opacity: .78; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.auth-page .btn {
+  transition: background 240ms ease, border-color 240ms ease, color 240ms ease, transform 240ms cubic-bezier(.2,.75,.25,1), box-shadow 240ms ease;
+}
+.auth-page .btn:hover:not(:disabled) { transform: translateY(-1px); }
+.auth-page .btn:active:not(:disabled) { transform: translateY(0) scale(.985); }
+.auth-page .auth-card #btnGuestLogin {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+/* Декоративное окно «Ваш сайт»: строка заголовка и светящиеся точки из итогового макета */
+.auth-page .mockup-headrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: relative;
+  top: -3px;
+  margin-bottom: 9px;
+  transform: translateZ(0);
+  transform-style: preserve-3d;
+  transition: transform 280ms cubic-bezier(0.2, 0.75, 0.25, 1), text-shadow 280ms ease;
+}
+.auth-page .mockup-headrow:hover {
+  transform: translateZ(13px) rotateX(-2deg);
+  text-shadow: 0 5px 12px rgba(15, 23, 42, 0.16);
+}
+.auth-page .mockup-title {
+  color: var(--text-main);
+  font-weight: 500;
+  font-size: 17px;
+  letter-spacing: .01em;
+  margin: 0;
+}
+.auth-page .mockup-headrow .mockup-title { margin: 0; }
+.auth-page .mockup-page-label {
+  margin-left: 0;
+  color: var(--text-main);
+  font-size: 17px;
+  font-weight: 500;
+  letter-spacing: .01em;
+  line-height: 1.3;
+  white-space: nowrap;
+  position: relative;
+  z-index: 2;
+}
+.auth-page .mockup-dots { display: flex; gap: 8px; margin-bottom: 12px; }
+.auth-page .mockup-dots span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #68b9a7;
+  box-shadow: 0 0 0 3px rgba(104, 185, 167, .15), 0 0 10px rgba(104, 185, 167, .42);
+}
+.auth-page .mockup-dots span:nth-child(2) {
+  background: var(--blue);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, .18), 0 0 10px rgba(37, 99, 235, .45);
+}
+.auth-page .mockup-dots span:nth-child(3) {
+  background: #8b5cf6;
+  box-shadow: 0 0 0 3px rgba(139, 92, 246, .14), 0 0 10px rgba(139, 92, 246, .42);
+}
+.auth-page .mockup-cta {
+  min-width: 134px;
+  height: 34px;
+  padding: 0 15px;
+  font-size: 13.5px;
+}
+
+/* Сглаживание краёв 3D-наклоняемого окна и его внутренних элементов */
+.auth-page .mockup-window {
+  outline: 1px solid transparent;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  background-clip: padding-box;
+  border-color: transparent;
+  box-shadow: var(--shadow-md), 0 0 0 1px var(--border);
+  will-change: auto;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+.auth-page .mockup-window.is-hovering {
+  box-shadow: 0 22px 46px rgba(15, 23, 42, 0.16), 0 0 0 1px var(--border);
+}
+.auth-page .mockup-highlight,
+.auth-page .mockup-cta,
+.auth-page .mockup-ai-badge,
+.auth-page .mockup-art,
+.auth-page .mockup-cards > div {
+  outline: 1px solid transparent;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  background-clip: padding-box;
+  -webkit-font-smoothing: antialiased;
+}
+.auth-page .mockup-highlight,
+.auth-page .mockup-cards > div,
+.auth-page .mockup-ai-badge {
+  border-color: transparent;
+}
+.auth-page .mockup-highlight { box-shadow: 0 0 0 1px #b7e0d6; }
+[data-theme="dark"] .auth-page .mockup-highlight { box-shadow: 0 0 0 1px #318f80; }
+.auth-page .mockup-cards > div { box-shadow: 0 0 0 1px var(--border); }
+.auth-page .mockup-ai-badge { box-shadow: var(--shadow-sm), 0 0 0 1.5px #10b981; }
+.auth-page .mockup-highlight:hover {
+  box-shadow: inset 0 5px 12px rgba(15, 23, 42, 0.16), 0 0 0 1px #b7e0d6;
+}
+.auth-page .mockup-cards > div:hover {
+  box-shadow: 0 7px 14px rgba(15, 23, 42, 0.12), 0 0 0 1px var(--border);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-page .seg-tabs::before,
+  .auth-page .seg-tab,
+  .auth-page .auth-card .seg-tabs + form { transition: none; animation: none; }
+  .auth-page .mockup-headrow { transition: none; transform: none; }
+}
+
+@media (max-width: 1100px) {
+  .auth-page .auth-card .seg-tabs { gap: 0; }
+}
+
+/* ===== GB-61: панель над полем ввода чата =====
+   Слева «Элемент» и «Конструктор», по центру «Примеры T1-T8», справа «Идеи ИИ». */
+.composer-tools {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+}
+.composer-tools-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-self: start;
+  min-width: 0;
+}
+.composer-tools-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: center;
+  min-width: 0;
+}
+.composer-tools-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  justify-self: end;
+  min-width: 0;
+}
+.composer-tools .composer-mode-badge { display: none; }
+
+@media (max-width: 1100px) {
+  .shell.shell-mobile-ready .composer-tools {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    align-items: center;
+    gap: 6px;
+    overflow-x: visible;
+  }
+  .shell.shell-mobile-ready .composer-tools-left,
+  .shell.shell-mobile-ready .composer-tools-center,
+  .shell.shell-mobile-ready .composer-tools-right {
+    display: contents;
+  }
+  .shell.shell-mobile-ready .composer-tools-left { order: 1; }
+  .shell.shell-mobile-ready .composer-tools .btn { flex: 0 0 auto; }
+}
+
+/* ===== GB-61: мобильная шапка чата, «Карточка» и «⋯» слева от названия в одной строке ===== */
+@media (max-width: 1100px) {
+  .shell.shell-mobile-ready .chat-col > .col-head {
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+  .shell.shell-mobile-ready .chat-col > .col-head .col-head-actions {
+    order: -1;
+    width: auto;
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+  .shell.shell-mobile-ready .chat-col > .col-head .col-head-left {
+    order: 0;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .shell.shell-mobile-ready .chat-col > .col-head .col-head-title {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+/* ===== GB-61: открытое мобильное боковое меню отделяется от чата за ним ===== */
+@media (max-width: 1100px) {
+  .mobile-drawer-backdrop {
+    background: rgba(15, 23, 42, 0.5);
+  }
+  .mobile-drawer-backdrop .mobile-drawer,
+  .mobile-drawer {
+    border-right: 1px solid rgba(100, 116, 139, 0.35);
+    box-shadow: 16px 0 40px rgba(15, 23, 42, 0.28);
+  }
+  [data-theme="dark"] .mobile-drawer-backdrop {
+    background: rgba(0, 0, 0, 0.72);
+  }
+  [data-theme="dark"] .mobile-drawer-backdrop .mobile-drawer,
+  [data-theme="dark"] .mobile-drawer {
+    border-right: 1px solid rgba(148, 163, 184, 0.24);
+    box-shadow: 16px 0 40px rgba(0, 0, 0, 0.65);
+  }
+}
