@@ -393,21 +393,63 @@
     }
   }
 
+  // Снимок сохранённых значений на момент открытия Профиля/Настроек.
+  // Сравнение идёт с ним, а не с текущими state.settings/state.profile, чтобы
+  // фоновое обновление данных с сервера не «съедало» несохранённые правки.
+  function makeSettingsBaseline() {
+    const p = state.profile || {};
+    const s = state.settings || defaultSettings();
+    return {
+      name: String(p.name || ""),
+      avatar: String(p.avatar || ""),
+      theme: String(s.theme || "light"),
+      previewWidth: String(s.previewWidth || "375"),
+      previewTab: String(s.previewTab || "after"),
+      notifyAgentReady: Boolean(s.notifyAgentReady),
+      notifyPendingTasks: Boolean(s.notifyPendingTasks),
+    };
+  }
+
+  // Подтягиваем значения прямо из полей формы: если какое-то событие input/change
+  // не дошло до черновика (автозаполнение, мобильная клавиатура), кнопка всё равно
+  // увидит реальное содержимое полей.
+  function pullSettingsDraftFromDom() {
+    const d = state.settingsDraft;
+    if (!d) return;
+    const nameEl = document.getElementById("setName");
+    if (nameEl && state.route === "profile") d.name = nameEl.value;
+    const widthEl = document.getElementById("setPreviewWidth");
+    if (widthEl && state.route === "settings") d.previewWidth = widthEl.value;
+    const readyEl = document.getElementById("setNotifyReady");
+    if (readyEl && state.route === "settings") d.notifyAgentReady = readyEl.checked;
+    const pendEl = document.getElementById("setNotifyPending");
+    if (pendEl && state.route === "settings") d.notifyPendingTasks = pendEl.checked;
+  }
+
   function isSettingsDirty() {
     if (!(state.route === "settings" || state.route === "profile") || !state.settingsDraft) return false;
+    pullSettingsDraftFromDom();
     const d = state.settingsDraft;
     const p = state.profile || {};
     const s = state.settings || defaultSettings();
+    const base = d._baseline || null;
     if (state.route === "profile") {
-      if (String(d.name || "").trim() !== String(p.name || "").trim()) return true;
-      if (String(d.avatar || "") !== String(p.avatar || "")) return true;
+      const baseName = base ? base.name : String(p.name || "");
+      const baseAvatar = base ? base.avatar : String(p.avatar || "");
+      if (String(d.name || "").trim() !== String(baseName || "").trim()) return true;
+      if (String(d.avatar || "") !== String(baseAvatar || "")) return true;
       return false;
     }
-    if (String(d.theme || "light") !== String(s.theme || "light")) return true;
-    if (String(d.previewWidth || "375") !== String(s.previewWidth || "375")) return true;
-    if (String(d.previewTab || "after") !== String(s.previewTab || "after")) return true;
-    if (Boolean(d.notifyAgentReady) !== Boolean(s.notifyAgentReady)) return true;
-    if (Boolean(d.notifyPendingTasks) !== Boolean(s.notifyPendingTasks)) return true;
+    const baseTheme = base ? base.theme : String(s.theme || "light");
+    const baseWidth = base ? base.previewWidth : String(s.previewWidth || "375");
+    const baseTab = base ? base.previewTab : String(s.previewTab || "after");
+    const baseReady = base ? base.notifyAgentReady : Boolean(s.notifyAgentReady);
+    const basePend = base ? base.notifyPendingTasks : Boolean(s.notifyPendingTasks);
+    if (String(d.theme || "light") !== String(baseTheme || "light")) return true;
+    if (String(d.previewWidth || "375") !== String(baseWidth || "375")) return true;
+    if (String(d.previewTab || "after") !== String(baseTab || "after")) return true;
+    if (Boolean(d.notifyAgentReady) !== Boolean(baseReady)) return true;
+    if (Boolean(d.notifyPendingTasks) !== Boolean(basePend)) return true;
     return false;
   }
 
@@ -415,14 +457,16 @@
     const dirty = isSettingsDirty();
     const btnSave = document.getElementById("btnSaveSettings");
     const btnCancel = document.getElementById("btnCancelSettings");
-    if (btnSave) btnSave.disabled = !dirty || state.busy;
-    if (btnCancel) btnCancel.disabled = !dirty || state.busy;
+    // state.busy относится к работе агента и не должен блокировать сохранение профиля/настроек.
+    if (btnSave) btnSave.disabled = !dirty || Boolean(state.settingsSaving);
+    if (btnCancel) btnCancel.disabled = !dirty || Boolean(state.settingsSaving);
     const bar = document.querySelector(".settings-save-bar");
     if (bar) bar.classList.toggle("is-dirty", dirty);
   }
 
   async function saveSettingsDraft() {
     if (!state.settingsDraft) return false;
+    pullSettingsDraftFromDom();
     const d = state.settingsDraft;
     const nextSettings = {
       language: "ru",
@@ -1787,16 +1831,16 @@
     const isPrivacy = kind === "privacy";
     const pStyle = 'style="margin:0 0 10px;color:var(--text-secondary)"';
     const privacyHtml = `
-      <p ${pStyle}><b>Какие данные мы храним.</b> При регистрации Site4Site сохраняет имя, адрес электронной почты и пароль. Пароль хранится в защищённом виде и недоступен для чтения.</p>
+      <p ${pStyle}><b>Какие данные мы храним.</b> При регистрации Site4Sites сохраняет имя, адрес электронной почты и пароль. Пароль хранится в защищённом виде и недоступен для чтения.</p>
       <p ${pStyle}><b>Сессия и браузер.</b> Браузер запоминает вход, тему оформления, аватар и настройки интерфейса.</p>
       <p ${pStyle}><b>Сайты и переписка.</b> Подключённые сайты, сообщения в чате и история правок хранятся в базе данных сервера и используются только для работы сервиса. Мы не продаём и не передаём эти данные третьим лицам.</p>
-      <p style="margin:0;color:var(--text-secondary)">Это хакатон-прототип, поэтому данные могут быть удалены при сбросе стенда. Чтобы удалить свои данные раньше, удалите подключённые сайты или обратитесь к команде Site4Site.</p>
+      <p style="margin:0;color:var(--text-secondary)">Это хакатон-прототип, поэтому данные могут быть удалены при сбросе стенда. Чтобы удалить свои данные раньше, удалите подключённые сайты или обратитесь к команде Site4Sites.</p>
     `;
     const termsHtml = `
-      <p ${pStyle}><b>Назначение сервиса.</b> Site4Site помогает вносить правки на сайты с помощью ИИ. Каждая правка сначала готовится в изолированной песочнице и попадает на сайт только после вашего подтверждения.</p>
+      <p ${pStyle}><b>Назначение сервиса.</b> Site4Sites помогает вносить правки на сайты с помощью ИИ. Каждая правка сначала готовится в изолированной песочнице и попадает на сайт только после вашего подтверждения.</p>
       <p ${pStyle}><b>Ответственность пользователя.</b> Подключайте только те сайты и репозитории, на изменение которых у вас есть право. Проверяйте предложенные изменения в предпросмотре перед применением; при необходимости правку можно откатить.</p>
       <p ${pStyle}><b>Ограничения.</b> Сервис работает с готовыми статическими сайтами (HTML/CSS/JS). Запрещено использовать его для противоправных действий, попыток получить доступ к чужим данным или нарушить работу сервера.</p>
-      <p style="margin:0;color:var(--text-secondary)">Это хакатон-прототип: сервис предоставляется «как есть», без гарантий бесперебойной работы. Продолжая пользоваться Site4Site, вы соглашаетесь с этими условиями.</p>
+      <p style="margin:0;color:var(--text-secondary)">Это хакатон-прототип: сервис предоставляется «как есть», без гарантий бесперебойной работы. Продолжая пользоваться Site4Sites, вы соглашаетесь с этими условиями.</p>
     `;
     openModal({
       title: isPrivacy ? "Политика конфиденциальности" : "Условия использования",
@@ -4121,6 +4165,8 @@
     agentLiveClock.delete(Number(task.id));
     agentLiveStageByTask.delete(Number(task.id));
     requestBrowserNotifyPermissionIfNeeded();
+    // Сразу показываем «агент работает» в списке слева и в шапке чата, до первого ответа сервера.
+    render({ preserveScroll: true });
     try {
       await withBusy("Агент готовит правку в песочнице...", async () => {
         if (!task.human_confirmed) {
@@ -4181,7 +4227,13 @@
           }
           await new Promise((r2) => setTimeout(r2, 750));
           if (state.runningTaskId !== task.id) break;
+          const prevStatusSig = latest ? [latest.status, latest.agent_job && latest.agent_job.status].join(":") : "";
           latest = await refreshSingleTask(task.id);
+          const nextStatusSig = latest ? [latest.status, latest.agent_job && latest.agent_job.status].join(":") : "";
+          if (nextStatusSig !== prevStatusSig && state.runningTaskId === task.id) {
+            // Статус задачи изменился: перерисовываем список слева и шапку чата, не дожидаясь клика пользователя.
+            render({ preserveScroll: true });
+          }
         }
         const runSiteId = task.site_id != null ? task.site_id : state.activeSiteId;
         if (!isSameSite(runSiteId, state.activeSiteId)) {
@@ -4588,7 +4640,7 @@
           <div class="brand">
             <div class="brand-mark">S4S</div>
             <div>
-              <div class="brand-title">Site4Site</div>
+              <div class="brand-title">Site4Sites</div>
               <div class="brand-sub">Агент правок сайтов</div>
             </div>
           </div>
@@ -4753,7 +4805,7 @@
         <div class="brand">
           <div class="brand-mark sm">S4S</div>
           <div>
-            <div class="brand-title" style="font-size:15px">Site4Site</div>
+            <div class="brand-title" style="font-size:15px">Site4Sites</div>
             <div class="brand-sub">Агент правок сайтов</div>
           </div>
         </div>
@@ -4785,7 +4837,6 @@
             <div class="footer-btns">
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenReport" title="Панель статистики">${ICONS.chart}<span>Статистика</span></button>
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenClientReport" title="Отчёт для заказчика">${ICONS.file || ICONS.list}<span>Отчёт</span></button>
-              <button type="button" class="btn btn-outline btn-xs footer-btn-wide" id="btnOpenApi">${ICONS.code}<span>API</span></button>
             </div>
           </div>
         ` : `
@@ -4811,7 +4862,7 @@
         </button>
         <button type="button" class="mob-brand-btn" data-nav="workspace" aria-label="На главную">
           <span class="mob-brand-mark">S4S</span>
-          <span class="mob-brand-name">Site4Site</span>
+          <span class="mob-brand-name">Site4Sites</span>
         </button>
         <div class="mob-topbar-right">
           ${showPreviewTrigger ? `
@@ -5528,7 +5579,6 @@
             <div class="footer-btns">
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenReport" title="Панель статистики">${ICONS.chart}<span>Статистика</span></button>
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenClientReport" title="Отчёт для заказчика">${ICONS.file || ICONS.list}<span>Отчёт</span></button>
-              <button type="button" class="btn btn-outline btn-xs footer-btn-wide" id="btnOpenApi">${ICONS.code}<span>API</span></button>
             </div>
           </div>
         </aside>
@@ -5554,7 +5604,7 @@
               <button type="button" class="btn btn-outline btn-xs" id="btnOpenTree">${ICONS.branch}<span>Версии</span></button>
               <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobQuickReport" title="Панель статистики">${ICONS.chart}<span>Статистика</span></button>
               <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobQuickClientReport" title="Отчёт для заказчика">${ICONS.file || ICONS.list}<span>Отчёт</span></button>
-              <button type="button" class="btn btn-outline btn-xs mob-only" id="btnMobQuickApi">${ICONS.code}<span>API</span></button>
+              <button type="button" class="btn btn-outline btn-xs" id="btnOpenApi">${ICONS.code}<span>API</span></button>
                 </div>
               </details>
             </div>
@@ -5726,6 +5776,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
         name: (state.profile && state.profile.name) || "",
         email: (state.profile && state.profile.email) || "",
         avatar: (state.profile && state.profile.avatar) || "",
+        _baseline: makeSettingsBaseline(),
         curPass: "",
         newPass: "",
         newPass2: "",
@@ -5814,8 +5865,8 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
               </div>
             </section>
             <div class="settings-actions settings-save-bar ${isSettingsDirty() ? "is-dirty" : ""}">
-              <button type="button" class="btn btn-outline" id="btnCancelSettings" ${!isSettingsDirty() || state.busy ? "disabled" : ""}>Отменить</button>
-              <button type="button" class="btn btn-green" id="btnSaveSettings" ${!isSettingsDirty() || state.busy ? "disabled" : ""}>Сохранить профиль</button>
+              <button type="button" class="btn btn-outline" id="btnCancelSettings" ${!isSettingsDirty() || state.settingsSaving ? "disabled" : ""}>Отменить</button>
+              <button type="button" class="btn btn-green" id="btnSaveSettings" ${!isSettingsDirty() || state.settingsSaving ? "disabled" : ""}>Сохранить профиль</button>
             </div>
           </div>
         </main>
@@ -5832,6 +5883,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
         name: (state.profile && state.profile.name) || "",
         email: (state.profile && state.profile.email) || "",
         avatar: (state.profile && state.profile.avatar) || "",
+        _baseline: makeSettingsBaseline(),
       };
     }
     const d = state.settingsDraft;
@@ -5929,8 +5981,8 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
             </section>
 
             <div class="settings-footer settings-save-bar ${isSettingsDirty() ? "is-dirty" : ""}">
-              <button type="button" class="btn btn-outline" id="btnCancelSettings" ${!isSettingsDirty() || state.busy ? "disabled" : ""}>Отменить</button>
-              <button type="button" class="btn btn-green" id="btnSaveSettings" ${!isSettingsDirty() || state.busy ? "disabled" : ""}>Сохранить изменения</button>
+              <button type="button" class="btn btn-outline" id="btnCancelSettings" ${!isSettingsDirty() || state.settingsSaving ? "disabled" : ""}>Отменить</button>
+              <button type="button" class="btn btn-green" id="btnSaveSettings" ${!isSettingsDirty() || state.settingsSaving ? "disabled" : ""}>Сохранить изменения</button>
             </div>
           </div>
         </main>
@@ -6294,6 +6346,11 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
   function taskStatusBadgeHtml(t) {
     if (isAgentJobQueued(t)) {
       return `<span class="status-badge queued" data-queue-badge="${Number(t.id)}" title="Задача ждёт свободный слот ИИ и запустится автоматически">${esc(agentQueueBadgeText(t))}</span>`;
+    }
+    // Пока запуск отправлен из этой вкладки, серверный статус ещё может быть прежним:
+    // показываем «агент работает» сразу, не дожидаясь первого ответа опроса или клика.
+    if (t && t.status !== "in_progress" && isTaskAgentWorking(t)) {
+      return `<span class="status-badge in_progress">${esc(statusLabel("in_progress"))}</span>`;
     }
     return `<span class="status-badge ${esc(t.status)}">${esc(statusLabel(t.status))}</span>`;
   }
@@ -8205,6 +8262,69 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
       setTaskTypeMenuOpen(false, true);
     }
   }, true);
+
+  // Профиль/Настройки: любое изменение поля сразу пересчитывает кнопку «Сохранить изменения».
+  // Делегированные обработчики не теряются при перерисовке и ловят input, change и клики по переключателям.
+  function syncSettingsSaveBarSoon() {
+    if (!(state.route === "settings" || state.route === "profile")) return;
+    syncSettingsSaveBar();
+    setTimeout(() => {
+      if (state.route === "settings" || state.route === "profile") syncSettingsSaveBar();
+    }, 0);
+  }
+  ["input", "change", "keyup", "paste", "cut"].forEach((evtName) => {
+    document.addEventListener(evtName, (e) => {
+      const t = e.target;
+      if (!(t instanceof Element) || !t.closest(".settings-wrap")) return;
+      if (t.matches("input[type=file], input[type=password]")) return;
+      syncSettingsSaveBarSoon();
+    }, true);
+  });
+  document.addEventListener("click", (e) => {
+    const t = e.target;
+    if (!(t instanceof Element) || !t.closest(".settings-wrap")) return;
+    if (!t.closest("[data-theme-pick], [data-tab-pick], .switch, label")) return;
+    syncSettingsSaveBarSoon();
+  }, true);
+
+  // Меню «⋯»: если оно вылезает за край экрана (на мобильной ширине кнопка стоит слева,
+  // а меню выровнено по правому краю), прижимаем его к видимой области.
+  document.addEventListener("toggle", (e) => {
+    const menu = e.target;
+    if (!(menu instanceof HTMLDetailsElement) || !menu.classList.contains("workspace-action-menu") || !menu.open) return;
+    const items = menu.querySelector(".workspace-action-items");
+    if (!items) return;
+    items.style.left = "";
+    items.style.right = "";
+    const pad = 8;
+    let rect = items.getBoundingClientRect();
+    if (rect.left < pad) {
+      items.style.right = "auto";
+      items.style.left = "0";
+      rect = items.getBoundingClientRect();
+    }
+    if (rect.right > window.innerWidth - pad) {
+      items.style.left = "auto";
+      items.style.right = "0";
+      rect = items.getBoundingClientRect();
+      if (rect.left < pad) {
+        items.style.right = "auto";
+        items.style.left = (pad - menu.getBoundingClientRect().left) + "px";
+      }
+    }
+  }, true);
+
+  // Меню «⋯» в шапке чата: закрывать по клику вне меню и по Escape.
+  document.addEventListener("click", (e) => {
+    const t = e.target;
+    document.querySelectorAll("details.workspace-action-menu[open]").forEach((menu) => {
+      if (!(t instanceof Node) || !menu.contains(t)) menu.open = false;
+    });
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    document.querySelectorAll("details.workspace-action-menu[open]").forEach((menu) => { menu.open = false; });
+  });
 
   // Close dropdown on outside click
   document.addEventListener("click", (e) => {

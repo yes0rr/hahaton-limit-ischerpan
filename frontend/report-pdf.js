@@ -256,7 +256,7 @@
       ctx.beginPath(); ctx.moveTo(M, H - M - px(6)); ctx.lineTo(W - M, H - M - px(6)); ctx.stroke();
       ctx.font = font(9, 400);
       ctx.fillStyle = C.muted;
-      ctx.fillText("Site4Site · Отчёт для заказчика", M, H - M + px(8));
+      ctx.fillText("Site4Sites · Отчёт для заказчика", M, H - M + px(8));
       const right = `Страница ${k + 1} из ${pages.length}`;
       ctx.fillText(right, W - M - ctx.measureText(right).width, H - M + px(8));
     });
@@ -300,7 +300,7 @@
       obj(imgId, `<< /Type /XObject /Subtype /Image /Width ${c.width} /Height ${c.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>`, jpg);
     });
     const infoId = 3 + n * 3;
-    obj(infoId, "<< /Title (Site4Site report) /Producer (Site4Site) >>");
+    obj(infoId, "<< /Title (Site4Sites report) /Producer (Site4Sites) >>");
     const xref = offset;
     const total = infoId + 1;
     let x = `xref\n0 ${total}\n0000000000 65535 f \n`;

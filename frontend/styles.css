@@ -5565,3 +5565,135 @@ body.mobile-drawer-open { overflow: hidden; }
   filter: grayscale(0.45);
   box-shadow: none;
 }
+
+
+/* ===== GB-56: спокойная тёмная палитра статусов и уведомлений ===== */
+[data-theme="dark"] .status-badge {
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  background: rgba(148, 163, 184, 0.12);
+  color: #cbd5e1;
+}
+[data-theme="dark"] .status-badge.draft {
+  background: rgba(148, 163, 184, 0.12);
+  border-color: rgba(148, 163, 184, 0.26);
+  color: #cbd5e1;
+}
+[data-theme="dark"] .status-badge.confirmed {
+  background: rgba(56, 189, 248, 0.13);
+  border-color: rgba(125, 211, 252, 0.34);
+  color: #bae6fd;
+}
+[data-theme="dark"] .status-badge.review {
+  background: rgba(96, 165, 250, 0.14);
+  border-color: rgba(147, 197, 253, 0.34);
+  color: #bfdbfe;
+}
+[data-theme="dark"] .status-badge.in_progress,
+[data-theme="dark"] .status-badge.rolled_back {
+  background: rgba(251, 191, 36, 0.12);
+  border-color: rgba(251, 191, 36, 0.32);
+  color: #fcd9a0;
+}
+[data-theme="dark"] .status-badge.accepted,
+[data-theme="dark"] .status-badge.live {
+  background: rgba(52, 211, 153, 0.12);
+  border-color: rgba(110, 231, 183, 0.32);
+  color: #a7f3d0;
+}
+[data-theme="dark"] .status-badge.rejected,
+[data-theme="dark"] .status-badge.declined {
+  background: rgba(248, 113, 113, 0.12);
+  border-color: rgba(252, 165, 165, 0.32);
+  color: #fecaca;
+}
+[data-theme="dark"] .status-badge.queued {
+  background: rgba(167, 139, 250, 0.14);
+  border-color: rgba(196, 181, 253, 0.34);
+  color: #ddd6fe;
+}
+
+[data-theme="dark"] .alert-box.danger {
+  background: rgba(248, 113, 113, 0.10);
+  border-color: rgba(252, 165, 165, 0.32);
+  color: #fecaca;
+}
+[data-theme="dark"] .alert-box.warn {
+  background: rgba(251, 191, 36, 0.10);
+  border-color: rgba(251, 191, 36, 0.30);
+  color: #fcd9a0;
+}
+[data-theme="dark"] .alert-box.info {
+  background: rgba(96, 165, 250, 0.10);
+  border-color: rgba(147, 197, 253, 0.30);
+  color: #dbeafe;
+}
+[data-theme="dark"] .alert-box.success {
+  background: rgba(52, 211, 153, 0.10);
+  border-color: rgba(110, 231, 183, 0.30);
+  color: #a7f3d0;
+}
+[data-theme="dark"] .alert-box.agent-nochange-banner {
+  background: rgba(96, 165, 250, 0.10);
+  border-color: rgba(147, 197, 253, 0.30);
+  color: #dbeafe;
+}
+[data-theme="dark"] .alert-box.agent-nochange-banner strong { color: #bfdbfe; }
+[data-theme="dark"] .agent-error-banner {
+  background: rgba(248, 113, 113, 0.10);
+  border-color: rgba(252, 165, 165, 0.32);
+  color: #fecaca;
+}
+[data-theme="dark"] #agentBusyBanner.agent-queued {
+  background: rgba(167, 139, 250, 0.12);
+  border-color: rgba(196, 181, 253, 0.34);
+  border-left-color: #a78bfa;
+  color: #ddd6fe;
+}
+
+/* ===== GB-56: верх левой панели — тёмная подложка только у «Текущая версия» ===== */
+.tasks-col-pinned .task-search-input,
+.tasks-col-pinned .task-filter-select,
+.tasks-col-pinned .task-type-dd-btn,
+.tasks-col-pinned .task-filter-sort,
+.tasks-col-pinned .task-order-btn,
+.tasks-col-pinned .new-task-btn {
+  background: transparent;
+  border-color: var(--border);
+  box-shadow: none;
+}
+.tasks-col-pinned .task-search-input:hover,
+.tasks-col-pinned .task-filter-select:hover,
+.tasks-col-pinned .task-type-dd-btn:hover,
+.tasks-col-pinned .task-filter-sort:hover,
+.tasks-col-pinned .task-order-btn:hover,
+.tasks-col-pinned .new-task-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+.tasks-col-pinned .task-search-input:focus {
+  background: transparent;
+  border-color: var(--blue);
+}
+.tasks-col-pinned #btnCurrentVersionRow {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+}
+
+/* ===== GB-56: меню «⋯» в мобильной шапке чата не обрезается ===== */
+@media (max-width: 1100px) {
+  .shell.shell-mobile-ready .chat-col .col-head-actions {
+    /* overflow-x: auto превращал контейнер в область прокрутки и обрезал
+       выпадающее меню «⋯», поэтому нажатие выглядело как «ничего не делает». */
+    overflow: visible;
+  }
+  .shell.shell-mobile-ready .chat-col > .col-head {
+    overflow: visible;
+    position: relative;
+    z-index: 25;
+  }
+  .workspace-action-menu[open] { z-index: 60; }
+  .workspace-action-menu .workspace-action-items {
+    z-index: 60;
+    max-width: calc(100vw - 24px);
+  }
+}

@@ -95,6 +95,11 @@ _ACCEPTED_OLLAMA_PATHS = {"", "/v1", "/api", "/api/chat", "/v1/chat/completions"
 class AgentError(RuntimeError):
     """The model failed to produce a usable answer for this task."""
 
+    def __init__(self, message="", retry_hint=""):
+        super().__init__(message)
+        # Подсказка для повторного запроса модели (на «ты»). Пользователю не показывается.
+        self.retry_hint = retry_hint or ""
+
 
 class AgentConnectionError(AgentError):
     """Ollama could not complete the request at the transport layer."""
@@ -239,7 +244,7 @@ def chat(cfg, schema, system, data, *, predict, context=None, timeout=165):
             with opener.open(request, timeout=timeout) as response:
                 result = json.load(response)
         if result.get("done_reason") == "length":
-            raise AgentError("Qwen исчерпал лимит ответа. Сократи изменения и верни минимальные операции.")
+            raise AgentError("Агенту не удалось завершить ответ: Qwen исчерпал лимит ответа.", retry_hint="Сократи изменения и верни минимальные операции.")
         parsed = json.loads(result["message"]["content"])
         if not isinstance(parsed, dict):
             raise ValueError("JSON root must be an object")
@@ -1040,7 +1045,7 @@ def _edit_site_impl(cfg, task, workspace_files, rejection_comment="", *, backgro
                 if needs_home_link and home in group and not link and not page_creation.links_to(
                     changed.get(home, workspace_files[home]), home, new_pages[0]
                 ):
-                    raise AgentError(f"Добавь на {home} относительную ссылку на {new_pages[0]}.")
+                    raise AgentError(f"Агенту не удалось добавить относительную ссылку на {new_pages[0]} на странице {home}.", retry_hint=f"Добавь на {home} относительную ссылку на {new_pages[0]}.")
                 if not changed:
                     raise AgentError("Предложенные операции не меняют сайт.")
                 from .checks import css_structure_is_valid, autofix_site_files, js_syntax_problems, js_syntax_error_text
@@ -1060,7 +1065,8 @@ def _edit_site_impl(cfg, task, workspace_files, rejection_comment="", *, backgro
             except AgentError as error:
                 if attempt:
                     raise
-                data["previous_error"] = str(error)
+                hint = getattr(error, "retry_hint", "")
+                data["previous_error"] = (str(error) + (" " + hint if hint else "")).strip()
         outputs.update(changed)
         summary = text(raw.get("summary"), 300)
         if summary:
