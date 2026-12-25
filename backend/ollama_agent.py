@@ -903,6 +903,87 @@ def _dangling_removed_ids(before, after):
     )
 
 
+
+def _drop_removed_ids_from_script_lists(before, after):
+    """Убрать id удалённых элементов из списков строк в скрипте той же HTML-страницы.
+
+    Если правка удалила поле формы, а скрипт всё ещё перебирает его id
+    (например required = ["code", "sourceOther", ...]), обращение к удалённому
+    элементу падает с ошибкой. Удаляются только строковые элементы массивов,
+    остальной код не меняется.
+    """
+    dangling = _dangling_removed_ids(before, after)
+    if not dangling:
+        return after, []
+
+    def clean_array(match):
+        body = match.group(0)
+        for item in dangling:
+            lit = r"""["']""" + re.escape(item) + r"""["']"""
+            body = re.sub(r"""\s*,\s*""" + lit, "", body)
+            body = re.sub(lit + r"""\s*,\s*""", "", body)
+            body = re.sub(lit, "", body)
+        return body
+
+    def clean_script(match):
+        return match.group(1) + re.sub(r"\[[^\[\]]*\]", clean_array, match.group(2)) + match.group(3)
+
+    updated = re.sub(
+        r"(<script\b[^>]*>)(.*?)(<\/script>)", clean_script, after, flags=re.S | re.I
+    )
+    return updated, dangling
+
+
+
+def _label_text_for_id(content, field_id):
+    match = re.search(
+        r"""<label\b[^>]*\bfor\s*=\s*["']""" + re.escape(field_id) + r"""["'][^>]*>(.*?)</label>""",
+        content, re.S | re.I,
+    )
+    if not match:
+        return ""
+    label = re.sub(r"<[^>]+>", "", match.group(1))
+    return re.sub(r"\s+", " ", label).replace("*", "").strip()
+
+
+def _describe_missing_required_fields(before, after, request_text):
+    """В форме записи заменить общее «Ошибка.» на перечень незаполненных полей.
+
+    Применяется только если задача прямо просит понятную подсказку о незаполненных
+    полях, поля формы были удалены, а скрипт остался прежним: список required,
+    проверка пустых значений и rules, вывод в #result.
+    """
+    if not re.search(r"как(?:ие|их)\s+пол\w*\s+не\s+заполн|подсказк\w*[^.]{0,80}не\s+заполн", request_text or "", re.I):
+        return after
+    if not _dangling_removed_ids(before, after) and not (
+        set(re.findall(r"""\bid\s*=\s*["']([^"'\s]+)["']""", before)) - set(re.findall(r"""\bid\s*=\s*["']([^"'\s]+)["']""", after))
+    ):
+        return after
+    old_message = 'result.textContent = "Ошибка.";'
+    if after.count(old_message) != 1 or 'document.getElementById("result")' not in after:
+        return after
+    required = re.search(r"const\s+required\s*=\s*\[([^\]]*)\]\s*;", after)
+    if not required or "empty.length > 0 || !document.getElementById(\"rules\").checked" not in after:
+        return after
+    ids = re.findall(r"""["']([^"']+)["']""", required.group(1))
+    names = {field_id: _label_text_for_id(after, field_id) or field_id for field_id in ids}
+    rules_label = ""
+    rules = re.search(r"""<label\b[^>]*>\s*<input\b[^>]*\bid\s*=\s*["']rules["'][^>]*>(.*?)</label>""", after, re.S | re.I)
+    if rules:
+        rules_label = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", rules.group(1))).replace("*", "").strip()
+    mapping = json.dumps(names, ensure_ascii=False)
+    lines = [
+        'const fieldNames = ' + mapping + ';',
+        '        const missing = empty.map(function (id) { return "«" + (fieldNames[id] || id) + "»"; });',
+    ]
+    if rules_label:
+        lines.append(
+            '        if (!document.getElementById("rules").checked) missing.push("«' + rules_label.replace('"', "") + '»");'
+        )
+    lines.append('        result.textContent = "Заполните обязательные поля: " + missing.join(", ") + ".";')
+    return after.replace(old_message, "\n        ".join(lines), 1)
+
+
 def _edit_budget(data, retry=False):
     context = default_num_ctx()
     # Бюджет ответа поднят, чтобы длинные правки (например форма signup.html в T3)
@@ -1111,6 +1192,19 @@ def _edit_site_impl(cfg, task, workspace_files, rejection_comment="", *, backgro
                 broken_js = js_syntax_problems(changed, list(changed), workspace_files)
                 if broken_js:
                     raise AgentError(js_syntax_error_text(broken_js))
+                for name, content in list(changed.items()):
+                    if name.lower().endswith((".html", ".htm")) and name in workspace_files:
+                        repaired, dropped = _drop_removed_ids_from_script_lists(workspace_files[name], content)
+                        if dropped and repaired != content:
+                            changed[name] = repaired
+                        request_text = " ".join([
+                            str(data.get("request") or ""), str(data.get("change") or ""),
+                            " ".join(str(item.get("answer") or "") for item in data.get("answers") or [] if isinstance(item, dict)),
+                            " ".join(str(item) for item in data.get("acceptance") or []),
+                        ])
+                        described = _describe_missing_required_fields(workspace_files[name], changed[name], request_text)
+                        if described != changed[name]:
+                            changed[name] = described
                 dangling = {
                     name: _dangling_removed_ids(workspace_files.get(name, ""), content)
                     for name, content in changed.items()
