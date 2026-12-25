@@ -187,6 +187,7 @@
       "  var selectedEls = [];",
       "  var interactionMode = 'drag';",
       "  var undoStack = [];",
+      "  var builderIdSeq = 0;",
       "  var dragState = null;",
       "  var marqueeState = null;",
       "  var suppressNextClick = false;",
@@ -303,6 +304,16 @@
       "    }",
       "    return 'rgb(255, 255, 255)';",
       "  }",
+      "  function builderIdOf(el) {",
+      "    if (!el || el.nodeType !== 1) return '';",
+      "    var bid = el.getAttribute('data-nm-builder-id');",
+      "    if (!bid) {",
+      "      builderIdSeq++;",
+      "      bid = 'nmb-' + builderIdSeq + '-' + Math.random().toString(36).slice(2, 7);",
+      "      el.setAttribute('data-nm-builder-id', bid);",
+      "    }",
+      "    return bid;",
+      "  }",
       "  function getElementInfo(el) {",
       "    if (!el || isUiNode(el)) return null;",
       "    var cs = window.getComputedStyle(el);",
@@ -311,6 +322,7 @@
       "    var next = el.nextElementSibling;",
       "    while (next && next.hasAttribute('data-nm-builder-ui')) next = next.nextElementSibling;",
       "    return {",
+      "      builderId: builderIdOf(el),",
       "      selector: buildSelector(el),",
       "      tag: el.tagName.toLowerCase(),",
       "      className: typeof el.className === 'string' ? el.className : '',",
@@ -1155,6 +1167,8 @@
       "      pushUndo();",
       "      var clone = target.cloneNode(true);",
       "      clone.removeAttribute('id');",
+      "      clone.removeAttribute('data-nm-builder-id');",
+      "      clone.querySelectorAll('[data-nm-builder-id]').forEach(function(n){ n.removeAttribute('data-nm-builder-id'); });",
       "      clone.setAttribute('data-nm-block', 'nm-dup-' + (blockCounter++));",
       "      target.parentElement.insertBefore(clone, target.nextSibling);",
       "      selectedEl = clone;",
@@ -1204,10 +1218,84 @@
     iframe.contentWindow.postMessage(Object.assign({ token: TOKEN }, msg), "*");
   }
 
-  function recordChange(selector, kind, summary, before, after) {
+  // Стабильный идентификатор блока: CSS-селектор с :nth-of-type меняется после перемещения,
+  // поэтому один и тот же блок узнаём по data-nm-builder-id, а без него по цепочке селекторов.
+  function moveDirection(change) {
+    if (!change) return 0;
+    const isMove = change.kind === "move" || (change.aiOperation && change.aiOperation.op === "move");
+    if (!isMove) return 0;
+    const text = String(change.summary || "");
+    if (/выше|вверх/.test(text)) return -1;
+    if (/ниже|вниз/.test(text)) return 1;
+    const dir = change.aiOperation && change.aiOperation.direction;
+    if (dir === "up") return -1;
+    if (dir === "down") return 1;
+    return 0;
+  }
+
+  function sameMovedBlock(prev, next) {
+    if (prev.builderId && next.builderId && prev.builderId === next.builderId) return true;
+    // После «Отменить» разметка восстанавливается из снимка, и блок может получить новый id,
+    // поэтому дополнительно сверяем селектор после предыдущего перемещения.
+    if (prev.selectorAfter && prev.selectorAfter === next.selector) return true;
+    if (prev.builderId && next.builderId) return false;
+    return Boolean(prev.selector) && prev.selector === next.selector;
+  }
+
+  function pluralPositions(n) {
+    const mod10 = n % 10;
+    const mod100 = n % 100;
+    if (mod10 === 1 && mod100 !== 11) return "позицию";
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return "позиции";
+    return "позиций";
+  }
+
+  function compactChanges(changes) {
+    const out = [];
+    let group = null;
+    function flush() {
+      if (!group) return;
+      const net = group.net;
+      if (net !== 0) {
+        const n = Math.abs(net);
+        const merged = Object.assign({}, group.last);
+        merged.selector = group.last.selectorAfter || group.last.selector;
+        merged.summary = "Блок перемещён " + (net < 0 ? "выше" : "ниже") +
+          (n > 1 ? " (на " + n + " " + pluralPositions(n) + ")" : "");
+        merged.moveCount = group.count;
+        out.push(merged);
+      }
+      group = null;
+    }
+    (changes || []).forEach(function (c) {
+      const dir = moveDirection(c);
+      if (!dir) {
+        flush();
+        out.push(c);
+        return;
+      }
+      if (group && sameMovedBlock(group.last, c)) {
+        group.net += dir;
+        group.count += 1;
+        group.last = c;
+        return;
+      }
+      flush();
+      group = { net: dir, count: 1, last: c };
+    });
+    flush();
+    return out;
+  }
+
+  function visibleChanges() {
+    return compactChanges(bState.changes);
+  }
+
+  function recordChange(selector, kind, summary, before, after, builderId) {
     bState.changes.push({
       id: Date.now() + "-" + Math.random().toString(36).slice(2, 6),
       selector: selector || "body",
+      builderId: builderId || "",
       kind: kind,
       summary: summary,
       before: String(before || "").slice(0, 2000),
@@ -1479,12 +1567,14 @@
           if (op.target_selector === "__SELECTED__" && bState.selected) {
             op = Object.assign({}, op, { target_selector: bState.selected.selector });
           }
+          const opTargetsSelected = bState.selected && (!op.target_selector || op.target_selector === bState.selected.selector);
           recordChange(
             op.target_selector || "body",
             op.op,
             op.summary || ("Правка ИИ: " + op.op),
             "",
-            op.text || (op.block && (op.block.text || op.block.title)) || (op.style ? JSON.stringify(op.style) : "")
+            op.text || (op.block && (op.block.text || op.block.title)) || (op.style ? JSON.stringify(op.style) : ""),
+            opTargetsSelected ? bState.selected.builderId : ""
           );
           bState.changes[bState.changes.length - 1].aiOperation = op;
         });
@@ -1677,9 +1767,10 @@
     } else {
       lines.push("Конструктор сайтов: правки на странице " + bState.pageFile + ".");
     }
-    if (bState.changes.length) {
+    const taskChanges = visibleChanges();
+    if (taskChanges.length) {
       lines.push("Список изменений:");
-      bState.changes.forEach(function (c, i) {
+      taskChanges.forEach(function (c, i) {
         let row = (i + 1) + ". [" + c.selector + "] " + c.summary;
         if (c.before && c.after) row += ' (было: "' + c.before + '" -> стало: "' + c.after + '")';
         else if (c.after) row += " (" + c.after + ")";
@@ -1690,7 +1781,7 @@
   }
 
   async function handleSendAsTask() {
-    if (!bState.changes.length) {
+    if (!bState.changes.length || (!visibleChanges().length && !bState.generatedPage)) {
       hostApi.toast("Сначала внесите хотя бы одно изменение", "info");
       return;
     }
@@ -2027,9 +2118,10 @@
         '</div>';
     }
 
-    const diffHtml = bState.showDiff && bState.changes.length
+    const shownChanges = visibleChanges();
+    const diffHtml = bState.showDiff && shownChanges.length
       ? '<div class="builder-diff-list" data-scroll-key="builder-diff-list">' +
-          bState.changes.map(function (c, i) {
+          shownChanges.map(function (c, i) {
             return '<div class="builder-diff-row">' + (i + 1) + '. <code>' + esc(c.selector.slice(0, 26)) + '</code>: ' + esc(c.summary) + '</div>';
           }).join("") +
         '</div>'
@@ -2099,10 +2191,10 @@
       dockedChatForm +
       '<div class="builder-foot">' +
         '<div class="builder-foot-meta">' +
-          '<button type="button" class="builder-link-btn" id="btnBdToggleDiff">Изменений: ' + bState.changes.length + '</button>' +
+          '<button type="button" class="builder-link-btn" id="btnBdToggleDiff">Изменений: ' + visibleChanges().length + '</button>' +
         '</div>' +
         diffHtml +
-        '<button type="button" class="btn btn-green btn-sm builder-send-btn" id="btnBdSendTask"' + (bState.changes.length ? '' : ' disabled') + '>Отправить как задачу</button>' +
+        '<button type="button" class="btn btn-green btn-sm builder-send-btn" id="btnBdSendTask"' + ((visibleChanges().length || (bState.generatedPage && bState.changes.length)) ? '' : ' disabled') + '>Отправить как задачу</button>' +
       '</div>';
 
     bindPanelEvents(root);
@@ -2311,7 +2403,7 @@
     const btnUp = root.querySelector("#btnBdMoveUp");
     if (btnUp && bState.selected) {
       btnUp.onclick = function () {
-        recordChange(bState.selected.selector, "move", "Блок перемещён выше", "", "");
+        recordChange(bState.selected.selector, "move", "Блок перемещён выше", "", "", bState.selected.builderId);
         postToIframe({ type: "nm-builder:move", selector: bState.selected.selector, dir: "up" }, true);
       };
     }
@@ -2319,7 +2411,7 @@
     const btnDown = root.querySelector("#btnBdMoveDown");
     if (btnDown && bState.selected) {
       btnDown.onclick = function () {
-        recordChange(bState.selected.selector, "move", "Блок перемещён ниже", "", "");
+        recordChange(bState.selected.selector, "move", "Блок перемещён ниже", "", "", bState.selected.builderId);
         postToIframe({ type: "nm-builder:move", selector: bState.selected.selector, dir: "down" }, true);
       };
     }
@@ -2472,6 +2564,11 @@
       bState.selected = data.element || null;
       bState.blocksSummary = data.blocks || [];
       bState.undoCount = data.undoCount || 0;
+      const lastChange = bState.changes[bState.changes.length - 1];
+      if (data.element && lastChange && moveDirection(lastChange) && !lastChange.selectorAfter) {
+        lastChange.selectorAfter = data.element.selector || "";
+        if (!lastChange.builderId && data.element.builderId) lastChange.builderId = data.element.builderId;
+      }
       renderPanel();
       scheduleProactiveHints();
     } else if (data.type === "nm-builder:escape") {
@@ -2550,5 +2647,6 @@
     isActive: function () {
       return bState.active;
     },
+    compactChanges: compactChanges,
   };
 })();
