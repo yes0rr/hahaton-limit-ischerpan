@@ -1180,6 +1180,11 @@ def _edit_site_impl(cfg, task, workspace_files, rejection_comment="", *, backgro
                 ):
                     raise AgentError(f"Агенту не удалось добавить относительную ссылку на {new_pages[0]} на странице {home}.", retry_hint=f"Добавь на {home} относительную ссылку на {new_pages[0]}.")
                 if not changed:
+                    # Большой набор файлов режется на отдельные запросы. Если карточка
+                    # включает файл без нужных изменений (например styles.css для T3),
+                    # пустой ответ по нему не должен отменять правку остальных файлов.
+                    if len(batches) > 1:
+                        break
                     raise AgentError("Предложенные операции не меняют сайт.")
                 from .checks import css_structure_is_valid, autofix_site_files, js_syntax_problems, js_syntax_error_text
                 broken_css = [
@@ -1232,6 +1237,10 @@ def _edit_site_impl(cfg, task, workspace_files, rejection_comment="", *, backgro
         summary = text(raw.get("summary"), 300)
         if summary:
             summaries.append(summary)
+    if len(batches) > 1 and not any(
+        outputs.get(name) != workspace_files.get(name) for name in outputs
+    ):
+        raise AgentError("Предложенные операции не меняют сайт.")
     if link and not page_creation.links_to(outputs.get(home, ""), home, new_pages[0]):
         home_content = outputs.get(home, workspace_files[home])
         if len(page_creation.link_anchors(home_content, link[0])) != 1:
