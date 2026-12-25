@@ -282,6 +282,18 @@
       "    }",
       "    return parts.join(' > ');",
       "  }",
+      "  function applyBuilderBackground(el, value) {",
+      "    if (!el || !value) return;",
+      "    var v = String(value).trim();",
+      "    var isColor = /^(#|rgb|hsl|hwb|lab|lch|oklab|oklch|color\\()/i.test(v) || /^[a-z]+$/i.test(v);",
+      "    if (!isColor) {",
+      "      el.style.setProperty('background', v);",
+      "      return;",
+      "    }",
+      "    // Inline background-color проигрывает правилу background с !important и не виден поверх background-image.",
+      "    el.style.setProperty('background-image', 'none', 'important');",
+      "    el.style.setProperty('background-color', v, 'important');",
+      "  }",
       "  function getEffectiveBg(el) {",
       "    var cur = el;",
       "    while (cur && cur.nodeType === 1) {",
@@ -1043,7 +1055,10 @@
       "        } else if (op.op === 'update' && t && !isUiNode(t)) {",
       "          if (typeof op.text === 'string' && op.text) t.textContent = op.text;",
       "          if (op.style && typeof op.style === 'object') {",
-      "            Object.keys(op.style).forEach(function(k) { t.style[k] = op.style[k]; });",
+      "            Object.keys(op.style).forEach(function(k) {",
+      "              if (k === 'backgroundColor' || k === 'background-color' || k === 'background') applyBuilderBackground(t, op.style[k]);",
+      "              else t.style[k] = op.style[k];",
+      "            });",
       "          }",
       "          if (op.attr && typeof op.attr === 'object') {",
       "            if (typeof op.attr.alt === 'string') t.setAttribute('alt', op.attr.alt);",
@@ -1110,7 +1125,7 @@
       "      pushUndo();",
       "      var st = d.style || {};",
       "      if (st.color) target.style.color = st.color;",
-      "      if (st.backgroundColor) target.style.backgroundColor = st.backgroundColor;",
+      "      if (st.backgroundColor || st.background) applyBuilderBackground(target, st.backgroundColor || st.background);",
       "      if (st.fontSize) target.style.fontSize = st.fontSize;",
       "      selectedEl = target;",
       "      refreshBoxes();",
@@ -1838,9 +1853,22 @@
     requestAnimationFrame(apply);
   }
 
+  function colorPickerBusy(root) {
+    const active = document.activeElement;
+    if (!active || !root || !root.contains(active)) return false;
+    return active.id === "bdBgInput" || active.id === "bdColorInput";
+  }
+
   function renderPanel() {
     const root = document.getElementById("builderPanelRoot");
     if (!root) return;
+    // Пока открыт выбор цвета, перерисовка панели уничтожает input и выбранный цвет фона теряется.
+    if (bState.active && !bState.colorCommitRender && colorPickerBusy(root)) {
+      bState.deferPanelRender = true;
+      return;
+    }
+    bState.colorCommitRender = false;
+    bState.deferPanelRender = false;
     if (!bState.active) {
       root.innerHTML = "";
       return;
@@ -2231,21 +2259,45 @@
       };
     }
 
-    const colInp = root.querySelector("#bdColorInput");
-    if (colInp && bState.selected) {
-      colInp.onchange = function () {
-        recordChange(bState.selected.selector, "style", "Цвет текста -> " + colInp.value, bState.selected.color, colInp.value);
-        postToIframe({ type: "nm-builder:set-style", selector: bState.selected.selector, style: { color: colInp.value } }, true);
+    function bindColorInput(input, kind) {
+      if (!input || !bState.selected) return;
+      const selector = bState.selected.selector;
+      const before = kind === "bg" ? bState.selected.bgColor : bState.selected.color;
+      const initial = input.value;
+      let committed = initial;
+      let previewed = initial;
+      const applyPreview = function () {
+        if (!bState.selected || input.value === previewed) return;
+        previewed = input.value;
+        const style = kind === "bg" ? { backgroundColor: input.value } : { color: input.value };
+        postToIframe({ type: "nm-builder:set-style", selector: selector, style: style }, false);
+      };
+      const commit = function (ev) {
+        if (!bState.selected) return;
+        if (input.value !== committed) {
+          committed = input.value;
+          const label = kind === "bg" ? "Цвет фона -> " : "Цвет текста -> ";
+          recordChange(selector, "style", label + input.value, before, input.value);
+          const style = kind === "bg" ? { backgroundColor: input.value } : { color: input.value };
+          previewed = input.value;
+          bState.colorCommitRender = true;
+          postToIframe({ type: "nm-builder:set-style", selector: selector, style: style }, true);
+          renderPanel();
+        }
+      };
+      input.oninput = applyPreview;
+      input.onchange = commit;
+      input.onblur = function () {
+        commit();
+        if (bState.deferPanelRender) {
+          bState.deferPanelRender = false;
+          renderPanel();
+        }
       };
     }
 
-    const bgInp = root.querySelector("#bdBgInput");
-    if (bgInp && bState.selected) {
-      bgInp.onchange = function () {
-        recordChange(bState.selected.selector, "style", "Цвет фона -> " + bgInp.value, bState.selected.bgColor, bgInp.value);
-        postToIframe({ type: "nm-builder:set-style", selector: bState.selected.selector, style: { backgroundColor: bgInp.value } }, true);
-      };
-    }
+    bindColorInput(root.querySelector("#bdColorInput"), "text");
+    bindColorInput(root.querySelector("#bdBgInput"), "bg");
 
     root.querySelectorAll("[data-bd-size]").forEach(function (btn) {
       btn.onclick = function () {
