@@ -632,7 +632,7 @@ def plan(cfg, task, workspace_files):
     if reference:
         plan_data["reference"] = reference
     try:
-        raw = chat(cfg, PLAN_SCHEMA, PLAN_PAGE_PROMPT if new_files else PLAN_PROMPT, plan_data, predict=560)
+        raw = chat(cfg, PLAN_SCHEMA, PLAN_PAGE_PROMPT if new_files else PLAN_PROMPT, plan_data, predict=1000)
     except AgentError as error:
         if "не вернул готовый ответ" in str(error):
             # Модель вернула пустой/битый ответ — не молчим, а просим уточнить.
@@ -891,13 +891,16 @@ def apply_edits(edits, workspace_files, targets):
 
 def _edit_budget(data, retry=False):
     context = default_num_ctx()
+    # Бюджет ответа поднят, чтобы длинные правки (например форма signup.html в T3)
+    # не обрывались с done_reason == "length". num_predict не увеличивает KV-кэш:
+    # расход VRAM задаёт только num_ctx, который здесь не меняется.
     if data["new_files"]:
-        max_output = 1600
+        max_output = 2000
     elif retry or len(data["files"]) > 1:
-        max_output = 1200
+        max_output = 1800
     else:
-        max_output = 960
-    return context, min(max_output, context // 2)
+        max_output = 1400
+    return context, min(max_output, max(1800, context - 1024))
 
 
 def _file_excerpt(content, request, budget):

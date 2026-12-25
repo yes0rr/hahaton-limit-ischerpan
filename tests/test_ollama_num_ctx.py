@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 import unittest
 from unittest import mock
 
@@ -96,10 +97,10 @@ class EditorContextTest(unittest.TestCase):
     def test_retry_and_new_page_keep_configured_context(self):
         with mock.patch.dict(os.environ, {"OLLAMA_NUM_CTX": "3584"}):
             task = {"new_files": [], "files": {"a.html": "short"}}
-            self.assertEqual(ollama_agent._edit_budget(task), (3584, 960))
-            self.assertEqual(ollama_agent._edit_budget(task, retry=True), (3584, 1200))
+            self.assertEqual(ollama_agent._edit_budget(task), (3584, 1400))
+            self.assertEqual(ollama_agent._edit_budget(task, retry=True), (3584, 1800))
             task["new_files"] = ["b.html"]
-            self.assertEqual(ollama_agent._edit_budget(task), (3584, 1600))
+            self.assertEqual(ollama_agent._edit_budget(task), (3584, 2000))
 
     def test_long_file_excerpts_keep_target_in_middle(self):
         target = '<article id="hours">Время работы</article>'
@@ -137,3 +138,22 @@ class EditorContextTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RaisedOutputBudgetTest(unittest.TestCase):
+    def test_default_context_gives_comfortable_output_budget(self):
+        with mock.patch.dict(os.environ, {"OLLAMA_NUM_CTX": ""}):
+            with mock.patch.object(ollama_agent, "_env_file_value", return_value=""):
+                task = {"new_files": [], "files": {"signup.html": "<form></form>"}}
+                self.assertEqual(ollama_agent._edit_budget(task), (3072, 1400))
+                self.assertEqual(ollama_agent._edit_budget(task, retry=True), (3072, 1800))
+                task["files"] = {"a.html": "a", "b.html": "b"}
+                self.assertEqual(ollama_agent._edit_budget(task), (3072, 1800))
+                task["new_files"] = ["c.html"]
+                self.assertEqual(ollama_agent._edit_budget(task), (3072, 2000))
+                self.assertEqual(ollama_agent.DEFAULT_NUM_CTX, 3072)
+
+    def test_plan_allows_long_clarification_answer(self):
+        source = Path(ollama_agent.__file__).read_text(encoding="utf-8")
+        self.assertIn("plan_data, predict=1000)", source)
+        self.assertNotIn("plan_data, predict=560)", source)
