@@ -6096,7 +6096,6 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
               <button type="button" class="btn btn-outline btn-xs" id="mobOpenTree">${ICONS.branch}<span>Версии</span></button>
               <button type="button" class="btn btn-outline btn-xs" id="mobOpenReport" title="Панель статистики">${ICONS.chart}<span>Статистика</span></button>
               <button type="button" class="btn btn-outline btn-xs" id="mobOpenClientReport" title="Отчёт для заказчика">${ICONS.file || ICONS.list}<span>Отчёт</span></button>
-              <button type="button" class="btn btn-outline btn-xs" id="mobOpenApi">${ICONS.code}<span>API</span></button>
             </div>
 
           </div>
@@ -7190,8 +7189,6 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
         });
       };
     }
-    const mobApi = document.getElementById("mobOpenApi");
-    if (mobApi) mobApi.onclick = () => { state.mobileMenuOpen = false; render(); openApiModal(); };
     const mobOut = document.getElementById("mobLogoutBtn");
     if (mobOut) mobOut.onclick = () => { state.mobileMenuOpen = false; performLogout(); };
     // Profile menu toggle
