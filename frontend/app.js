@@ -4105,7 +4105,17 @@
   }
 
   async function handleConfirmAndRun(task, simulateError = false) {
+    if (!task) return;
+    const launchId = Number(task.id);
+    // Защита от повторного клика до перерисовки и от запуска поверх уже работающего агента.
+    if (agentLaunchPending.has(launchId)) return;
     if (state.busy || state.runningTaskId) return;
+    const known = (state.tasks || []).find((x) => Number(x.id) === launchId) || task;
+    if (known.status === "in_progress" || (known.agent_job && known.agent_job.status === "running")) {
+      toast(AGENT_BUSY_TITLE + ". Дождитесь завершения или нажмите «Остановить».", "info");
+      return;
+    }
+    agentLaunchPending.add(launchId);
     state.runningTaskId = task.id;
     agentLiveLocalStart = { taskId: task.id, at: Date.now() };
     agentLiveClock.delete(Number(task.id));
@@ -4209,6 +4219,7 @@
         }
       });
     } finally {
+      agentLaunchPending.delete(launchId);
       state.runningTaskId = null;
     }
   }
@@ -4970,7 +4981,7 @@
         <div class="proposal-actions">
           <button type="button" class="btn btn-green" id="btnAcceptAttempt" ${state.busy ? "disabled" : ""}>${ICONS.check}<span>Принять</span></button>
           <button type="button" class="btn btn-outline" id="btnToggleReject" ${state.busy ? "disabled" : ""}>Отклонить</button>
-          <button type="button" class="btn btn-ghost btn-sm" id="btnOpenManual">Ручной агент</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnOpenManual"${agentLockAttrs(isTaskAgentWorking(task))}>Ручной агент</button>
         </div>
         ${state.showRejectBox ? `
           <div class="reject-box">
@@ -5030,7 +5041,8 @@
     // Шаблоны кейса показываем там, где кейс доступен: на учебном сайте или если сервер отдал сообщения T1-T8.
     const site = getActiveSite();
     const dbPresets = state.tasks.some((t) => /^T\d+$/i.test(String(t.source_message_id || "").trim()));
-    if (dbPresets || (site && site.slug === "open-city")) return CASE_PRESET_MESSAGES;
+    const demoStudyCopy = Boolean(site && (/^open-city-[a-f0-9]+\.local$/i.test(String(site.domain || "")) || (isDemoSession() && String(site.description || "").trim() === "Учебный сайт")));
+    if (dbPresets || (site && site.slug === "open-city") || demoStudyCopy) return CASE_PRESET_MESSAGES;
     return [];
   }
 
@@ -5201,6 +5213,8 @@
     const attempts = Array.isArray(task.attempts) ? task.attempts : [];
     const hasOutOfScope = Boolean(task.out_of_scope_warning);
     const editOpen = Boolean(state.showCardEditorMap[task.id]);
+    const agentWorking = isTaskAgentWorking(task);
+    const runLocked = Boolean(state.busy) || agentWorking;
     const clarification = (task.audit_log || []).find((event) =>
       ["clarified", "card_updated", "task_declined"].includes(event.event_type));
     const clarificationTime = renderResponseTime(clarification?.details?.response_ms);
@@ -5258,7 +5272,7 @@
         </div>
       ` : "");
 
-      const cardEditorHtml = editOpen ? renderCardEditorHtml(task, "cardEditForm", true) : "";
+      const cardEditorHtml = editOpen && !agentWorking ? renderCardEditorHtml(task, "cardEditForm", true) : "";
 
       const canQuickRun = unresolved.length === 0 && !hasOutOfScope && Boolean(task.title && task.change && task.expected_result);
 
@@ -5301,14 +5315,14 @@
               <div class="proposal-actions" style="margin-top:2px">
                 ${!task.title ? `<button type="button" class="btn btn-blue btn-sm" id="btnClarifyTask" ${state.busy ? "disabled" : ""}>Уточнить агентом</button>` : ""}
                 ${canQuickRun ? `
-                  <button type="button" class="btn btn-green btn-sm" id="btnConfirmAndRun" ${state.busy ? "disabled" : ""}>Подтвердить и запустить агента</button>
-                  <button type="button" class="btn btn-outline btn-sm" id="btnRunSimError" ${state.busy ? "disabled" : ""}>Запуск с ошибкой (демо)</button>
+                  <button type="button" class="btn btn-green btn-sm" id="btnConfirmAndRun"${agentLockAttrs(runLocked)}>Подтвердить и запустить агента</button>
+                  <button type="button" class="btn btn-outline btn-sm" id="btnRunSimError"${agentLockAttrs(runLocked)}>Запуск с ошибкой (демо)</button>
                 ` : ""}
                 ${hasOutOfScope ? `
                   <button type="button" class="btn btn-danger-outline btn-sm" id="btnDeclineTask" ${state.busy ? "disabled" : ""}>Оформить отказ</button>
                 ` : ""}
-                <button type="button" class="btn btn-ghost btn-sm" id="btnToggleCardEditor">${editOpen ? "Скрыть карточку" : "Редактировать карточку"}</button>
-                ${gate.can_handover ? `<button type="button" class="btn btn-ghost btn-sm" id="btnOpenManual">Ручной агент</button>` : ""}
+                <button type="button" class="btn btn-ghost btn-sm" id="btnToggleCardEditor"${agentLockAttrs(agentWorking)}>${editOpen ? "Скрыть карточку" : "Редактировать карточку"}</button>
+                ${gate.can_handover ? `<button type="button" class="btn btn-ghost btn-sm" id="btnOpenManual"${agentLockAttrs(agentWorking)}>Ручной агент</button>` : ""}
               </div>
             </div>
           </div>
@@ -6224,6 +6238,26 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
   const agentLiveClock = new Map(); // taskId -> { base, at, checkingAt }
   let agentLiveTickerId = null;
   let agentLiveLocalStart = null; // { taskId, at } — локальный старт запуска в этой вкладке
+
+  const AGENT_BUSY_TITLE = "Агент уже работает над этой задачей";
+  // Задачи, запуск которых уже отправлен из этой вкладки, но DOM ещё не перерисован.
+  const agentLaunchPending = new Set();
+
+  // Агент этой задачи уже работает или стоит в очереди (в том числе после перезагрузки страницы,
+  // когда локальный state.busy уже сброшен, а сервер ещё выполняет задачу).
+  function isTaskAgentWorking(task) {
+    if (!task) return false;
+    const id = Number(task.id);
+    if (task.status === "in_progress") return true;
+    const job = task.agent_job;
+    if (job && job.status === "running") return true;
+    if (state.runningTaskId != null && Number(state.runningTaskId) === id) return true;
+    return agentLaunchPending.has(id);
+  }
+
+  function agentLockAttrs(locked) {
+    return locked ? ` disabled aria-disabled="true" title="${AGENT_BUSY_TITLE}"` : "";
+  }
 
   // Задача стоит в очереди к ИИ (ждёт свободный слот Ollama).
   function isAgentJobQueued(t) {
@@ -7626,20 +7660,30 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
       if (btnClarify) btnClarify.onclick = () => handleClarifyTask(task.id);
 
       const btnRun = document.getElementById("btnConfirmAndRun");
-      if (btnRun) btnRun.onclick = () => handleConfirmAndRun(task, false);
+      if (btnRun) btnRun.onclick = () => {
+        if (btnRun.disabled || isTaskAgentWorking(task)) return;
+        handleConfirmAndRun(task, false);
+      };
 
       const btnRunErr = document.getElementById("btnRunSimError");
-      if (btnRunErr) btnRunErr.onclick = () => handleConfirmAndRun(task, true);
+      if (btnRunErr) btnRunErr.onclick = () => {
+        if (btnRunErr.disabled || isTaskAgentWorking(task)) return;
+        handleConfirmAndRun(task, true);
+      };
 
       const btnDecline = document.getElementById("btnDeclineTask");
       if (btnDecline) btnDecline.onclick = () => handleDeclineTask(task);
 
       const btnManual = document.getElementById("btnOpenManual");
-      if (btnManual) btnManual.onclick = () => openManualAgentModal(task);
+      if (btnManual) btnManual.onclick = () => {
+        if (btnManual.disabled || isTaskAgentWorking(task)) return;
+        openManualAgentModal(task);
+      };
 
       const btnToggleEd = document.getElementById("btnToggleCardEditor");
       if (btnToggleEd) {
         btnToggleEd.onclick = () => {
+          if (btnToggleEd.disabled || isTaskAgentWorking(task)) return;
           state.showCardEditorMap[task.id] = !state.showCardEditorMap[task.id];
           render();
         };
@@ -7738,6 +7782,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
       btnRetryAgent.onclick = () => {
         const tid = Number(btnRetryAgent.getAttribute("data-retry-task") || 0);
         const t = state.tasks.find((x) => x.id === tid) || getActiveTask();
+        if (btnRetryAgent.disabled || (t && isTaskAgentWorking(t))) return;
         if (t) handleConfirmAndRun(t, false);
       };
     }

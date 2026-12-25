@@ -2244,6 +2244,15 @@ class AppHandler(BaseHTTPRequestHandler):
                             return self._send_json({"error": "Задача не найдена."}, 404)
                         if task["status"] == "in_progress" and body.get("async"):
                             return self._send_json(self._attach_agent_job(task), 202)
+                        if task["status"] == "in_progress" or task_id in _AGENT_ACTIVE_RUNS:
+                            # Синхронный повторный запуск поверх текущей работы запрещён.
+                            return self._send_json(
+                                {
+                                    "error": "Агент уже работает над этой задачей. Дождитесь завершения или нажмите «Остановить».",
+                                    "already_running": True,
+                                },
+                                409,
+                            )
                         if task["status"] not in ("confirmed", "rejected"):
                             return self._send_json(
                                 {"error": f"Запуск агента сейчас недоступен. Статус задачи: «{task['status']}»."},

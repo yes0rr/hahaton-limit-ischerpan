@@ -5555,3 +5555,13 @@ body.mobile-drawer-open { overflow: hidden; }
   font-size: 12px;
   line-height: 1.4;
 }
+
+
+/* Кнопки запуска и редактирования карточки, пока агент уже работает над задачей */
+.proposal-actions .btn:disabled,
+.gate-card .btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  filter: grayscale(0.45);
+  box-shadow: none;
+}
