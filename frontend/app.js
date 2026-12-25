@@ -317,6 +317,7 @@
     route: "workspace", // workspace | sites | settings
     profileMenuOpen: false,
     examplesOpen: false,
+    chatSwitchPending: false,
     siteActionsOpen: false,
     busy: false,
     busyText: "",
@@ -419,7 +420,7 @@
     const nameEl = document.getElementById("setName");
     if (nameEl && state.route === "profile") d.name = nameEl.value;
     const widthEl = document.getElementById("setPreviewWidth");
-    if (widthEl && state.route === "settings") d.previewWidth = widthEl.value;
+    if (widthEl && state.route === "settings") d.previewWidth = widthEl.dataset.value || widthEl.value;
     const readyEl = document.getElementById("setNotifyReady");
     if (readyEl && state.route === "settings") d.notifyAgentReady = readyEl.checked;
     const pendEl = document.getElementById("setNotifyPending");
@@ -658,9 +659,12 @@
     el.className = "toast " + kind + (extraClass ? " " + extraClass : "");
     el.textContent = String(msg || "");
     root.appendChild(el);
+    const lifetime = kind === "error" ? 9000 : 4200;
     setTimeout(() => {
-      el.remove();
-    }, kind === "error" ? 9000 : 4200);
+      if (!el.isConnected) return;
+      el.classList.add("toast-leaving");
+      setTimeout(() => el.remove(), 180);
+    }, lifetime - 180);
   }
 
 
@@ -1861,13 +1865,22 @@
   // ===== MODALS =====
   function closeModal() {
     const root = document.getElementById("modalRoot");
-    root.classList.add("hidden");
+    if (!root || root.classList.contains("hidden") || root.classList.contains("is-closing")) return;
+    root.classList.add("is-closing");
     root.setAttribute("aria-hidden", "true");
-    root.innerHTML = "";
+    clearTimeout(root._s4sCloseTimer);
+    root._s4sCloseTimer = setTimeout(() => {
+      if (!root.classList.contains("is-closing")) return;
+      root.classList.add("hidden");
+      root.classList.remove("is-closing");
+      root.innerHTML = "";
+    }, 190);
   }
 
   function openModal({ title, bodyHtml, footHtml = "", wide = false, onMount = null }) {
     const root = document.getElementById("modalRoot");
+    clearTimeout(root._s4sCloseTimer);
+    root.classList.remove("is-closing");
     root.innerHTML = `
       <div class="modal-box ${wide ? "wide" : ""}" role="dialog" aria-modal="true">
         <div class="modal-head">
@@ -3554,6 +3567,8 @@
     const tAfter = document.getElementById("tabPreviewAfter");
     if (tBefore) tBefore.classList.toggle("active", state.previewTab === "before");
     if (tAfter) tAfter.classList.toggle("active", state.previewTab === "after");
+    const previewSegments = document.querySelector(".preview-tabs.segmented-control");
+    if (previewSegments) previewSegments.style.setProperty("--indicator-x", state.previewTab === "after" ? "100%" : "0%");
     const task = getActiveTask();
     const lastAtt = task && task.attempts && task.attempts.length
       ? task.attempts[task.attempts.length - 1]
@@ -3689,18 +3704,28 @@
 
   function switchPreviewTab(tab) {
     closePickerMenu();
-    state.previewTab = tab === "before" ? "before" : "after";
+    const nextTab = tab === "before" ? "before" : "after";
+    const previousTab = state.previewTab;
+    const iframe = document.getElementById("previewIframe");
+    if (iframe && previousTab !== nextTab && !state.builderActive && !state.pickerActive) {
+      clearTimeout(iframe._s4sFlipTimer);
+      iframe.classList.remove("turn-to-before", "turn-to-after");
+      void iframe.offsetWidth;
+      iframe.classList.add(nextTab === "after" ? "turn-to-after" : "turn-to-before");
+      iframe._s4sFlipTimer = setTimeout(() => iframe.classList.remove("turn-to-before", "turn-to-after"), 240);
+    }
+    state.previewTab = nextTab;
     const task = getActiveTask();
     const selected = previewPageFor(state.previewTab, task);
-    const select = document.getElementById("previewFileSel");
-    if (select) {
-      select.replaceChildren(...previewFilesFor(state.previewTab, task).map((file) =>
-        new Option(file, file, false, file === selected)));
-    }
+    const nextFiles = previewFilesFor(state.previewTab, task);
+    setAnimatedSelectOptions(
+      "previewFileSel",
+      nextFiles.map((file) => ({ value: file, label: file })),
+      selected
+    );
     state.previewFile = selected;
     syncPreviewTabIndicators();
     const urls = getPreviewUrls();
-    const iframe = document.getElementById("previewIframe");
     if (iframe) iframe.setAttribute("data-preview-url", urls.activeUrl);
     if (state.builderActive && window.NMBuilder) {
       window.NMBuilder.sync({
@@ -3901,11 +3926,7 @@
       const params = new URLSearchParams(rawHref.split("?")[1]?.split("#")[0] || "");
       params.delete("v");
       state.previewNavigation = { siteId: state.activeSiteId, file: targetFile, search: params.toString() };
-      const fSel = document.getElementById("previewFileSel");
-      if (fSel) {
-        const hasOpt = Array.from(fSel.options).some((o) => o.value === targetFile);
-        if (hasOpt) fSel.value = targetFile;
-      }
+      setAnimatedSelectValue("previewFileSel", targetFile);
       const urls = getPreviewUrls();
       iframe.setAttribute("data-preview-url", urls.activeUrl);
       if (state.builderActive && window.NMBuilder) {
@@ -4872,6 +4893,215 @@
     `;
   }
 
+  function renderAnimatedSelect(id, value, options, label, className = "", style = "", wrapperClass = "") {
+    const list = Array.isArray(options) ? options : [];
+    const selected = list.find((option) => String(option.value) === String(value)) || list[0] || { value: "", label: "" };
+    return `
+      <div class="animated-select ${wrapperClass}" style="${style}">
+        <button type="button" class="animated-select-trigger ${className}" id="${esc(id)}" value="${esc(selected.value)}" data-value="${esc(selected.value)}"
+          aria-label="${esc(label)}" aria-haspopup="listbox" aria-expanded="false" aria-controls="${esc(id)}Menu">
+          <span class="animated-select-value">${esc(selected.label)}</span>${ICONS.chevronDown}
+        </button>
+        <div class="animated-select-menu" id="${esc(id)}Menu" role="listbox" aria-label="${esc(label)}">
+          ${list.map((option) => {
+            const active = String(option.value) === String(selected.value);
+            return `<button type="button" class="animated-select-option ${active ? "active" : ""}" role="option"
+              aria-selected="${active ? "true" : "false"}" data-select-owner="${esc(id)}" data-select-value="${esc(option.value)}">
+              <span>${esc(option.label)}</span>${active ? '<span class="animated-select-check" aria-hidden="true">✓</span>' : ""}
+            </button>`;
+          }).join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  function closeAnimatedSelect(wrapper) {
+    if (!wrapper) return;
+    wrapper.classList.remove("is-open");
+    const trigger = wrapper.querySelector(".animated-select-trigger");
+    if (trigger) trigger.setAttribute("aria-expanded", "false");
+  }
+
+  function setAnimatedSelectValue(id, value) {
+    const trigger = document.getElementById(id);
+    const wrapper = trigger && trigger.closest(".animated-select");
+    if (!trigger || !wrapper) return false;
+    const options = Array.from(wrapper.querySelectorAll(".animated-select-option"));
+    const option = options.find((item) => item.dataset.selectValue === String(value));
+    if (!option) return false;
+    trigger.dataset.value = String(value);
+    trigger.value = String(value);
+    const text = trigger.querySelector(".animated-select-value");
+    if (text) text.textContent = option.querySelector("span").textContent;
+    options.forEach((item) => {
+      const active = item === option;
+      item.classList.toggle("active", active);
+      item.setAttribute("aria-selected", active ? "true" : "false");
+      const check = item.querySelector(".animated-select-check");
+      if (active && !check) item.insertAdjacentHTML("beforeend", '<span class="animated-select-check" aria-hidden="true">✓</span>');
+      else if (!active && check) check.remove();
+    });
+    return true;
+  }
+
+  function setAnimatedSelectOptions(id, options, selectedValue) {
+    const trigger = document.getElementById(id);
+    const wrapper = trigger && trigger.closest(".animated-select");
+    const menu = wrapper && wrapper.querySelector(".animated-select-menu");
+    if (!trigger || !wrapper || !menu) return false;
+    const list = Array.isArray(options) ? options : [];
+    const selected = list.find((option) => String(option.value) === String(selectedValue)) || list[0] || { value: "", label: "" };
+    trigger.dataset.value = String(selected.value);
+    trigger.value = String(selected.value);
+    const text = trigger.querySelector(".animated-select-value");
+    if (text) text.textContent = selected.label;
+    menu.innerHTML = list.map((option) => {
+      const active = String(option.value) === String(selected.value);
+      return `<button type="button" class="animated-select-option ${active ? "active" : ""}" role="option"
+        aria-selected="${active ? "true" : "false"}" data-select-owner="${esc(id)}" data-select-value="${esc(option.value)}">
+        <span>${esc(option.label)}</span>${active ? '<span class="animated-select-check" aria-hidden="true">✓</span>' : ""}
+      </button>`;
+    }).join("");
+    bindAnimatedSelectOptions(wrapper, trigger, menu);
+    return true;
+  }
+
+  function bindAnimatedSelectOptions(wrapper, trigger, menu) {
+    menu.querySelectorAll(".animated-select-option").forEach((option) => {
+      option.onclick = () => {
+        const id = option.dataset.selectOwner;
+        const value = option.dataset.selectValue;
+        setAnimatedSelectValue(id, value);
+        closeAnimatedSelect(wrapper);
+        window.setTimeout(() => {
+          if (id === "previewFileSel") {
+            closePickerMenu();
+            state.previewFile = value;
+            state.previewNavigation = null;
+            state.previewNonce = Date.now();
+            render();
+          } else if (id === "previewWidthSel") {
+            closePickerMenu();
+            state.previewWidth = value;
+            render();
+          } else if (id === "setPreviewWidth" && state.settingsDraft) {
+            state.settingsDraft.previewWidth = value;
+            syncSettingsSaveBar();
+          } else if (id === "setLang" && state.settingsDraft) {
+            state.settingsDraft.language = value;
+            syncSettingsSaveBar();
+          }
+        }, 170);
+      };
+      option.onkeydown = (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          closeAnimatedSelect(wrapper);
+          trigger.focus();
+        } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          const options = Array.from(menu.querySelectorAll(".animated-select-option"));
+          const current = options.indexOf(option);
+          const next = Math.max(0, Math.min(options.length - 1, current + (event.key === "ArrowDown" ? 1 : -1)));
+          options[next]?.focus();
+        } else if (event.key === "Home" || event.key === "End") {
+          event.preventDefault();
+          const options = Array.from(menu.querySelectorAll(".animated-select-option"));
+          if (options.length) options[event.key === "Home" ? 0 : options.length - 1].focus();
+        }
+      };
+    });
+  }
+
+  let animatedSelectOutsideBound = false;
+  function bindAnimatedSelects() {
+    document.querySelectorAll(".animated-select").forEach((wrapper) => {
+      const trigger = wrapper.querySelector(".animated-select-trigger");
+      const menu = wrapper.querySelector(".animated-select-menu");
+      if (!trigger || !menu) return;
+      trigger.onclick = () => {
+        const shouldOpen = !wrapper.classList.contains("is-open");
+        document.querySelectorAll(".animated-select.is-open").forEach(closeAnimatedSelect);
+        if (!shouldOpen) return;
+        wrapper.classList.add("is-open");
+        trigger.setAttribute("aria-expanded", "true");
+      };
+      trigger.onkeydown = (event) => {
+        if (event.key === "Escape" && wrapper.classList.contains("is-open")) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeAnimatedSelect(wrapper);
+          return;
+        }
+        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+        event.preventDefault();
+        if (!wrapper.classList.contains("is-open")) trigger.click();
+        const options = menu.querySelectorAll(".animated-select-option");
+        if (options.length) options[event.key === "ArrowUp" ? options.length - 1 : 0].focus();
+      };
+      bindAnimatedSelectOptions(wrapper, trigger, menu);
+    });
+    if (!animatedSelectOutsideBound) {
+      document.addEventListener("pointerdown", (event) => {
+        if (event.target.closest && event.target.closest(".animated-select")) return;
+        document.querySelectorAll(".animated-select.is-open").forEach(closeAnimatedSelect);
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        const openSelects = document.querySelectorAll(".animated-select.is-open");
+        if (!openSelects.length) return;
+        event.preventDefault();
+        openSelects.forEach((w) => {
+          closeAnimatedSelect(w);
+          const tr = w.querySelector(".animated-select-trigger");
+          if (tr) tr.focus();
+        });
+      });
+      animatedSelectOutsideBound = true;
+    }
+  }
+
+  function closeProfileMenuSmooth() {
+    if (!state.profileMenuOpen) return;
+    const menu = document.querySelector(".profile-menu");
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!menu || reduced) {
+      state.profileMenuOpen = false;
+      render({ preserveScroll: true });
+      return;
+    }
+    if (menu.classList.contains("is-closing")) return;
+    menu.classList.add("is-closing");
+    clearTimeout(menu._s4sCloseTimer);
+    menu._s4sCloseTimer = setTimeout(() => {
+      if (!state.profileMenuOpen) return;
+      state.profileMenuOpen = false;
+      render({ preserveScroll: true });
+    }, 170);
+  }
+
+  function closeExamplesSmooth() {
+    if (!state.examplesOpen) return;
+    const pop = document.querySelector(".examples-popover");
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const finish = () => {
+      if (!state.examplesOpen) return;
+      state.examplesOpen = false;
+      const feed = document.getElementById("chatFeed");
+      const atBottom = !feed || (feed.scrollHeight - feed.scrollTop - feed.clientHeight) < 48;
+      render({ preserveScroll: true, scrollChatToBottom: atBottom });
+    };
+    if (!pop || reduced) {
+      finish();
+      return;
+    }
+    if (pop.classList.contains("is-closing")) return;
+    pop.classList.add("is-closing");
+    clearTimeout(pop._s4sCloseTimer);
+    pop._s4sCloseTimer = setTimeout(finish, 170);
+  }
+
   function renderAvatar(sizeClass = "") {
     const p = state.profile || { name: "Пользователь" };
     if (p.avatar) {
@@ -4908,6 +5138,8 @@
   // ===== STANDARD SIDEBAR (for My Sites, Settings, Empty Workspace) =====
   function renderStandardSidebar(mode = "nav") {
     const p = state.profile || { name: "Пользователь" };
+    const navIndexes = { workspace: 0, sites: 1, profile: 2, settings: 3 };
+    const navIndex = navIndexes[state.route] ?? 0;
     return `
       <aside class="sidebar" data-scroll-key="sidebar">
         <button type="button" class="brand brand-home-btn" data-brand-home="1" aria-label="Site4Sites">
@@ -4928,7 +5160,7 @@
         </div>
 
         ${mode === "empty" ? `
-          <nav class="nav-list" style="margin-bottom:10px">
+          <nav class="nav-list" style="--nav-active-index:${navIndex};margin-bottom:10px">
             <button type="button" class="nav-item ${state.route === "workspace" ? "active" : ""}" data-nav="workspace">${ICONS.home}<span>Обзор</span></button>
             <button type="button" class="nav-item ${state.route === "sites" ? "active" : ""}" data-nav="sites">${ICONS.layers}<span>Мои сайты</span></button>
             <button type="button" class="nav-item ${state.route === "profile" ? "active" : ""}" data-nav="profile">${ICONS.user}<span>Профиль</span></button>
@@ -4948,7 +5180,7 @@
             </div>
           </div>
         ` : `
-          <nav class="nav-list">
+          <nav class="nav-list" style="--nav-active-index:${navIndex}">
             <button type="button" class="nav-item ${state.route === "workspace" ? "active" : ""}" data-nav="workspace">${ICONS.home}<span>Обзор</span></button>
             <button type="button" class="nav-item ${state.route === "sites" ? "active" : ""}" data-nav="sites">${ICONS.layers}<span>Мои сайты</span></button>
             <button type="button" class="nav-item ${state.route === "profile" ? "active" : ""}" data-nav="profile">${ICONS.user}<span>Профиль</span></button>
@@ -5649,7 +5881,7 @@
           </div>
           <div class="rail-divider" aria-hidden="true"></div>
           <div class="rail-sites" data-scroll-key="rail-sites">${railSitesHtml}</div>
-          <button type="button" class="rail-add" id="btnRailAddSite" title="Подключить сайт" aria-label="Подключить сайт"><svg class="rail-add-ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+          <button type="button" class="rail-add" id="btnRailAddSite" title="Подключить сайт" aria-label="Подключить сайт"><span class="rail-add-symbol" aria-hidden="true">+</span></button>
           <div class="rail-bottom">
             <button type="button" class="rail-ico-btn" data-nav="sites" title="Мои сайты">${ICONS.layers}</button>
             <button type="button" class="rail-ico-btn" data-nav="profile" title="Профиль">${ICONS.user}</button>
@@ -5769,13 +6001,11 @@
               <div class="col-head-title">${state.builderActive ? "Конструктор" : "Предпросмотр сайта"}</div>
             </div>
             <div class="preview-controls">
-              <select class="preview-select" id="previewFileSel" aria-label="Страница">
-                ${previewFileList.map((f) => `<option value="${esc(f)}" ${f === state.previewFile ? "selected" : ""}>${esc(f)}</option>`).join("")}
-              </select>
-              <select class="preview-select" id="previewWidthSel" aria-label="Ширина">
-                <option value="375" ${state.previewWidth === "375" ? "selected" : ""}>Вид с телефона</option>
-                <option value="full" ${state.previewWidth === "full" ? "selected" : ""}>Обычный вид</option>
-              </select>
+              ${renderAnimatedSelect("previewFileSel", state.previewFile, previewFileList.map((file) => ({ value: file, label: file })), "Страница", "preview-select")}
+              ${renderAnimatedSelect("previewWidthSel", state.previewWidth, [
+                { value: "375", label: "Вид с телефона" },
+                { value: "full", label: "Обычный вид" },
+              ], "Ширина предпросмотра", "preview-select", "", "animated-select--width")}
               ${!state.builderActive ? `
                 <button type="button" class="btn btn-outline btn-xs preview-fs-btn" id="btnPreviewFullscreen" title="${state.previewFullscreen ? "Выйти из полноэкранного режима (Esc)" : "Открыть предпросмотр на весь экран"}">${state.previewFullscreen ? "Свернуть" : "На весь экран"}</button>
               ` : `
@@ -5785,7 +6015,7 @@
           </div>
 
           ${!state.builderActive ? `
-            <div class="preview-tabs">
+            <div class="preview-tabs segmented-control" style="--indicator-x:${state.previewTab === "after" ? "100%" : "0%"}">
               <button type="button" class="preview-tab ${state.previewTab === "before" ? "active" : ""}" id="tabPreviewBefore">До</button>
               <button type="button" class="preview-tab ${state.previewTab === "after" ? "active" : ""}" id="tabPreviewAfter">После</button>
             </div>
@@ -5793,7 +6023,7 @@
 
           ${!state.builderActive && state.previewTab === "before" && lastAtt ? `<div class="preview-before-banner" id="previewBeforeBanner">${task && task.status === "accepted" ? "Версия ДО правки (до принятия правки)" : "Версия ДО правки (текущий сайт)"}</div>` : ""}
           ${state.builderActive ? `<div class="builder-top-bar">
-            <div class="builder-seg-toggle builder-view-toggle" role="group" aria-label="Режим конструктора">
+            <div class="builder-seg-toggle builder-view-toggle segmented-control" style="--indicator-x:${state.builderMobileView === "preview" ? "0%" : "100%"}" role="group" aria-label="Режим конструктора">
               <button type="button" class="builder-seg-btn ${state.builderMobileView === "preview" ? "active" : ""}" data-builder-view="preview" aria-pressed="${state.builderMobileView === "preview" ? "true" : "false"}">Превью</button>
               <button type="button" class="builder-seg-btn ${(state.builderMobileView || "editor") !== "preview" ? "active" : ""}" data-builder-view="editor" aria-pressed="${(state.builderMobileView || "editor") !== "preview" ? "true" : "false"}">Редактор</button>
             </div>
@@ -6034,13 +6264,13 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
               <div class="workspace-grid">
                 <div class="field" style="margin:0">
                   <label for="setLang">Язык интерфейса</label>
-                  <select id="setLang" class="select" style="width:100%">
-                    <option value="ru" selected>Русский</option>
-                  </select>
+                  ${renderAnimatedSelect("setLang", d.language || "ru", [
+                    { value: "ru", label: "Русский" },
+                  ], "Язык интерфейса", "select", "width:100%")}
                 </div>
                 <div class="field" style="margin:0">
                   <label>Тема интерфейса</label>
-                  <div class="theme-pills">
+                  <div class="theme-pills segmented-control" style="--indicator-x:${d.theme === "light" ? "0%" : d.theme === "dark" ? "100%" : "200%"}">
                     <button type="button" class="theme-pill ${d.theme === "light" ? "active" : ""}" data-theme-pick="light">${ICONS.sun}<span>Светлая</span></button>
                     <button type="button" class="theme-pill ${d.theme === "dark" ? "active" : ""}" data-theme-pick="dark">${ICONS.moon}<span>Тёмная</span></button>
                     <button type="button" class="theme-pill ${d.theme === "system" ? "active" : ""}" data-theme-pick="system">${ICONS.monitor}<span>Системная</span></button>
@@ -6059,14 +6289,14 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
               </div>
               <div class="agent-setting-row">
                 <label for="setPreviewWidth" style="font-weight:600">Ширина экрана по умолчанию</label>
-                <select id="setPreviewWidth" class="select">
-                  <option value="375" ${d.previewWidth === "375" ? "selected" : ""}>375 px · мобильный</option>
-                  <option value="full" ${d.previewWidth === "full" ? "selected" : ""}>100% · полная ширина</option>
-                </select>
+                ${renderAnimatedSelect("setPreviewWidth", d.previewWidth, [
+                  { value: "375", label: "375 px · мобильный" },
+                  { value: "full", label: "100% · полная ширина" },
+                ], "Ширина экрана по умолчанию", "select")}
               </div>
               <div class="agent-setting-row">
                 <label style="font-weight:600">Открывать вкладку</label>
-                <div class="seg-tabs" style="margin:0">
+                <div class="seg-tabs segmented-control" style="margin:0;--indicator-x:${d.previewTab === "after" ? "0%" : "100%"}">
                   <button type="button" class="seg-tab ${d.previewTab === "after" ? "active" : ""}" data-tab-pick="after">После</button>
                   <button type="button" class="seg-tab ${d.previewTab === "before" ? "active" : ""}" data-tab-pick="before">До</button>
                 </div>
@@ -6751,6 +6981,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
     document.body.classList.toggle("mobile-drawer-open", Boolean(state.mobileMenuOpen && state.profile));
     const app = document.getElementById("app");
     const savedScroll = captureScrollState();
+    const previousViewKey = lastRenderedViewKey;
     const nextViewKey = getCurrentViewKey();
     if (!state.authChecked) {
       app.innerHTML = '<div class="auth-page" data-scroll-key="auth-page" style="align-items:center;justify-content:center;color:var(--text-muted)">Загрузка...</div>';
@@ -6762,6 +6993,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
       lastRenderedViewKey = nextViewKey;
       bindAuthEvents();
       restoreScrollState(savedScroll, opts, nextViewKey);
+      animateViewChange(app, previousViewKey, nextViewKey);
       return;
     }
 
@@ -6778,12 +7010,44 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
         app.innerHTML = wsHtml;
       }
     }
+    if (state.chatSwitchPending) {
+      const feed = state.route === "workspace" ? app.querySelector("#chatFeed") : null;
+      state.chatSwitchPending = false;
+      if (feed && !(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) {
+        clearTimeout(feed._s4sChatSwitchTimer);
+        feed.classList.remove("chat-switch-enter");
+        void feed.offsetWidth;
+        feed.classList.add("chat-switch-enter");
+        feed._s4sChatSwitchTimer = setTimeout(() => feed.classList.remove("chat-switch-enter"), 240);
+      }
+    }
     lastRenderedViewKey = nextViewKey;
     bindAppEvents();
     restoreScrollState(savedScroll, opts, nextViewKey);
+    animateViewChange(app, previousViewKey, nextViewKey);
     if (window.NMVoice && typeof window.NMVoice.syncLockAfterRender === "function") {
       window.NMVoice.syncLockAfterRender();
     }
+  }
+
+  function animateViewChange(app, previousViewKey, nextViewKey) {
+    if (!app || !previousViewKey || previousViewKey === "loading" || previousViewKey === nextViewKey) return;
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const navIndexes = { workspace: 0, sites: 1, profile: 2, settings: 3 };
+    const previousRoute = previousViewKey.startsWith("app:") ? previousViewKey.slice(4) : "";
+    const nextRoute = nextViewKey.startsWith("app:") ? nextViewKey.slice(4) : "";
+    if (navIndexes[previousRoute] != null && navIndexes[nextRoute] != null && previousRoute !== nextRoute) {
+      app.querySelectorAll(".nav-list").forEach((nav) => {
+        nav.style.setProperty("--nav-active-index", navIndexes[previousRoute]);
+        void nav.offsetWidth;
+        requestAnimationFrame(() => nav.style.setProperty("--nav-active-index", navIndexes[nextRoute]));
+      });
+    }
+    clearTimeout(app._s4sViewTransitionTimer);
+    app.classList.remove("view-entering");
+    void app.offsetWidth;
+    app.classList.add("view-entering");
+    app._s4sViewTransitionTimer = setTimeout(() => app.classList.remove("view-entering"), 680);
   }
 
   window.NMRerenderApp = function () { render({ preserveScroll: true }); };
@@ -7146,6 +7410,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
   }
 
   function bindAppEvents() {
+    bindAnimatedSelects();
     const openMobDrawer = () => {
       state.profileMenuOpen = false;
       state.mobileDrawerMode = getActiveSite() ? "detail" : "sites";
@@ -7203,8 +7468,9 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
     if (btnMobProfile) {
       btnMobProfile.onclick = (e) => {
         e.stopPropagation();
-        state.profileMenuOpen = !state.profileMenuOpen;
-        render();
+        if (state.profileMenuOpen) { closeProfileMenuSmooth(); return; }
+        state.profileMenuOpen = true;
+        render({ preserveScroll: true });
       };
     }
     const btnMobQuickRep = document.getElementById("btnMobQuickReport");
@@ -7257,6 +7523,8 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
         state.mobilePreviewOpen = false;
         state.route = "workspace";
         await loadServerState(sid, null);
+        state.chatSwitchPending = true;
+        render();
       };
     });
     document.querySelectorAll("[data-mob-task]").forEach((el) => {
@@ -7264,6 +7532,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
         state.activeTaskId = Number(el.getAttribute("data-mob-task"));
         state.showRejectBox = false;
         state.previewNonce = Date.now();
+        state.chatSwitchPending = true;
         state.mobileMenuOpen = false;
         state.mobilePreviewOpen = false;
         state.route = "workspace";
@@ -7311,8 +7580,9 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
     if (pBtn) {
       pBtn.onclick = (e) => {
         e.stopPropagation();
-        state.profileMenuOpen = !state.profileMenuOpen;
-        render();
+        if (state.profileMenuOpen) { closeProfileMenuSmooth(); return; }
+        state.profileMenuOpen = true;
+        render({ preserveScroll: true });
       };
     }
 
@@ -7424,7 +7694,10 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
         const sid = Number(el.getAttribute("data-select-site"));
         if (sid === state.activeSiteId) return;
         state.activeTaskId = null;
-        await withBusy("Загружаю сайт...", () => loadServerState(sid));
+        await withBusy("Загружаю сайт...", async () => {
+          await loadServerState(sid);
+          state.chatSwitchPending = true;
+        });
       };
       el.oncontextmenu = (event) => {
         event.preventDefault();
@@ -7462,7 +7735,10 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
         localStorage.setItem(STORAGE_ONBOARDED, "1"); syncUserSettingsToDb({ onboarded: true });
         state.route = "workspace";
         if (window.location.hash !== "#/workspace") window.location.hash = "#/workspace";
-        await withBusy("Открываю сайт...", () => loadServerState(sid));
+        await withBusy("Открываю сайт...", async () => {
+          await loadServerState(sid);
+          state.chatSwitchPending = true;
+        });
       };
     });
     document.querySelectorAll("[data-site-settings]").forEach((btn) => {
@@ -7694,6 +7970,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
         state.activeTaskId = Number(el.getAttribute("data-select-task"));
         state.showRejectBox = false;
         state.previewNonce = Date.now();
+        state.chatSwitchPending = true;
         render();
       };
       el.oncontextmenu = (event) => {
@@ -7780,7 +8057,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
       render({ preserveScroll: true, scrollChatToBottom: atBottom });
     };
     const btnExEmpty = document.getElementById("btnQuickExamplesEmpty");
-    if (btnEx) btnEx.onclick = () => { state.examplesOpen = !state.examplesOpen; rerenderExamplesKeepingChatBottom(); };
+    if (btnEx) btnEx.onclick = () => { if (state.examplesOpen) { closeExamplesSmooth(); return; } state.examplesOpen = true; rerenderExamplesKeepingChatBottom(); };
     if (btnExEmpty) btnExEmpty.onclick = () => { state.examplesOpen = true; rerenderExamplesKeepingChatBottom(); };
     document.querySelectorAll("[data-preset-template]").forEach((el) => {
       el.onclick = () => applyPresetTemplate(el.getAttribute("data-preset-template"));
@@ -8025,10 +8302,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
       };
     }
 
-    const fSel = document.getElementById("previewFileSel");
-    if (fSel) fSel.onchange = (e) => { closePickerMenu(); state.previewFile = e.target.value; state.previewNavigation = null; state.previewNonce = Date.now(); render(); };
-    const wSel = document.getElementById("previewWidthSel");
-    if (wSel) wSel.onchange = (e) => { closePickerMenu(); state.previewWidth = e.target.value; render(); };
+
     const tBefore = document.getElementById("tabPreviewBefore");
     if (tBefore) tBefore.onclick = () => switchPreviewTab("before");
     const tAfter = document.getElementById("tabPreviewAfter");
@@ -8073,8 +8347,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
           state.previewColWidth = nextW;
           if (nextW > 460 && state.previewWidth === "375") {
             state.previewWidth = "full";
-            const wSelEl = document.getElementById("previewWidthSel");
-            if (wSelEl) wSelEl.value = "full";
+            setAnimatedSelectValue("previewWidthSel", "full");
             const ifr = document.getElementById("previewIframe");
             if (ifr) ifr.style.width = "100%";
           }
@@ -8169,6 +8442,8 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
     builderViews.forEach((button) => {
       button.onclick = () => {
         state.builderMobileView = button.dataset.builderView;
+        const bSeg = button.closest(".builder-seg-toggle.segmented-control");
+        if (bSeg) bSeg.style.setProperty("--indicator-x", state.builderMobileView === "preview" ? "0%" : "100%");
         builderRow?.classList.toggle("show-mobile-preview", state.builderMobileView === "preview");
         builderViews.forEach((other) => {
           const isAct = other === button;
@@ -8322,17 +8597,20 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
         btn.onclick = () => {
           d.theme = btn.getAttribute("data-theme-pick");
           applyTheme(d.theme);
+          const themeIndex = d.theme === "light" ? 0 : d.theme === "dark" ? 1 : 2;
+          const themeSegments = btn.closest(".theme-pills.segmented-control");
+          if (themeSegments) themeSegments.style.setProperty("--indicator-x", `${themeIndex * 100}%`);
           document.querySelectorAll("[data-theme-pick]").forEach((b) => {
             b.classList.toggle("active", b.getAttribute("data-theme-pick") === d.theme);
           });
           syncSettingsSaveBar();
         };
       });
-      const setPW = document.getElementById("setPreviewWidth");
-      if (setPW) setPW.onchange = (e) => { d.previewWidth = e.target.value; syncSettingsSaveBar(); };
       document.querySelectorAll("[data-tab-pick]").forEach((btn) => {
         btn.onclick = () => {
           d.previewTab = btn.getAttribute("data-tab-pick");
+          const tabSegments = btn.closest(".seg-tabs.segmented-control");
+          if (tabSegments) tabSegments.style.setProperty("--indicator-x", d.previewTab === "after" ? "0%" : "100%");
           document.querySelectorAll("[data-tab-pick]").forEach((b) => {
             b.classList.toggle("active", b.getAttribute("data-tab-pick") === d.previewTab);
           });
@@ -8395,11 +8673,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
   }
 
   function closeExamplesFromOutside() {
-    if (!state.examplesOpen) return;
-    state.examplesOpen = false;
-    const feed = document.getElementById("chatFeed");
-    const atBottom = !feed || (feed.scrollHeight - feed.scrollTop - feed.clientHeight) < 48;
-    render({ preserveScroll: true, scrollChatToBottom: atBottom });
+    closeExamplesSmooth();
   }
 
   document.addEventListener("click", (e) => {
@@ -8495,8 +8769,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
   // Close dropdown on outside click
   document.addEventListener("click", (e) => {
     if (state.profileMenuOpen && !e.target.closest(".profile-trigger")) {
-      state.profileMenuOpen = false;
-      render({ preserveScroll: true });
+      closeProfileMenuSmooth();
     }
     if (pickerMenuState && !e.target.closest("#pickerContextMenu")) {
       closePickerMenu();
@@ -8510,6 +8783,11 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
       if (modalRoot && !modalRoot.classList.contains("hidden")) {
         e.preventDefault();
         closeModal();
+        return;
+      }
+      if (state.profileMenuOpen) {
+        e.preventDefault();
+        closeProfileMenuSmooth();
         return;
       }
     }
