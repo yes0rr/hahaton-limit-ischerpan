@@ -7209,3 +7209,122 @@ button:not(:disabled),
     flex: 1 1 100%;
   }
 }
+
+/* ===== Просмотр кода в предпросмотре ===== */
+.preview-iframe.is-code-hidden { display: none !important; }
+.code-view {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #f8fafc;
+  color: #0f172a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+.code-view-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+  font-family: var(--font);
+  min-width: 0;
+}
+.code-view-file {
+  font-weight: 700;
+  font-size: 12.5px;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.code-view-meta {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.code-view-copy { flex: none; margin-left: auto; }
+.code-view-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+.code-view-status {
+  padding: 18px 14px;
+  color: var(--text-muted);
+  font-family: var(--font);
+  font-size: 13px;
+}
+.cv-table {
+  display: block;
+  min-width: max-content;
+  padding: 6px 0 12px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  tab-size: 2;
+}
+.cv-row {
+  display: flex;
+  white-space: pre;
+  border-left: 3px solid transparent;
+}
+.cv-ln {
+  flex: none;
+  min-width: 3.2em;
+  padding: 0 10px 0 6px;
+  text-align: right;
+  color: #94a3b8;
+  user-select: none;
+  -webkit-user-select: none;
+  position: sticky;
+  left: 0;
+  background: #f8fafc;
+}
+.cv-code { padding-right: 16px; }
+.cv-row.is-changed { background: rgba(34, 197, 94, 0.16); border-left-color: #16a34a; }
+.cv-row.is-changed .cv-ln { background: #e3f5e9; color: #15803d; }
+.cv-row.is-removed { background: rgba(239, 68, 68, 0.12); border-left-color: #dc2626; }
+.cv-row.is-removed .cv-ln { background: #fbe4e4; color: #b91c1c; }
+.cv-com { color: #6b7280; font-style: italic; }
+.cv-str { color: #0f766e; }
+.cv-num { color: #b45309; }
+.cv-kw { color: #7c3aed; font-weight: 600; }
+.cv-tag { color: #1d4ed8; }
+.cv-attr { color: #b45309; }
+.cv-prop { color: #1d4ed8; }
+
+[data-theme="dark"] .code-view { background: #0b1220; color: #e2e8f0; }
+[data-theme="dark"] .cv-ln { background: #0b1220; color: #64748b; }
+[data-theme="dark"] .cv-row.is-changed { background: rgba(34, 197, 94, 0.18); }
+[data-theme="dark"] .cv-row.is-changed .cv-ln { background: #12301f; color: #86efac; }
+[data-theme="dark"] .cv-row.is-removed { background: rgba(239, 68, 68, 0.18); }
+[data-theme="dark"] .cv-row.is-removed .cv-ln { background: #3a1717; color: #fca5a5; }
+[data-theme="dark"] .cv-com { color: #7c8aa0; }
+[data-theme="dark"] .cv-str { color: #5eead4; }
+[data-theme="dark"] .cv-num { color: #fbbf24; }
+[data-theme="dark"] .cv-kw { color: #c4b5fd; }
+[data-theme="dark"] .cv-tag { color: #93c5fd; }
+[data-theme="dark"] .cv-attr { color: #fcd34d; }
+[data-theme="dark"] .cv-prop { color: #93c5fd; }
+
+/* На телефоне переключатель вида скрыт, но «Просмотр кода» должен быть доступен. */
+@media (max-width: 768px) {
+  .preview-controls > .animated-select.animated-select--width { display: block; max-width: 40vw; }
+  .preview-controls .animated-select--width #previewWidthSel { display: flex; }
+  .code-view-bar { flex-wrap: wrap; }
+  .code-view-meta { flex-basis: 100%; order: 3; }
+  .cv-table { font-size: 12px; }
+  .cv-ln { min-width: 2.6em; padding-right: 6px; }
+}
+
+.animated-select--width .animated-select-menu { left: auto; right: 0; width: max-content; min-width: 100%; }
+.animated-select--width .animated-select-option > span:first-child { white-space: nowrap; }

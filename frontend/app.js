@@ -343,6 +343,8 @@
 
     previewFile: "index.html",
     previewWidth: "375",
+    previewCodeView: false,
+    previewLastHtml: "index.html",
     previewTab: "after",
     previewNonce: Date.now(),
 
@@ -3554,6 +3556,398 @@
     return { liveUrl, stagingUrl, beforeUrl, afterUrl, activeUrl };
   }
 
+
+  // ===== Просмотр кода (*.html, *.css, *.js) в предпросмотре =====
+  const codeViewCache = new Map(); // url -> { ok, status, text }
+  let codeViewSeq = 0;
+  let codeViewLastKey = "";
+  let codeViewScrollTop = 0;
+
+  function isCodeViewActive() {
+    return Boolean(state.previewCodeView) && !state.builderActive;
+  }
+
+  function isHtmlPageFile(file) {
+    return /\.html?$/i.test(String(file || ""));
+  }
+
+  function isCodeFileName(file) {
+    return /\.(html?|css|js|mjs|json|svg|txt|md|xml)$/i.test(String(file || ""));
+  }
+
+  function previewCodeFilesFor(tab, task) {
+    const attempt = task?.attempts?.at(-1);
+    const created = new Set((attempt?.diff_files || []).filter((file) => file.created).map((file) => file.filename));
+    let files = Array.isArray(state.allowedFiles) ? state.allowedFiles.slice() : [];
+    if (tab === "before" && task?.status === "accepted") {
+      files = files.filter((file) => !created.has(file));
+    } else if (tab === "after" && task?.status !== "accepted") {
+      files = [...new Set([...files, ...(attempt?.changed_files || [])])];
+    }
+    files = files.filter((file) => isCodeFileName(file));
+    const rank = (file) => (isHtmlPageFile(file) ? 0 : (/\.css$/i.test(file) ? 1 : 2));
+    files.sort((a, b) => rank(a) - rank(b) || String(a).localeCompare(String(b)));
+    return files.length ? files : ["index.html"];
+  }
+
+  function previewCodeFileFor(tab, task) {
+    const files = previewCodeFilesFor(tab, task);
+    if (files.includes(state.previewFile)) return state.previewFile;
+    if (state.previewLastHtml && files.includes(state.previewLastHtml)) return state.previewLastHtml;
+    const pages = previewFilesFor(tab, task);
+    return pages.find((file) => /^index\.html?$/i.test(file)) || files[0] || "index.html";
+  }
+
+  // Выход из режима кода: если был выбран .css/.js, возвращаемся к последней HTML-странице.
+  function leaveCodeView() {
+    if (!state.previewCodeView) return;
+    state.previewCodeView = false;
+    if (!isHtmlPageFile(state.previewFile)) {
+      const pages = previewFilesFor(state.previewTab, getActiveTask());
+      const last = state.previewLastHtml;
+      state.previewFile = (last && pages.includes(last)) ? last
+        : (pages.find((file) => /^index\.html?$/i.test(file)) || pages[0] || "index.html");
+    }
+    state.previewNavigation = null;
+    codeViewLastKey = "";
+  }
+
+  function codeFileUrls(file) {
+    const site = getActiveSite();
+    if (!site) return { beforeUrl: "", afterUrl: "", activeUrl: "", hasAttempt: false };
+    const task = getActiveTask();
+    const lastAtt = task && task.attempts && task.attempts.length ? task.attempts[task.attempts.length - 1] : null;
+    const enc = encodeSitePath(file);
+    const sitePrefix = "/site/s/" + encodeURIComponent(site.slug) + "/";
+    const q = "?v=" + state.previewNonce;
+    const liveUrl = sitePrefix + "live/" + enc + q;
+    const stagingUrl = lastAtt && lastAtt.staging_url_prefix ? lastAtt.staging_url_prefix + "/" + enc + q : liveUrl;
+    const beforeUrl = previewTaskHasBeforeVersion(task) && task.status === "accepted"
+      ? sitePrefix + "before/" + encodeURIComponent(task.id) + "/" + enc + q
+      : liveUrl;
+    let afterUrl = stagingUrl;
+    if (task && task.status === "accepted") afterUrl = liveUrl;
+    return { beforeUrl, afterUrl, activeUrl: state.previewTab === "before" ? beforeUrl : afterUrl, hasAttempt: Boolean(lastAtt) };
+  }
+
+  async function fetchCodeText(url) {
+    if (!url) return { ok: false, status: 0, text: "" };
+    if (codeViewCache.has(url)) return codeViewCache.get(url);
+    let result;
+    try {
+      const resp = await fetch(url, { credentials: "same-origin" });
+      const ct = (resp.headers.get("content-type") || "").toLowerCase();
+      if (!resp.ok || ct.includes("application/json")) {
+        result = { ok: false, status: resp.status, text: "" };
+      } else {
+        result = { ok: true, status: resp.status, text: await resp.text() };
+      }
+    } catch (err) {
+      return { ok: false, status: 0, text: "", error: err && err.message };
+    }
+    if (codeViewCache.size > 80) codeViewCache.clear();
+    codeViewCache.set(url, result);
+    return result;
+  }
+
+  function splitCodeLines(text) {
+    const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    return lines;
+  }
+
+  // Построчный diff (LCS): для каждой строки a и b отмечает, изменилась ли она.
+  function diffLineFlags(aLines, bLines) {
+    const n = aLines.length;
+    const m = bLines.length;
+    const aChanged = new Array(n).fill(false);
+    const bChanged = new Array(m).fill(false);
+    if (n * m > 4000000) {
+      for (let i = 0; i < n; i++) aChanged[i] = aLines[i] !== bLines[i];
+      for (let j = 0; j < m; j++) bChanged[j] = bLines[j] !== aLines[j];
+      return { aChanged, bChanged };
+    }
+    const width = m + 1;
+    const dp = new Uint32Array((n + 1) * width);
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i * width + j] = aLines[i] === bLines[j]
+          ? dp[(i + 1) * width + j + 1] + 1
+          : Math.max(dp[(i + 1) * width + j], dp[i * width + j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (aLines[i] === bLines[j]) { i++; j++; }
+      else if (dp[(i + 1) * width + j] >= dp[i * width + j + 1]) { aChanged[i] = true; i++; }
+      else { bChanged[j] = true; j++; }
+    }
+    while (i < n) { aChanged[i] = true; i++; }
+    while (j < m) { bChanged[j] = true; j++; }
+    return { aChanged, bChanged };
+  }
+
+  const CODE_JS_KEYWORDS = new Set(("async await break case catch class const continue debugger default delete do else export extends finally for from function get if import in instanceof let new of return set static super switch this throw try typeof var void while with yield true false null undefined").split(" "));
+
+  function codeToken(cls, text) {
+    return cls ? '<span class="cv-' + cls + '">' + esc(text) + "</span>" : esc(text);
+  }
+
+  function highlightJsCode(src) {
+    const re = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|(\b\d+(?:\.\d+)?\b)|([A-Za-z_$][\w$]*)/g;
+    let out = "";
+    let last = 0;
+    let m;
+    while ((m = re.exec(src))) {
+      out += esc(src.slice(last, m.index));
+      if (m[1]) out += codeToken("com", m[1]);
+      else if (m[2]) out += codeToken("str", m[2]);
+      else if (m[3]) out += codeToken("num", m[3]);
+      else if (m[4]) out += codeToken(CODE_JS_KEYWORDS.has(m[4]) ? "kw" : "", m[4]);
+      last = m.index + m[0].length;
+    }
+    return out + esc(src.slice(last));
+  }
+
+  function highlightCssCode(src) {
+    const re = /(\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(@[\w-]+)|(#[0-9a-fA-F]{3,8}\b)|(\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|s|ms|deg|fr)?\b)|([-\w]+)(?=\s*:)/g;
+    let out = "";
+    let last = 0;
+    let m;
+    while ((m = re.exec(src))) {
+      out += esc(src.slice(last, m.index));
+      if (m[1]) out += codeToken("com", m[1]);
+      else if (m[2]) out += codeToken("str", m[2]);
+      else if (m[3]) out += codeToken("kw", m[3]);
+      else if (m[4]) out += codeToken("num", m[4]);
+      else if (m[5]) out += codeToken("num", m[5]);
+      else if (m[6]) out += codeToken("prop", m[6]);
+      last = m.index + m[0].length;
+    }
+    return out + esc(src.slice(last));
+  }
+
+  function highlightHtmlTag(tag) {
+    const re = /(<\/?)([\w:-]+)|([\w:-]+)(\s*=\s*)("[^"]*"|'[^']*'|[^\s>]+)|("[^"]*"|'[^']*')|(\/?>)/g;
+    let out = "";
+    let last = 0;
+    let m;
+    while ((m = re.exec(tag))) {
+      out += esc(tag.slice(last, m.index));
+      if (m[2]) out += esc(m[1]) + codeToken("tag", m[2]);
+      else if (m[3]) out += codeToken("attr", m[3]) + esc(m[4]) + codeToken("str", m[5]);
+      else if (m[6]) out += codeToken("str", m[6]);
+      else if (m[7]) out += esc(m[7]);
+      last = m.index + m[0].length;
+    }
+    return out + esc(tag.slice(last));
+  }
+
+  // st.mode хранит многострочное состояние (комментарий, script, style) между строками.
+  function highlightHtmlLine(line, st) {
+    let out = "";
+    let i = 0;
+    const n = line.length;
+    while (i < n) {
+      if (st.mode === "comment") {
+        const end = line.indexOf("-->", i);
+        if (end === -1) { out += codeToken("com", line.slice(i)); return out; }
+        out += codeToken("com", line.slice(i, end + 3));
+        i = end + 3;
+        st.mode = "";
+        continue;
+      }
+      if (st.mode === "script" || st.mode === "style") {
+        const closeRe = st.mode === "script" ? /<\/script/i : /<\/style/i;
+        const rest = line.slice(i);
+        const idx = rest.search(closeRe);
+        const chunk = idx === -1 ? rest : rest.slice(0, idx);
+        out += st.mode === "script" ? highlightJsCode(chunk) : highlightCssCode(chunk);
+        i += chunk.length;
+        if (idx !== -1) st.mode = "";
+        continue;
+      }
+      const lt = line.indexOf("<", i);
+      if (lt === -1) { out += esc(line.slice(i)); break; }
+      out += esc(line.slice(i, lt));
+      if (line.startsWith("<!--", lt)) {
+        st.mode = "comment";
+        i = lt;
+        continue;
+      }
+      let j = lt + 1;
+      let quote = "";
+      while (j < n) {
+        const ch = line[j];
+        if (quote) { if (ch === quote) quote = ""; }
+        else if (ch === '"' || ch === "'") quote = ch;
+        else if (ch === ">") break;
+        j++;
+      }
+      const tag = line.slice(lt, Math.min(j + 1, n));
+      out += highlightHtmlTag(tag);
+      const open = tag.match(/^<(script|style)\b/i);
+      if (open && j < n && !/\/>$/.test(tag)) st.mode = open[1].toLowerCase();
+      i = Math.min(j + 1, n);
+      if (j >= n) break;
+    }
+    return out;
+  }
+
+  function highlightCodeLines(text, file) {
+    const lines = splitCodeLines(text);
+    const name = String(file || "").toLowerCase();
+    if (/\.css$/i.test(name)) {
+      let inComment = false;
+      return lines.map((line) => {
+        if (!inComment) {
+          const html = highlightCssCode(line);
+          const open = line.lastIndexOf("/*");
+          if (open !== -1 && line.indexOf("*/", open + 2) === -1) inComment = true;
+          return html;
+        }
+        const end = line.indexOf("*/");
+        if (end === -1) return codeToken("com", line);
+        inComment = false;
+        return codeToken("com", line.slice(0, end + 2)) + highlightCssCode(line.slice(end + 2));
+      });
+    }
+    if (/\.(js|mjs|json)$/i.test(name)) {
+      let inComment = false;
+      return lines.map((line) => {
+        if (inComment) {
+          const end = line.indexOf("*/");
+          if (end === -1) return codeToken("com", line);
+          inComment = false;
+          return codeToken("com", line.slice(0, end + 2)) + highlightJsCode(line.slice(end + 2));
+        }
+        const html = highlightJsCode(line);
+        const open = line.lastIndexOf("/*");
+        if (open !== -1 && line.indexOf("*/", open + 2) === -1 && !/^\s*\/\//.test(line)) inComment = true;
+        return html;
+      });
+    }
+    if (isHtmlPageFile(name) || /\.(svg|xml)$/i.test(name)) {
+      const st = { mode: "" };
+      return lines.map((line) => highlightHtmlLine(line, st));
+    }
+    return lines.map((line) => esc(line));
+  }
+
+  function pluralLinesRu(n) {
+    const a = Math.abs(n) % 100;
+    const b = a % 10;
+    if (a > 10 && a < 20) return "строк";
+    if (b === 1) return "строка";
+    if (b >= 2 && b <= 4) return "строки";
+    return "строк";
+  }
+
+  function renderCodeViewShell(file) {
+    return `
+      <div class="code-view" id="codeViewPanel" data-code-file="${esc(file)}">
+        <div class="code-view-bar">
+          <span class="code-view-file" id="codeViewFile">${esc(file)}</span>
+          <span class="code-view-meta" id="codeViewMeta">Загрузка...</span>
+          <button type="button" class="btn btn-outline btn-xs code-view-copy" id="btnCopyCode" title="Скопировать код файла">Копировать код</button>
+        </div>
+        <div class="code-view-scroll" id="codeViewScroll" data-scroll-key="code-view-scroll" tabindex="0" aria-label="Исходный код ${esc(file)}">
+          <div class="code-view-status" id="codeViewStatus">Загрузка кода...</div>
+        </div>
+      </div>`;
+  }
+
+  async function loadCodeView() {
+    const panel = document.getElementById("codeViewPanel");
+    if (!panel || !isCodeViewActive()) return;
+    const seq = ++codeViewSeq;
+    const task = getActiveTask();
+    const file = previewCodeFileFor(state.previewTab, task);
+    const urls = codeFileUrls(file);
+    const key = file + "|" + state.previewTab + "|" + urls.activeUrl + "|" + urls.beforeUrl + "|" + urls.afterUrl;
+    const scroll = document.getElementById("codeViewScroll");
+    if (scroll && key === codeViewLastKey) codeViewScrollTop = scroll.scrollTop;
+    const compare = urls.hasAttempt || Boolean(task && previewTaskHasBeforeVersion(task));
+    const [active, before, after] = await Promise.all([
+      fetchCodeText(urls.activeUrl),
+      compare ? fetchCodeText(urls.beforeUrl) : Promise.resolve(null),
+      compare ? fetchCodeText(urls.afterUrl) : Promise.resolve(null),
+    ]);
+    if (seq !== codeViewSeq || !document.getElementById("codeViewPanel")) return;
+    const scrollEl = document.getElementById("codeViewScroll");
+    const metaEl = document.getElementById("codeViewMeta");
+    const copyBtn = document.getElementById("btnCopyCode");
+    const sideLabel = state.previewTab === "before" ? "До" : "После";
+    if (!active.ok) {
+      const missing = active.status === 404;
+      if (scrollEl) {
+        scrollEl.innerHTML = '<div class="code-view-status" id="codeViewStatus">' + esc(missing
+          ? (state.previewTab === "before" ? "Этого файла не было в версии «До»." : "Файла нет в этой версии сайта.")
+          : "Не удалось загрузить код файла" + (active.status ? " (код " + active.status + ")" : "") + ".") + "</div>";
+      }
+      if (metaEl) metaEl.textContent = sideLabel;
+      if (copyBtn) { copyBtn.disabled = true; copyBtn._codeText = ""; }
+      codeViewLastKey = key;
+      return;
+    }
+    const lines = splitCodeLines(active.text);
+    let flags = null;
+    let compareNote = "";
+    if (before && after && (before.ok || after.ok)) {
+      const bLines = before.ok ? splitCodeLines(before.text) : [];
+      const aLines = after.ok ? splitCodeLines(after.text) : [];
+      if (bLines.join("\n") !== aLines.join("\n") || before.ok !== after.ok) {
+        const d = diffLineFlags(bLines, aLines);
+        flags = state.previewTab === "before" ? d.aChanged : d.bChanged;
+        const changed = flags.filter(Boolean).length;
+        if (!before.ok) compareNote = "новый файл";
+        else if (!after.ok) compareNote = "файл удалён";
+        else compareNote = "изменено " + changed + " " + pluralLinesRu(changed);
+      } else {
+        compareNote = "без изменений";
+      }
+    }
+    const highlighted = highlightCodeLines(active.text, file);
+    const rows = lines.map((line, idx) => {
+      const changed = Boolean(flags && flags[idx]);
+      const kind = state.previewTab === "before" ? "is-removed" : "is-changed";
+      return '<div class="cv-row' + (changed ? " " + kind : "") + '"><span class="cv-ln" aria-hidden="true">' + (idx + 1) + '</span><span class="cv-code">' + (highlighted[idx] || " ") + "</span></div>";
+    }).join("");
+    if (scrollEl) {
+      scrollEl.innerHTML = '<div class="cv-table" id="codeViewTable">' + (rows || '<div class="code-view-status">Файл пустой.</div>') + "</div>";
+      scrollEl.scrollTop = key === codeViewLastKey ? codeViewScrollTop : 0;
+    }
+    if (metaEl) {
+      metaEl.textContent = sideLabel + " · " + lines.length + " " + pluralLinesRu(lines.length) + (compareNote ? " · " + compareNote : "");
+    }
+    if (copyBtn) { copyBtn.disabled = false; copyBtn._codeText = active.text; }
+    codeViewLastKey = key;
+  }
+
+  async function copyCodeViewText() {
+    const btn = document.getElementById("btnCopyCode");
+    const text = btn && typeof btn._codeText === "string" ? btn._codeText : "";
+    if (!text) { toast("Нечего копировать", "info"); return; }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      toast("Код скопирован", "success");
+    } catch (_) {
+      toast("Не удалось скопировать код", "error");
+    }
+  }
+
   function previewFilesFor(tab, task) {
     const attempt = task?.attempts?.at(-1);
     const created = new Set((attempt?.diff_files || []).filter((file) => file.created).map((file) => file.filename));
@@ -3746,8 +4140,9 @@
     }
     state.previewTab = nextTab;
     const task = getActiveTask();
-    const selected = previewPageFor(state.previewTab, task);
-    const nextFiles = previewFilesFor(state.previewTab, task);
+    const codeView = isCodeViewActive();
+    const selected = codeView ? previewCodeFileFor(state.previewTab, task) : previewPageFor(state.previewTab, task);
+    const nextFiles = codeView ? previewCodeFilesFor(state.previewTab, task) : previewFilesFor(state.previewTab, task);
     setAnimatedSelectOptions(
       "previewFileSel",
       nextFiles.map((file) => ({ value: file, label: file })),
@@ -3764,6 +4159,8 @@
         pageFile: state.previewFile,
         iframeUrl: urls.activeUrl,
       });
+    } else if (codeView) {
+      loadCodeView();
     } else {
       loadPreviewIntoIframe(urls.activeUrl, { forPicker: needsPickerSrcdoc() });
     }
@@ -5031,12 +5428,22 @@
           if (id === "previewFileSel") {
             closePickerMenu();
             state.previewFile = value;
+            if (isHtmlPageFile(value)) state.previewLastHtml = value;
             state.previewNavigation = null;
             state.previewNonce = Date.now();
             render();
           } else if (id === "previewWidthSel") {
             closePickerMenu();
-            state.previewWidth = value;
+            if (value === "code") {
+              if (isHtmlPageFile(state.previewFile)) state.previewLastHtml = state.previewFile;
+              state.previewCodeView = true;
+              state.pickerActive = false;
+              codeViewCache.clear();
+              state.previewNonce = Date.now();
+            } else {
+              leaveCodeView();
+              state.previewWidth = value === "375" ? "375" : "full";
+            }
             render();
           } else if (id === "setPreviewWidth" && state.settingsDraft) {
             state.settingsDraft.previewWidth = value;
@@ -5902,8 +6309,10 @@
 
     const task = getActiveTask();
     const chatTasks = applyTaskListView(state.tasks.filter((t) => t.in_chat || t.id === state.activeTaskId));
-    const previewFileList = previewFilesFor(state.previewTab, task);
-    state.previewFile = previewPageFor(state.previewTab, task);
+    const codeView = isCodeViewActive();
+    const previewFileList = codeView ? previewCodeFilesFor(state.previewTab, task) : previewFilesFor(state.previewTab, task);
+    state.previewFile = codeView ? previewCodeFileFor(state.previewTab, task) : previewPageFor(state.previewTab, task);
+    if (isHtmlPageFile(state.previewFile)) state.previewLastHtml = state.previewFile;
 
     // Preview URL logic
     const lastAtt = task && task.attempts && task.attempts.length
@@ -6096,10 +6505,11 @@
             </div>
             <div class="preview-controls">
               ${renderAnimatedSelect("previewFileSel", state.previewFile, previewFileList.map((file) => ({ value: file, label: file })), "Страница", "preview-select")}
-              ${renderAnimatedSelect("previewWidthSel", state.previewWidth, [
+              ${renderAnimatedSelect("previewWidthSel", codeView ? "code" : state.previewWidth, [
                 { value: "375", label: "Вид с телефона" },
                 { value: "full", label: "Обычный вид" },
-              ], "Ширина предпросмотра", "preview-select", "", "animated-select--width")}
+                ...(state.builderActive ? [] : [{ value: "code", label: "Просмотр кода" }]),
+              ], "Вид предпросмотра", "preview-select", "", "animated-select--width")}
               ${!state.builderActive ? `
                 <button type="button" class="btn btn-outline btn-xs preview-fs-btn" id="btnPreviewFullscreen" title="${state.previewFullscreen ? "Выйти из полноэкранного режима (Esc)" : "Открыть предпросмотр на весь экран"}">${state.previewFullscreen ? "Свернуть" : "На весь экран"}</button>
               ` : `
@@ -6132,9 +6542,10 @@
                   </div>
                 </div>
               ` : ""}
+              ${codeView ? renderCodeViewShell(state.previewFile) : ""}
               <iframe
                 id="previewIframe"
-                class="preview-iframe"
+                class="preview-iframe${codeView ? " is-code-hidden" : ""}"
                 style="width:${state.previewWidth === "375" ? "min(375px, 100%)" : "100%"}"
                 data-preview-url="${esc(iframeSrc)}"
                 title="Предпросмотр сайта"
@@ -7566,6 +7977,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
       btnMobPickElem.onclick = () => {
         closePickerMenu();
         state.builderActive = false;
+        leaveCodeView();
         if (window.innerWidth <= 1100) {
           state.pickerActive = true;
           state.mobilePreviewOpen = true;
@@ -7579,6 +7991,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
     if (btnOpenBuilderTool) {
       btnOpenBuilderTool.onclick = () => {
         closePickerMenu();
+        leaveCodeView();
         state.builderActive = true;
         state.pickerActive = false;
         state.builderMobileView = "editor";
@@ -7692,6 +8105,7 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
     const mobOpenBuilder = document.getElementById("mobOpenBuilder");
     if (mobOpenBuilder) {
       mobOpenBuilder.onclick = () => {
+        leaveCodeView();
         state.mobileMenuOpen = false;
         state.onboarded = true;
         try { localStorage.setItem(STORAGE_ONBOARDED, "1"); } catch {}
@@ -8614,7 +9028,11 @@ ${isPrimarySite && isDemoSession() ? "" : `<button type="button" class="btn btn-
         iframeUrl: targetPreviewUrl,
       });
     }
-    if (previewIframe && !state.builderActive && targetPreviewUrl) {
+    const btnCopyCode = document.getElementById("btnCopyCode");
+    if (btnCopyCode) btnCopyCode.onclick = () => copyCodeViewText();
+    if (isCodeViewActive() && document.getElementById("codeViewPanel")) {
+      loadCodeView();
+    } else if (previewIframe && !state.builderActive && targetPreviewUrl) {
       loadPreviewIntoIframe(targetPreviewUrl, { forPicker: needsPickerSrcdoc() });
       const urls = getPreviewUrls();
       const opposite = state.previewTab === "before" ? urls.afterUrl : urls.beforeUrl;
