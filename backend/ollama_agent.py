@@ -889,6 +889,20 @@ def apply_edits(edits, workspace_files, targets):
     return {name: content for name, content in updated.items() if content != original[name]}
 
 
+
+def _dangling_removed_ids(before, after):
+    """id элементов, удалённых правкой из HTML, но всё ещё используемых в его скрипте."""
+    id_re = re.compile(r"""\bid\s*=\s*["']([^"'\s]+)["']""", re.I)
+    removed = set(id_re.findall(before or "")) - set(id_re.findall(after or ""))
+    if not removed:
+        return []
+    scripts = "\n".join(re.findall(r"<script\b[^>]*>(.*?)<\/script>", after or "", re.S | re.I))
+    return sorted(
+        item for item in removed
+        if re.search(r"""["']""" + re.escape(item) + r"""["']""", scripts)
+    )
+
+
 def _edit_budget(data, retry=False):
     context = default_num_ctx()
     # Бюджет ответа поднят, чтобы длинные правки (например форма signup.html в T3)
@@ -1097,6 +1111,21 @@ def _edit_site_impl(cfg, task, workspace_files, rejection_comment="", *, backgro
                 broken_js = js_syntax_problems(changed, list(changed), workspace_files)
                 if broken_js:
                     raise AgentError(js_syntax_error_text(broken_js))
+                dangling = {
+                    name: _dangling_removed_ids(workspace_files.get(name, ""), content)
+                    for name, content in changed.items()
+                    if name.lower().endswith((".html", ".htm")) and name in workspace_files
+                }
+                dangling = {name: ids for name, ids in dangling.items() if ids}
+                if dangling:
+                    details = "; ".join(f"{name}: {', '.join(ids)}" for name, ids in dangling.items())
+                    raise AgentError(
+                        f"После удаления элементов скрипт всё ещё обращается к ним ({details}).",
+                        retry_hint=(
+                            "Обнови скрипт: убери из него обращения к удалённым элементам и их id, "
+                            "проверяй только оставшиеся поля и, если задача просит, пиши, какие поля не заполнены."
+                        ),
+                    )
                 break
             except AgentConnectionError:
                 raise
