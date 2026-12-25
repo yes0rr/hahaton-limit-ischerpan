@@ -1,3 +1,4 @@
+import json
 import re
 from collections import Counter
 from html import unescape
@@ -264,6 +265,14 @@ def run_auto_checks(
             "detail": f"Незакрытые блоки или свойства вне правил: {', '.join(broken)}." if broken else "Блоки CSS закрыты.",
         })
 
+    js_found = js_syntax_problems(proposed_files, changed_files, base_files)
+    if any(_is_js_file(f) or _is_html_file(f) for f in changed_files):
+        results.append({
+            "id": "js_syntax", "title": "Синтаксис JavaScript (скобки и запятые)",
+            "status": "fail" if js_found else "pass",
+            "detail": js_syntax_error_text(js_found) if js_found else "Скобки JS парные, запятые между элементами массивов и объектов на месте.",
+        })
+
     source = str(task.get("source_message") or "")
     if page_creation.menu_link_requested(source):
         site_after = {**base_files, **proposed_files}
@@ -385,3 +394,770 @@ def run_auto_checks(
         })
 
     return results
+
+
+# ---------------------------------------------------------------------------
+# Проверка синтаксиса JavaScript на чистом Python (node на сервере не требуется)
+# ---------------------------------------------------------------------------
+"""Чистая Python-проверка синтаксической структуры JavaScript (без node).
+
+Проверяются баланс и вложенность скобок (), [], {} и пропущенные запятые
+между элементами массивов и свойствами объектов. Лексер пропускает строки,
+шаблонные строки с выражениями, комментарии и regex-литералы.
+"""
+
+_ID_START = re.compile(r"[^\W\d]|[$\\]")
+_ID_PART = re.compile(r"\w|[$\\\u200c\u200d]")
+_NUMBER = re.compile(
+    r"0[xX][0-9a-fA-F_]+n?|0[bB][01_]+n?|0[oO][0-7_]+n?"
+    r"|(?:\d[\d_]*)?\.\d[\d_]*(?:[eE][+-]?\d+)?n?|\d[\d_]*\.?(?:[eE][+-]?\d+)?n?"
+)
+
+_PUNCT3 = ("===", "!==", "**=", "<<=", ">>=", ">>>", "...", "&&=", "||=", "??=")
+_PUNCT2 = (
+    "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "**", "<<", ">>",
+    "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+)
+
+_VALUE_WORDS = {"this", "super", "true", "false", "null"}
+_NON_VALUE_WORDS = {
+    "if", "for", "while", "with", "switch", "catch", "try", "function", "class", "var", "let", "const",
+    "break", "continue", "debugger", "import", "export", "case", "else", "do", "finally", "return",
+    "throw", "typeof", "void", "delete", "new", "in", "instanceof", "yield", "await", "default",
+    "extends",
+}
+_CONTROL_PAREN = {"if", "for", "while", "with", "switch", "catch"}
+_WORD_OPERATORS = {"in", "instanceof"}
+_DECL_WORDS = {"var", "let", "const"}
+
+_CONT_PUNCT = {
+    "+", "-", "*", "/", "%", "**", "=", "==", "===", "!=", "!==", "<", ">", "<=", ">=",
+    "&&", "||", "??", "&", "|", "^", "<<", ">>", ">>>", "+=", "-=", "*=", "/=", "%=",
+    "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=", "??=", "?", ":", ".",
+    "?.", "(", "[", "=>", ",",
+}
+
+
+class _Tok:
+    __slots__ = ("kind", "value", "line", "nl", "start", "end", "role")
+
+    def __init__(self, kind, value, line, nl, start, end):
+        self.kind = kind
+        self.value = value
+        self.line = line
+        self.nl = nl
+        self.start = start
+        self.end = end
+        self.role = ""
+
+    def is_(self, value):
+        return self.kind == "punct" and self.value == value
+
+    @property
+    def ends_value(self):
+        if self.kind in ("num", "str", "tmpl", "regex"):
+            return True
+        if self.kind == "name":
+            if self.value in _VALUE_WORDS:
+                return True
+            return self.value not in _NON_VALUE_WORDS
+        if self.kind == "punct":
+            if self.value in (")", "]", "++", "--"):
+                return True
+            if self.value == "}":
+                return self.role == "object"
+        return False
+
+    def __repr__(self):
+        return f"<{self.kind} {self.value!r} L{self.line} {self.role}>"
+
+
+class _LexError(Exception):
+    def __init__(self, message, line):
+        super().__init__(message)
+        self.message = message
+        self.line = line
+
+
+def _regex_allowed(prev):
+    if prev is None:
+        return True
+    if prev.kind == "punct":
+        if prev.value in (")", "]", "++", "--"):
+            return False
+        if prev.value == "}":
+            return prev.role != "object"
+        return True
+    if prev.kind == "name":
+        return not prev.ends_value
+    return False
+
+
+def _tokenize(src):
+    tokens = []
+    n = len(src)
+    i = 0
+    line = 1
+    nl = True
+    # modes: "tmpl" — текст шаблонной строки; int — глубина '{' внутри выражения шаблона
+    modes = []
+
+    def prev_sig():
+        return tokens[-1] if tokens else None
+
+    def scan_template(start, start_line, had_nl):
+        nonlocal i, line, nl
+        while i < n:
+            ch = src[i]
+            if ch == "\\":
+                if i + 1 < n and src[i + 1] == "\n":
+                    line += 1
+                i += 2
+                continue
+            if ch == "`":
+                i += 1
+                modes.pop()
+                tokens.append(_Tok("tmpl", src[start:i], start_line, had_nl, start, i))
+                nl = False
+                return
+            if ch == "$" and i + 1 < n and src[i + 1] == "{":
+                tokens.append(_Tok("tmpl", src[start:i], start_line, had_nl, start, i))
+                tokens.append(_Tok("punct", "${", line, False, i, i + 2))
+                modes.append(0)
+                i += 2
+                nl = False
+                return
+            if ch == "\n":
+                line += 1
+            i += 1
+        raise _LexError("незакрытая шаблонная строка", start_line)
+
+    while i < n:
+        if modes and modes[-1] == "tmpl":
+            scan_template(i, line, nl)
+            continue
+
+        c = src[i]
+        if c in " \t\r\f\v\u00a0\ufeff\u2028\u2029":
+            i += 1
+            continue
+        if c == "\n":
+            line += 1
+            nl = True
+            i += 1
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            j = src.find("*/", i + 2)
+            if j < 0:
+                raise _LexError("незакрытый многострочный комментарий", line)
+            if "\n" in src[i:j]:
+                line += src.count("\n", i, j)
+                nl = True
+            i = j + 2
+            continue
+        if src.startswith("<!--", i):
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if src.startswith("-->", i) and nl:
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if i == 0 and src.startswith("#!", i):
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+            continue
+
+        start = i
+        start_line = line
+        had_nl = nl
+        nl = False
+
+        if c in "'\"":
+            i += 1
+            while i < n and src[i] != c:
+                if src[i] == "\\":
+                    if i + 1 < n and src[i + 1] == "\n":
+                        line += 1
+                    i += 2
+                    continue
+                if src[i] == "\n":
+                    raise _LexError("незакрытая строка", start_line)
+                i += 1
+            if i >= n:
+                raise _LexError("незакрытая строка", start_line)
+            i += 1
+            tokens.append(_Tok("str", src[start:i], start_line, had_nl, start, i))
+            continue
+
+        if c == "`":
+            i += 1
+            modes.append("tmpl")
+            scan_template(i, start_line, had_nl)
+            continue
+
+        if c == "/" and _regex_allowed(prev_sig()):
+            i += 1
+            in_class = False
+            while i < n:
+                ch = src[i]
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == "\n":
+                    raise _LexError("незакрытый regex-литерал", start_line)
+                if ch == "[":
+                    in_class = True
+                elif ch == "]":
+                    in_class = False
+                elif ch == "/" and not in_class:
+                    break
+                i += 1
+            if i >= n or src[i] != "/":
+                raise _LexError("незакрытый regex-литерал", start_line)
+            i += 1
+            while i < n and _ID_PART.match(src[i]):
+                i += 1
+            tokens.append(_Tok("regex", src[start:i], start_line, had_nl, start, i))
+            continue
+
+        if c.isdigit() or (c == "." and i + 1 < n and src[i + 1].isdigit()):
+            m = _NUMBER.match(src, i)
+            i = m.end()
+            tokens.append(_Tok("num", m.group(0), start_line, had_nl, start, i))
+            continue
+
+        if _ID_START.match(c):
+            i += 1
+            while i < n and _ID_PART.match(src[i]):
+                i += 1
+            tokens.append(_Tok("name", src[start:i], start_line, had_nl, start, i))
+            continue
+
+        if c == "#" and i + 1 < n and _ID_START.match(src[i + 1]):
+            i += 2
+            while i < n and _ID_PART.match(src[i]):
+                i += 1
+            tokens.append(_Tok("name", src[start:i], start_line, had_nl, start, i))
+            continue
+
+        three = src[i:i + 3]
+        two = src[i:i + 2]
+        if three in _PUNCT3:
+            value = three
+        elif two in _PUNCT2:
+            value = two
+        else:
+            value = c
+        i += len(value)
+
+        if value == "}" and modes and isinstance(modes[-1], int):
+            if modes[-1] == 0:
+                modes.pop()  # конец выражения внутри шаблонной строки
+                tok = _Tok("punct", "}", start_line, had_nl, start, i)
+                tok.role = "tmpl_end"
+                tokens.append(tok)
+                continue
+            modes[-1] -= 1
+        elif value == "{" and modes and isinstance(modes[-1], int):
+            modes[-1] += 1
+        tokens.append(_Tok("punct", value, start_line, had_nl, start, i))
+
+    if modes:
+        raise _LexError("незакрытая шаблонная строка", line)
+    tokens.append(_Tok("eof", "", line, nl, n, n))
+    return tokens
+
+
+_PAIRS = {")": "(", "]": "[", "}": "{"}
+
+
+class _Frame:
+    __slots__ = ("kind", "role", "state", "open")
+
+    def __init__(self, kind, role=""):
+        self.kind = kind      # paren | bracket | brace | template
+        self.role = role      # for brace: object | block | class | switch
+        self.state = "start"  # start | after_value
+        self.open = None
+
+
+def _class_before(tokens, idx):
+    j = idx - 1
+    depth = 0
+    while j >= 0:
+        t = tokens[j]
+        if t.kind == "punct" and t.value in (")", "]", "}"):
+            depth += 1
+        elif t.kind == "punct" and t.value in ("(", "[", "{"):
+            if depth == 0:
+                return False
+            depth -= 1
+        elif depth == 0 and t.kind == "punct" and t.value == ";":
+            return False
+        elif depth == 0 and t.kind == "name" and t.value == "class":
+            return True
+        j -= 1
+    return False
+
+
+def _colon_brace_role(tokens, colon_idx, stack):
+    top = stack[-1]
+    if top.kind == "brace" and top.role == "object":
+        return "object"
+    j = colon_idx - 1
+    depth = 0
+    ternary = 0
+    while j >= 0:
+        t = tokens[j]
+        if t.kind == "punct" and t.value in (")", "]", "}"):
+            depth += 1
+        elif t.kind == "punct" and t.value in ("(", "[", "{", "${"):
+            if depth == 0:
+                break
+            depth -= 1
+        elif depth == 0 and t.kind == "punct" and t.value in (";", ","):
+            break
+        elif depth == 0 and t.kind == "name" and t.value in ("case", "default"):
+            return "block"
+        elif depth == 0 and t.kind == "punct" and t.value == "?":
+            return "object"
+        j -= 1
+    before = tokens[colon_idx - 1] if colon_idx > 0 else None
+    prev2 = tokens[colon_idx - 2] if colon_idx >= 2 else None
+    if before is not None and (before.kind == "name" or before.kind in ("str", "num")):
+        if prev2 is None or prev2.nl or (prev2.kind == "punct" and prev2.value in (";", "{", "}", ":")):
+            return "block"
+    return "object"
+
+
+def _brace_role(tokens, idx, stack):
+    prev = tokens[idx - 1] if idx > 0 else None
+    if prev is None:
+        return "block"
+    if prev.kind == "punct":
+        v = prev.value
+        if v == ")":
+            # function (...) {, if (...) {, а также стрелка/группировка — тело блока
+            return "block"
+        if v == ":":
+            return _colon_brace_role(tokens, idx - 1, stack)
+        if v in ("(", "[", ",", "?", "=", "&&", "||", "??", "${", "...", "!", "~", "+", "-", "*", "/", "%", "**",
+                 "&", "|", "^", "<", ">", "<=", ">=", "==", "===", "!=", "!=="):
+            return "object"
+        return "block"
+    if prev.kind == "name":
+        w = prev.value
+        if w in ("else", "do", "try", "finally"):
+            return "block"
+        if w in ("return", "throw", "case", "yield", "await", "default", "typeof", "void", "delete", "new",
+                 "in", "instanceof"):
+            return "object"
+        if w == "class" or _class_before(tokens, idx):
+            return "class"
+        return "block"
+    return "block"
+
+
+def _continues_expression(prev, cur):
+    if cur.kind == "punct" and cur.value in _CONT_PUNCT and cur.value != ",":
+        return True
+    if cur.kind == "punct" and cur.value in ("++", "--") and not cur.nl:
+        return True
+    if cur.kind == "punct" and cur.value == "=":
+        return True
+    if cur.kind == "name" and cur.value in _WORD_OPERATORS:
+        return True
+    if cur.kind == "tmpl" and prev is not None and prev.kind == "name":
+        return True
+    return False
+
+
+def _continues_container(tokens, i, prev):
+    tok = tokens[i]
+    # '${' и продолжение шаблонной строки — части одного значения
+    if tok.is_("${") and prev is not None and prev.kind == "tmpl":
+        return True
+    if tok.kind == "tmpl" and prev is not None and (prev.role == "tmpl_end" or prev.is_("${")):
+        return True
+    if tok.kind == "tmpl" and prev is not None and prev.kind == "tmpl":
+        return True
+    # 'async function', 'async x =>', 'async () =>'
+    if prev is not None and prev.kind == "name" and prev.value == "async" and not tok.nl:
+        if (tok.kind == "name" and tok.value in ("function",)) or tok.kind == "name" or tok.is_("("):
+            return True
+    if tok.is_("*") and prev is not None and prev.kind == "name" and prev.value == "function":
+        return True
+    # тело функции/метода: ') {', '=> {', а также '{' после имени функции
+    if tok.is_("{"):
+        role = tok_role_ahead(tokens, i)
+        if role in ("block", "class", "switch"):
+            if prev is not None and (prev.is_(")") or prev.is_("=>") or prev.kind == "name" or (prev.kind == "punct" and prev.value == "*")):
+                return True
+    return False
+
+
+def tok_role_ahead(tokens, i):
+    return _brace_role(tokens, i, _ROLE_STACK[0])
+
+
+_ROLE_STACK = [None]
+
+
+def analyze_js(src):
+    """Список проблем: dict(kind, line, message, fix_at)."""
+    try:
+        tokens = _tokenize(src)
+    except _LexError as error:
+        return [{"kind": "lex", "line": error.line, "message": error.message, "fix_at": None}]
+    problems = []
+    stack = [_Frame("brace", "block")]
+    _ROLE_STACK[0] = stack
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok.kind == "eof":
+            break
+        top = stack[-1]
+        prev = tokens[i - 1] if i > 0 else None
+        container = top.kind == "bracket" or (top.kind == "brace" and top.role == "object")
+
+        if container and top.state == "after_value" and not tok.is_(",") and not tok.is_(";") and not (
+            (top.kind == "bracket" and tok.is_("]")) or (top.kind == "brace" and tok.is_("}"))
+        ) and not (top.kind == "bracket" and tok.is_("]")):
+            if not _continues_expression(prev, tok) and not _continues_container(tokens, i, prev):
+                where = "массиве" if top.kind == "bracket" else "объекте"
+                fix = None
+                if prev is not None and prev.kind == "punct" and prev.value in ("}", "]") and (
+                    tok.is_("{") or (prev.is_("}") and tok.is_("[")) is False and (tok.kind in ("name", "str", "num") or tok.is_("["))
+                ):
+                    # ']' '[' и '}' '[' могут быть обращением по индексу — не чиним автоматически
+                    if tok.is_("{") and (prev.is_("}") or prev.is_("]")):
+                        fix = prev.end
+                    elif prev.is_("}") and tok.kind in ("name", "str", "num", "punct") and not tok.is_("["):
+                        fix = prev.end if top.kind == "brace" or True else None
+                problems.append({
+                    "kind": "comma", "line": tok.line,
+                    "message": f"пропущена запятая в {where} (строка {tok.line})",
+                    "fix_at": fix,
+                    "prev": prev.value if prev else "",
+                    "cur": tok.value,
+                })
+
+        if tok.is_(","):
+            top.state = "start"
+            i += 1
+            continue
+
+        if tok.is_(";") :
+            top.state = "start"
+            i += 1
+            continue
+
+        if tok.is_("(") or tok.is_("[") or tok.is_("${"):
+            # '[' после значения на том же уровне массива невозможен без продолжения — но '[' как индекс
+            frame = _Frame("template" if tok.is_("${") else ("bracket" if tok.is_("[") else "paren"))
+            frame.open = tok
+            stack.append(frame)
+            i += 1
+            continue
+
+        if tok.is_(")") or tok.is_("]"):
+            opener_kind = "paren" if tok.is_(")") else "bracket"
+            if len(stack) > 1 and stack[-1].kind == opener_kind:
+                stack.pop()
+                _mark_value(stack[-1])
+            else:
+                problems.append({"kind": "bracket", "line": tok.line,
+                                 "message": f"лишняя или непарная закрывающая скобка '{tok.value}' (строка {tok.line})",
+                                 "fix_at": None})
+                # если скобка закрывает более ранний уровень — снимаем до него
+                for depth in range(len(stack) - 1, 0, -1):
+                    if stack[depth].kind == opener_kind:
+                        del stack[depth:]
+                        _mark_value(stack[-1])
+                        break
+            i += 1
+            continue
+
+        if tok.is_("{"):
+            role = _brace_role(tokens, i, stack)
+            frame = _Frame("brace", role)
+            frame.open = tok
+            tok.role = role
+            stack.append(frame)
+            i += 1
+            continue
+
+        if tok.is_("}"):
+            if tok.role == "tmpl_end":
+                if len(stack) > 1 and stack[-1].kind == "template":
+                    stack.pop()
+                    _mark_value(stack[-1])
+                else:
+                    problems.append({"kind": "bracket", "line": tok.line,
+                                     "message": f"непарная скобка '}}' (строка {tok.line})", "fix_at": None})
+                i += 1
+                continue
+            if len(stack) > 1 and stack[-1].kind == "brace":
+                closed = stack.pop()
+                tok.role = closed.role
+                _mark_value(stack[-1])
+            else:
+                problems.append({"kind": "bracket", "line": tok.line,
+                                 "message": f"лишняя закрывающая скобка '}}' (строка {tok.line})", "fix_at": None})
+                for depth in range(len(stack) - 1, 0, -1):
+                    if stack[depth].kind == "brace":
+                        del stack[depth:]
+                        _mark_value(stack[-1])
+                        break
+            i += 1
+            continue
+
+        if tok.kind == "tmpl":
+            _mark_value(top)
+            i += 1
+            continue
+
+        if tok.is_(":"):
+            if top.state == "after_value" and (top.kind == "bracket" or (top.kind == "brace" and top.role == "object")):
+                top.state = "start"
+            i += 1
+            continue
+
+        # операторы
+        if tok.kind == "punct":
+            if top.state == "after_value" and _continues_expression(prev, tok) and tok.value not in ("++", "--"):
+                top.state = "start"
+            elif tok.value in ("++", "--"):
+                pass
+            elif tok.value in ("...", "!", "~"):
+                top.state = "start"
+            i += 1
+            continue
+
+        if tok.kind == "name" and tok.value in _WORD_OPERATORS and top.state == "after_value":
+            top.state = "start"
+            i += 1
+            continue
+
+        if tok.kind == "name" and tok.value in ("get", "set", "async") and top.kind == "brace" and top.role == "object":
+            nxt = tokens[i + 1]
+            if nxt.kind in ("name", "str", "num") or (nxt.kind == "punct" and nxt.value in ("[", "*", "(")):
+                if not (nxt.is_("(") and False):
+                    top.state = "start"
+                    i += 1
+                    continue
+        if tok.kind == "name" and not tok.ends_value:
+            top.state = "start"
+            i += 1
+            continue
+
+        _mark_value(top)
+        i += 1
+
+    for frame in stack[1:]:
+        opener = frame.open.value if frame.open else "?"
+        line = frame.open.line if frame.open else 0
+        problems.append({"kind": "bracket", "line": line,
+                         "message": f"не закрыта скобка '{opener}' (строка {line})", "fix_at": None})
+    problems.sort(key=lambda p: p["line"])
+    return problems
+
+
+def _mark_value(frame):
+    frame.state = "after_value"
+
+
+_JS_SCRIPT_TYPES = {"", "module", "text/javascript", "application/javascript", "text/ecmascript",
+                    "application/ecmascript", "text/jscript"}
+_JSON_SCRIPT_TYPES = {"application/json", "application/ld+json", "importmap", "speculationrules"}
+_SCRIPT_RE = re.compile(r"<script\b([^>]*)>([\s\S]*?)<\/script\s*>", re.I)
+_ATTR_RE = re.compile(r"""([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?""")
+_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
+
+
+def _script_attrs(raw):
+    attrs = {}
+    for m in _ATTR_RE.finditer(raw):
+        value = m.group(2) if m.group(2) is not None else m.group(3) if m.group(3) is not None else m.group(4)
+        attrs[m.group(1).lower()] = "" if value is None else value
+    return attrs
+
+
+def _line_of(src, pos):
+    return src.count("\n", 0, pos) + 1
+
+
+def analyze_html_scripts(html):
+    """Проблемы inline-скриптов HTML: JS-блоки и JSON-блоки данных. Возвращает список dict."""
+    problems = []
+    masked = _HTML_COMMENT_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), html)
+    for m in _SCRIPT_RE.finditer(masked):
+        attrs = _script_attrs(m.group(1))
+        if "src" in attrs:
+            continue
+        body = html[m.start(2):m.end(2)]
+        if not body.strip():
+            continue
+        script_type = attrs.get("type", "").strip().lower().split(";")[0].strip()
+        base_line = _line_of(html, m.start(2)) - 1
+        if script_type in _JSON_SCRIPT_TYPES:
+            try:
+                json.loads(body)
+            except ValueError as error:
+                problems.append({"kind": "json", "line": base_line + getattr(error, "lineno", 1),
+                                 "message": f"некорректный JSON в <script type=\"{script_type}\">", "fix_at": None,
+                                 "offset": 0, "script_start": m.start(2)})
+            continue
+        if script_type not in _JS_SCRIPT_TYPES:
+            continue
+        for problem in analyze_js(body):
+            item = dict(problem)
+            item["line"] = base_line + problem["line"]
+            item["message"] = item["message"].replace(f"(строка {problem['line']})", f"(строка {item['line']})")
+            item["message"] = item["message"].replace(f"из строки {problem['line']}", f"из строки {item['line']}")
+            item["script_start"] = m.start(2)
+            problems.append(item)
+    return problems
+
+
+def _is_js_file(name):
+    return name.lower().endswith((".js", ".mjs"))
+
+
+def _is_html_file(name):
+    return name.lower().endswith((".html", ".htm"))
+
+
+def analyze_site_file(name, content):
+    if _is_js_file(name):
+        return analyze_js(content or "")
+    if _is_html_file(name):
+        return analyze_html_scripts(content or "")
+    return []
+
+
+def js_structure_is_valid(source, name="file.js"):
+    """True, если JS-файл или inline-скрипты HTML-файла не содержат ошибок скобок и запятых."""
+    return not analyze_site_file(name, source)
+
+
+def check_js_syntax(name, content):
+    """Понятное описание ошибок синтаксиса JS в файле или пустая строка."""
+    problems = analyze_site_file(name, content)
+    if not problems:
+        return ""
+    parts = []
+    for p in problems[:3]:
+        parts.append(f"{p['message']}")
+    more = f" и ещё ошибок: {len(problems) - 3}" if len(problems) > 3 else ""
+    return f"В файле {name} нарушен синтаксис JavaScript: " + "; ".join(parts) + more + "."
+
+
+def _fix_js_source(src):
+    problems = analyze_js(src)
+    spots = sorted({p["fix_at"] for p in problems if p.get("fix_at") is not None}, reverse=True)
+    if not spots:
+        return src, 0
+    fixed = src
+    for pos in spots:
+        fixed = fixed[:pos] + "," + fixed[pos:]
+    return fixed, len(spots)
+
+
+def autofix_js_missing_commas(name, content):
+    """Точечно вставляет однозначно пропущенные запятые ('}' или ']' перед '{') и перепроверяет результат.
+
+    Возвращает (содержимое, число вставленных запятых). Если после исправления остаются ошибки,
+    возвращается частично исправленное содержимое, а оставшиеся ошибки ловит проверка.
+    """
+    content = content or ""
+    if _is_js_file(name):
+        fixed, count = _fix_js_source(content)
+        if count and len(analyze_js(fixed)) < len(analyze_js(content)):
+            return fixed, count
+        return content, 0
+    if _is_html_file(name):
+        masked = _HTML_COMMENT_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), content)
+        pieces = []
+        last = 0
+        total = 0
+        for m in _SCRIPT_RE.finditer(masked):
+            attrs = _script_attrs(m.group(1))
+            if "src" in attrs:
+                continue
+            script_type = attrs.get("type", "").strip().lower().split(";")[0].strip()
+            if script_type not in _JS_SCRIPT_TYPES:
+                continue
+            body = content[m.start(2):m.end(2)]
+            fixed, count = _fix_js_source(body)
+            if count and len(analyze_js(fixed)) < len(analyze_js(body)):
+                pieces.append(content[last:m.start(2)])
+                pieces.append(fixed)
+                last = m.end(2)
+                total += count
+        if not total:
+            return content, 0
+        pieces.append(content[last:])
+        return "".join(pieces), total
+    return content, 0
+
+
+def autofix_site_files(files):
+    """Применяет безопасный авто-фикс запятых к JS/HTML файлам словаря. Возвращает (файлы, список имён)."""
+    result = dict(files)
+    fixed_names = []
+    for name, content in files.items():
+        if isinstance(content, str) and (_is_js_file(name) or _is_html_file(name)):
+            fixed, count = autofix_js_missing_commas(name, content)
+            if count:
+                result[name] = fixed
+                fixed_names.append(name)
+    return result, fixed_names
+
+
+def js_syntax_problems(files, changed_files=None, base_files=None):
+    """Ошибки синтаксиса JS в изменённых файлах.
+
+    Если такой же дефект уже был в исходной версии файла и правка его не добавила,
+    он не считается ошибкой этой правки.
+    """
+    found = []
+    names = list(changed_files) if changed_files is not None else list(files)
+    for name in names:
+        if not (_is_js_file(name) or _is_html_file(name)):
+            continue
+        problems = analyze_site_file(name, files.get(name, ""))
+        if not problems:
+            continue
+        if base_files is not None and name in base_files:
+            before = analyze_site_file(name, base_files.get(name) or "")
+            before_keys = [(p["kind"], p["message"].split("(строка")[0]) for p in before]
+            new_problems = []
+            for p in problems:
+                key = (p["kind"], p["message"].split("(строка")[0])
+                if key in before_keys:
+                    before_keys.remove(key)
+                    continue
+                new_problems.append(p)
+            problems = new_problems
+        if problems:
+            found.append((name, problems))
+    return found
+
+
+def js_syntax_error_text(found):
+    parts = []
+    for name, problems in found:
+        details = "; ".join(p["message"] for p in problems[:3])
+        parts.append(f"{name}: {details}")
+    return (
+        "Нарушен синтаксис JavaScript — " + ". ".join(parts)
+        + ". Между элементами массивов и свойствами объектов нужны запятые, а скобки (), [] и {} должны быть парными."
+    )

@@ -41,7 +41,7 @@ from backend.auth import (
     validate_password,
     verify_password,
 )
-from backend.checks import evaluate_handover_gate, run_auto_checks
+from backend.checks import autofix_site_files, evaluate_handover_gate, run_auto_checks
 from backend.speech import (
     MAX_AUDIO_BYTES,
     VoiceBadAudioError,
@@ -349,6 +349,8 @@ def _save_attempt_to_db(
         ws_files.get(name) != model_input.get(name) for name in proposed_files
     ):
         raise AgentError("Рабочий сайт изменился во время подготовки правки. Запустите агента ещё раз.")
+    # Однозначно пропущенная запятая между элементами JS-массива/объекта ('}' перед '{') исправляется точечно.
+    proposed_files, _ = autofix_site_files(proposed_files)
     staged = materialize_staging(
         task_id, next_num, proposed_files, task.get("files") or [], site_slug=slug
     )
@@ -2356,7 +2358,7 @@ class AppHandler(BaseHTTPRequestHandler):
                             failed_checks = [
                                 item for item in att.get("auto_checks", [])
                                 if item.get("status") == "fail"
-                                and item.get("id", "").startswith(("css_structure", "price_integrity:", "preserve_cards:", "menu_link:"))
+                                and item.get("id", "").startswith(("css_structure", "js_syntax", "price_integrity:", "preserve_cards:", "menu_link:"))
                             ]
                             if failed_checks:
                                 return self._send_json({"error": failed_checks[0]["detail"]}, 422)
